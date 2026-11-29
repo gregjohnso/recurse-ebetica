@@ -1227,6 +1227,7 @@ const routes: Record<string, (request: Request) => Promise<Json>> = {
     const cid = "files-portrait-versions";
     if (load(cid) === null) {
       await create(cid, "Portrait versions", rootAgentId());
+      await publishTurn(cid, "reading.md", "# Figure notes\n");
       for (const digit of [1, 2])
         await publishTurn(
           cid,

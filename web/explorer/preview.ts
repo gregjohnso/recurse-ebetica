@@ -8,13 +8,8 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/backend.js";
 import { attachmentSize } from "../agent-attachments.js";
 import { htmlEmbed, renderDocumentMarkdown } from "../document-markdown.js";
-import {
-  CHANGES_ICON,
-  CLOSE_ICON,
-  COPY_ICON,
-  FILE_DOWNLOAD_ICON,
-  MESSAGE_ICON,
-} from "../icons.js";
+import { fileViewer } from "../file-viewer.js";
+import { CHANGES_ICON, CLOSE_ICON, COPY_ICON, MESSAGE_ICON } from "../icons.js";
 import { mountPdf, releasePdfs } from "../pdf-view.js";
 import { viewImage } from "../files.js";
 import {
@@ -329,65 +324,45 @@ function renderPreview(
   const raw = treeUrl(shown.cid, "/raw", shown.path);
   const folder = parentPath(shown.path);
   render(
-    html`<div class="explorer-preview">
-      <div class="explorer-preview-head">
-        <div class="explorer-preview-bar">
-          <span class="explorer-preview-name" title=${shown.path}
-            >${baseName(shown.path)}</span
+    fileViewer({
+      name: baseName(shown.path),
+      path: shown.path,
+      source: "Live file",
+      meta: [
+        shown.status === "ready" && shown.size !== undefined
+          ? attachmentSize(shown.size)
+          : "",
+        folder ? `${folder}/` : "",
+      ],
+      actions: html`${isHtml(shown.path) && shown.kind === "text"
+        ? html`<button
+            class="explorer-action explorer-view-toggle"
+            type="button"
+            aria-pressed=${element._htmlSource ? "true" : "false"}
+            @click=${() => {
+              element._htmlSource = !element._htmlSource;
+              renderPreview(element, shown, handlers);
+            }}
           >
-          ${isHtml(shown.path) && shown.kind === "text"
-            ? html`<button
-                class="explorer-action explorer-view-toggle"
-                type="button"
-                aria-pressed=${element._htmlSource ? "true" : "false"}
-                @click=${() => {
-                  element._htmlSource = !element._htmlSource;
-                  renderPreview(element, shown, handlers);
-                }}
-              >
-                ${element._htmlSource ? "Preview" : "Source"}
-              </button>`
-            : nothing}
-          ${mark
-            ? actionButton("Show changes", CHANGES_ICON, () =>
-                showChanges(mark.diffPath),
-              )
-            : nothing}
-          ${actionButton("Copy path", COPY_ICON, () =>
-            copyPath(absolutePath(tree, shown.path)),
-          )}
-          ${actionButton("Insert path into message", MESSAGE_ICON, () =>
-            insertPath(shown.path),
-          )}
-          ${shown.status === "ready"
-            ? html`<a
-                class="icon-btn explorer-action"
-                href=${raw}
-                download=${baseName(shown.path)}
-                title="Download"
-                aria-label="Download"
-                >${icon(FILE_DOWNLOAD_ICON)}</a
-              >`
-            : nothing}
-          ${actionButton("Close preview", CLOSE_ICON, () => handlers.close())}
-        </div>
-        <div class="explorer-preview-meta" title=${shown.path}>
-          ${folder
-            ? html`<span class="explorer-preview-folder">${folder}/</span>`
-            : nothing}
-          ${shown.status === "ready" && shown.size !== undefined
-            ? html`<span
-                >${folder ? "\u00a0· " : ""}${attachmentSize(shown.size)}</span
-              >`
-            : nothing}
-        </div>
-      </div>
-      ${content(shown, element, handlers)}
-      ${handlers.comments
-        ? html`<div class="report-comments"></div>
-            <div class="report-bar"></div>`
+            ${element._htmlSource ? "Preview" : "Source"}
+          </button>`
         : nothing}
-    </div>`,
+      ${mark
+        ? actionButton("Show changes", CHANGES_ICON, () =>
+            showChanges(mark.diffPath),
+          )
+        : nothing}
+      ${actionButton("Copy path", COPY_ICON, () =>
+        copyPath(absolutePath(tree, shown.path)),
+      )}
+      ${actionButton("Insert path into message", MESSAGE_ICON, () =>
+        insertPath(shown.path),
+      )}`,
+      download: shown.status === "ready" ? { href: raw } : undefined,
+      afterDownload: actionButton("Close preview", CLOSE_ICON, handlers.close),
+      preview: content(shown, element, handlers),
+      comments: !!handlers.comments,
+    }),
     element,
   );
   if (handlers.comments) syncComments(element, shown);

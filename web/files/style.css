@@ -92,9 +92,6 @@
 .image-zoom-viewport[data-zoomed="true"] .report-box-frame { cursor: grab; }
 .image-zoom-viewport[data-zoomed="true"] .report-box-frame:active { cursor: grabbing; }
 .image-zoom-reset { position: absolute; z-index: var(--z-raised); right: var(--space-2); top: var(--space-2); }
-.files-detail-bar { display: flex; align-items: center; gap: var(--space-2); min-width: 0;
-  padding: var(--space-1) var(--space-4); }
-.files-detail-bar > .files-meta { flex: 1; padding-block: var(--space-1); }
 .files-nav { flex: none; display: flex; align-items: center; margin-inline-start: calc(-1 * var(--space-2)); }
 .files-position { color: var(--text); font-size: 0.71875rem; white-space: nowrap; }
 .files-detail-head [aria-disabled="true"], .files-nav [aria-disabled="true"],
@@ -118,9 +115,9 @@ button.files-preview-placeholder { cursor: pointer; }
 .files-detail-head { position: sticky; top: 0; z-index: var(--z-raised); display: flex; align-items: center;
   gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border);
   background: var(--panel); }
-.files-detail-title { flex: 1; min-width: 0; }
-.files-detail .files-name { margin: 0; font-size: 0.84375rem; }
-.files-actions { flex: none; display: flex; align-items: center; gap: var(--space-1); }
+.files-detail-head .files-name { margin: 0; font-size: 0.84375rem; }
+.pane-body[data-pane="files"] .explorer-preview-name { display: none; }
+.pane-body[data-pane="files"] .explorer-preview-bar { justify-content: flex-end; }
 .files-jump-status { color: var(--muted); font-size: 0.71875rem; }
 .files-versions { display: inline; }
 .files-versions select { max-width: 160px; margin-inline-end: var(--space-2); padding: 0 var(--space-1); border: 1px solid var(--border);
@@ -137,10 +134,9 @@ video.files-media { background: var(--media-backdrop); }
 }
 /* Selection comments reuse the Artifact cards and send bar inside this pane's narrower padding. */
 .pane-body[data-pane="files"] .report-comments { margin-inline: var(--space-4); }
-.pane-body[data-pane="files"] .report-sendbar { bottom: 0; margin: var(--space-3) calc(-1 * var(--space-1)) 0;
+.pane-body[data-pane="files"] .report-sendbar { bottom: 0; margin: var(--space-3) calc(-1 * (var(--space-1) + var(--space-5))) 0;
   padding-inline: var(--space-4); }
-/* A dock tab shows one file under an Explorer tab's header (web/files/tab.ts). */
-.files-tab .files-jump-status:empty { display: none; }
+.files-jump-status:empty { display: none; }
 .files-tab .files-state button { margin-inline-start: var(--space-3); }
 /* A drawn box comment is a highlight mark laid over its image or PDF page. */
 .report-box-frame { position: relative; cursor: crosshair; user-select: none; -webkit-user-select: none;

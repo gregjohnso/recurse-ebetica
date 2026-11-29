@@ -48,7 +48,6 @@
 .explorer-preview { padding: var(--space-3) var(--space-5) var(--space-5); }
 .explorer-preview-meta { margin-bottom: var(--space-3); color: var(--muted);
   font: 0.71875rem/1.6 var(--font-mono); display: flex; min-width: 0; white-space: nowrap; }
-.explorer-preview-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .explorer-preview-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: 0.8125rem; }
 .explorer-action { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px;
@@ -60,4 +59,15 @@
 }
 .explorer-view-toggle { width: auto; padding: 0 var(--space-3); font-size: 0.75rem; }
 .explorer-html .report-embed { height: 70vh; }
-.explorer-preview-meta > :not(.explorer-preview-folder, .files-meta) { flex: none; }
+/* The phone viewer keeps file actions beside the source label, below pane navigation. */
+@media (max-width: 700px) {
+  .explorer-preview-head { display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 0 var(--space-2); margin-bottom: var(--space-3); }
+  .explorer-preview-meta { order: -1; flex: 1 1 8rem; margin-bottom: 0; }
+  .explorer-preview-bar { position: relative; z-index: calc(var(--z-raised) + 1);
+    flex-wrap: wrap; margin: 0 0 0 auto; }
+  .explorer-preview-head .pane-powerbar-overflow { position: static; }
+  .explorer-preview-head .explorer-action, .explorer-preview-head .pane-powerbar-overflow > summary {
+    min-width: 44px; min-height: 44px; }
+  .explorer-preview-head .files-versions select { min-height: 44px; }
+}

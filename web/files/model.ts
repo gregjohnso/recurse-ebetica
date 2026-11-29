@@ -178,8 +178,8 @@ export function rendersAsMarkdown(file: SessionFile): boolean {
   return file.preview === "text" && /\.(?:md|markdown)$/i.test(file.name);
 }
 
-export function fileKindLabel(storage: SessionFile["storage"]): string {
-  return storage === "upload" ? "Uploaded" : "Published by agent";
+export function fileKindLabel(storage: SessionFile["storage"]) {
+  return storage === "upload" ? "Uploaded" : "Published copy";
 }
 
 interface WatchedTurn {

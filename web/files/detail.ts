@@ -1,7 +1,5 @@
-// One Files entry's detail view: a header (versions, Draw, Jump to message,
-// Download, Delete) over its preview and selection comments. The Files pane
-// (../files.ts) shows it instead of its list, dock tabs (./tab.ts) one each in
-// an Explorer tab's compact row; both read files through files.ts's store.
+// An attachment's controls, preview, and comments in the shared file viewer.
+// The Files pane and dock tabs read attachments through the Files store.
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -25,6 +23,7 @@ import {
   syncSelectionDraft,
 } from "../artifacts/selection-comments.js";
 import { renderDocumentMarkdown } from "../document-markdown.js";
+import { fileViewer } from "../file-viewer.js";
 import { diffPending, diffPreview, isDiff } from "./diff-preview.js";
 import {
   fileKindLabel,
@@ -426,8 +425,6 @@ async function jumpToSource(cid: string, file: SessionFile, event: Event) {
 export interface HeaderActions {
   /** Show version `key` instead. */
   pick(key: string): void;
-  /** Shown before the name, such as the pane's All files button. */
-  back?: unknown;
   /** After Delete removed the file. */
   deleted?(): void;
 }
@@ -449,15 +446,20 @@ function versionOptions(
   </details>`;
 }
 
-// Draw, Jump to message, Download and Delete, as `size` icon buttons.
-function fileActions(
+const references = (file: SessionFile): string =>
+  file.references > 1 ? `${file.references} references` : "";
+
+/** Show a conversation attachment in the common file viewer. */
+export function attachmentViewer(
   cid: string,
   file: SessionFile,
+  host: DetailHost,
+  versions: SessionFile[],
   actions: HeaderActions,
-  size: string,
-) {
-  const href = downloadHref(cid, file);
+  note?: unknown,
+): TemplateResult {
   const unavailable = unavailableLabel(file);
+  const href = downloadHref(cid, file);
   const jump =
     file.sources.some((source) => source.offset !== null) ||
     (!file.sources.length && file.id && !unavailable);
@@ -466,112 +468,48 @@ function fileActions(
     glyph: unknown,
     onClick: (event: Event) => void,
     extraClass = "",
-  ) => iconButton(label, glyph, onClick, extraClass, false, size);
-  const draw = imageHref(cid, file) && !unavailable;
-  return html` <span class="files-jump-status" role="status"></span>
-    ${draw
-      ? button(
-          "Draw",
-          DRAW_ICON,
-          (event) => drawOn(drawImage(event.currentTarget as Element)),
-          "files-draw",
-        )
-      : nothing}
-    ${jump
-      ? button("Jump to message", JUMP_ICON, (event) =>
-          jumpToSource(cid, file, event),
-        )
-      : nothing}
-    ${href
-      ? html`<a
-            class=${`icon-btn ${size}`}
-            href=${href}
-            download=${file.name}
-            data-bytes=${file.size}
-            aria-label="Download"
-            title="Download"
-            >${DOWNLOAD_ICON}</a
-          >${button("Delete", TRASH_ICON, async () => {
-            if (await store?.deleteFile(cid, file)) actions.deleted?.();
-          })}`
-      : nothing}`;
-}
-
-/** The detail header: the name and versions, then file actions. */
-export function detailHeader(
-  cid: string,
-  file: SessionFile,
-  versions: SessionFile[],
-  actions: HeaderActions,
-): TemplateResult {
-  return html`<header class="files-detail-head">
-    ${actions.back ?? nothing}
-    <div class="files-detail-title">
-      <h3 class="files-name" title=${file.name}>${file.name}</h3>
-      ${versionOptions(file, versions, actions.pick)}
-    </div>
-    <div class="files-actions">${fileActions(cid, file, actions, "lg")}</div>
-  </header>`;
-}
-
-const references = (file: SessionFile): string =>
-  file.references > 1 ? `${file.references} references` : "";
-
-/** A dock tab's header, an Explorer tab's compact row: the metadata line
- * with the version menu and file actions at its end. The tab names the file. */
-export function tabHeader(
-  cid: string,
-  file: SessionFile,
-  versions: SessionFile[],
-  actions: HeaderActions,
-): TemplateResult {
-  const index = versions.indexOf(file);
+  ) => iconButton(label, glyph, onClick, extraClass, false, "explorer-action");
   const version =
     versions.length > 1
-      ? `Version ${versions.length - index} of ${versions.length}`
+      ? `Version ${versions.length - versions.indexOf(file)} of ${versions.length}`
       : "";
-  const meta = metaLine(file, [references(file), version]);
-  return html`<div class="explorer-preview-head">
-    <div class="explorer-preview-bar">
-      ${versionOptions(file, versions, actions.pick)}
-      ${fileActions(cid, file, actions, "explorer-action")}
-    </div>
-    <div class="explorer-preview-meta" title=${meta}>
-      <span class="files-meta">${meta}</span>
-    </div>
-  </div>`;
-}
-
-/** The pane's bar over a detail view: `nav`, then the file's metadata. */
-export function detailBar(file: SessionFile, nav: unknown): TemplateResult {
-  return html`<div class="files-detail-bar">
-    ${nav}
-    <span class="files-meta">${metaLine(file, [references(file)])}</span>
-  </div>`;
-}
-
-/** The detail body: `bar` over the preview, then comments. */
-export function detailBody(
-  cid: string,
-  file: SessionFile,
-  host: DetailHost,
-  bar: unknown = nothing,
-): TemplateResult {
-  const unavailable = unavailableLabel(file);
-  return html`<article
-      class="files-detail"
-      data-file-key=${file.key}
-      aria-label=${file.name}
-    >
-      ${bar}
-      ${unavailable
-        ? html`<div class="files-unavailable" role="status">
-            ${unavailable}
-          </div>`
-        : previewTemplate(cid, file, host)}
-    </article>
-    <div class="report-comments"></div>
-    <div class="report-bar"></div>`;
+  return fileViewer({
+    name: file.name,
+    key: file.key,
+    source: fileKindLabel(file.storage),
+    meta: [
+      file.size > 0 ? attachmentSize(file.size) : "",
+      version,
+      references(file),
+      file.media_type || "application/octet-stream",
+    ],
+    actions: html`${versionOptions(file, versions, actions.pick)}
+      <span class="files-jump-status" role="status"></span>
+      ${imageHref(cid, file) && !unavailable
+        ? button(
+            "Draw",
+            DRAW_ICON,
+            (event) => drawOn(drawImage(event.currentTarget as Element)),
+            "files-draw",
+          )
+        : nothing}
+      ${jump
+        ? button("Jump to message", JUMP_ICON, (event) =>
+            jumpToSource(cid, file, event),
+          )
+        : nothing}`,
+    download: href ? { href, size: file.size } : undefined,
+    afterDownload: href
+      ? button("Delete", TRASH_ICON, async () => {
+          if (await store?.deleteFile(cid, file)) actions.deleted?.();
+        })
+      : nothing,
+    note,
+    preview: unavailable
+      ? html`<div class="files-unavailable" role="status">${unavailable}</div>`
+      : previewTemplate(cid, file, host),
+    comments: true,
+  });
 }
 
 // Spec: A shown text preview takes selection comments exactly like an Artifact

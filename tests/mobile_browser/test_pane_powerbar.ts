@@ -36,7 +36,9 @@ export const tests: BrowserTest[] = [
     const diff = await git.worktreeDiff(String(app.cwd));
     expect(diff.available).toBe(true);
     for (const width of [412, 1280]) {
-      for (const id of ["report", "files", "diff"]) {
+      for (const id of width === 412
+        ? ["report", "files", "diff"]
+        : ["report", "diff"]) {
         const context = await browser.newContext({
           viewport: { width, height: 915 },
           isMobile: width === 412,
@@ -109,7 +111,7 @@ export const tests: BrowserTest[] = [
           id === "report"
             ? ".artifact-title-select, .artifact-icon-btn"
             : id === "files"
-              ? ".files-back, .files-actions .artifact-icon-btn, .pane-powerbar-overflow > summary"
+              ? ".files-back"
               : ".diff-base-btn, .pane-powerbar-overflow > summary";
         await page.waitForFunction(
           ([selector, pane]) => {
@@ -139,7 +141,10 @@ export const tests: BrowserTest[] = [
               };
             }),
           );
-        expect(boxes.length).toBeGreaterThan(1);
+        if (id === "files") {
+          expect(await bar.locator(".files-back").count()).toBe(1);
+          expect(boxes.length).toBe(2);
+        } else expect(boxes.length).toBeGreaterThan(1);
         const bounds = (await bar.boundingBox())!;
         const paneBox = (await pane.boundingBox())!;
         for (const box of boxes) {
@@ -261,7 +266,9 @@ export const tests: BrowserTest[] = [
           expect(await menu.count()).toBe(0);
         }
         if (id === "diff" || id === "files") {
-          const summary = bar.locator(".pane-powerbar-overflow > summary");
+          const menuBar =
+            id === "files" ? pane.locator(".explorer-preview-head") : bar;
+          const summary = menuBar.locator(".pane-powerbar-overflow > summary");
           await summary[act]();
           if (id === "diff") {
             await bar
@@ -271,12 +278,12 @@ export const tests: BrowserTest[] = [
             await summary[act]();
           }
           if (id === "files") {
-            const version = bar.getByRole("combobox", { name: "Version" });
+            const version = menuBar.getByRole("combobox", { name: "Version" });
             const versions = await version
               .locator("option")
               .evaluateAll((options) => options.map((option) => option.value));
             await version.selectOption(versions[versions.length - 1]);
-            expect(await bar.locator("details[open]").count()).toBe(0);
+            expect(await menuBar.locator("details[open]").count()).toBe(0);
             await summary[act]();
             await version.focus();
             if (width === 412)
@@ -286,7 +293,7 @@ export const tests: BrowserTest[] = [
           }
           await page.keyboard.press("Escape");
           expect(await pane.isVisible()).toBe(true);
-          expect(await bar.locator("details[open]").count()).toBe(0);
+          expect(await menuBar.locator("details[open]").count()).toBe(0);
           expect(
             await summary.evaluate(
               (node) => node.ownerDocument.activeElement === node,

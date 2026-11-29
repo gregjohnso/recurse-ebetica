@@ -37,6 +37,108 @@ const conversationReads = (page: Page, cid: string): string[] => {
 };
 
 export const tests: BrowserTest[] = [
+  // Feature: #5 Workspace files and published copies share the viewer at both screen sizes.
+  async function test_shared_file_viewer(browser, base) {
+    const { cid } = await postFixture(base, "seed-explorer");
+    const { demo } = await postFixture(base, "seed-published-versions");
+    for (const width of [390, 1280]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        isMobile: width === 390,
+        hasTouch: width === 390,
+      });
+      try {
+        await page.goto(`${base}#agent=${cid}`);
+        if (width === 390) await page.locator("#pane-fab").click();
+        await page
+          .locator(
+            `${width === 390 ? ".pane-menu-item" : ".rail-btn"}[data-pane="explorer"]`,
+          )
+          .click();
+        await page.locator('#explorer [data-path="README.md"]').click();
+        const viewer = (name: string) =>
+          page.locator(".explorer-preview", {
+            has: page.locator(`article[aria-label="${name}"]`),
+          });
+        const live = viewer("README.md");
+        await live.locator("h1").waitFor();
+        expect(
+          await live.locator(".explorer-preview-meta").innerText(),
+        ).toContain("Live file");
+        await live.getByRole("button", { name: "Copy path" }).waitFor();
+        const download = (host: ReturnType<typeof viewer>) =>
+          host
+            .locator(".explorer-preview-bar")
+            .getByRole("link", { name: "Download" });
+        expect(await download(live).getAttribute("href")).toContain(
+          "/tree/raw",
+        );
+        await live.getByRole("link", { name: "guide" }).click();
+        await viewer("guide.md")
+          .getByRole("heading", { name: "Explorer guide" })
+          .waitFor();
+        await page.goto(`${base}#agent=${demo}`);
+        await page
+          .getByRole("button", { name: "Open report.md in Files" })
+          .first()
+          .click();
+        const saved = viewer("report.md");
+        await saved.locator("h1").waitFor();
+        expect(
+          await saved.locator(".explorer-preview-meta").innerText(),
+        ).toContain("Published copy");
+        await saved.getByRole("button", { name: "Jump to message" }).waitFor();
+        expect(await download(saved).getAttribute("href")).toContain(
+          "/attachments/",
+        );
+        const options = saved.getByLabel("File options", { exact: true });
+        await options.click();
+        const versions = saved.getByRole("combobox", { name: "Version" });
+        await versions.selectOption({ index: 0 });
+        await saved.getByRole("heading", { name: "Draft 3" }).waitFor();
+        if (width === 390) {
+          await page.getByRole("button", { name: "All files" }).click();
+          await page
+            .locator('.pane-body[data-pane="files"] .files-card')
+            .waitFor();
+        }
+      } finally {
+        await page.close();
+      }
+    }
+  },
+  // Regression: #5 The phone version picker stays inside the screen and above the image.
+  async function test_file_options_over_image(browser, base) {
+    const { demo } = await postFixture(base, "seed-portrait-versions");
+    const width = 320;
+    const page = await browser.newPage({
+      viewport: { width, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      await page.goto(`${base}#agent=${demo}`);
+      await page.locator("#pane-fab").tap();
+      await page.locator('.pane-menu-item[data-pane="files"]').tap();
+      const pane = page.locator('.pane-col[data-pane="files"]');
+      await pane.getByRole("button", { name: "Open reading.md" }).tap();
+      await pane.getByRole("button", { name: "Next file" }).tap();
+      await pane.locator(".image-zoom-viewport").waitFor();
+      const options = pane.getByLabel("File options", { exact: true });
+      await options.tap();
+      const menu = pane.locator(".pane-powerbar-menu");
+      const bounds = (await menu.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+      const versions = menu.getByRole("combobox", { name: "Version" });
+      await versions.tap({ trial: true });
+      expect((await versions.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      await versions.selectOption({ index: 1 });
+      await pane.getByText("Version 1 of 2", { exact: false }).waitFor();
+    } finally {
+      await page.close();
+    }
+  },
   // Feature: #0 Explorer HTML files render in the offline sandbox, with their source a toggle away
   async function test_explorer_html_page(browser, base) {
     const { cid } = await postFixture(base, "seed-explorer");

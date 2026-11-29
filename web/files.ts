@@ -39,9 +39,7 @@ import {
 import { panePowerbar, renderPowerbarControls } from "./panes/powerbar.js";
 import { installBoxComments, touchDrewBox } from "./files/box-comments.js";
 import {
-  detailBar,
-  detailBody,
-  detailHeader,
+  attachmentViewer,
   downloadHref,
   DOWNLOAD_ICON,
   DRAW_ICON,
@@ -1144,24 +1142,28 @@ function renderPane(element: FilesEl, id: string): void {
     if (shown)
       renderPowerbarControls(
         element,
-        detailHeader(id, shown, versions, {
-          back: backButton(id),
-          pick: (key) => {
-            selections.set(id, { key, latest: key === versions[0]?.key });
-            repaint();
-          },
-        }),
+        html`<div class="files-detail-head">
+          ${backButton(id)}
+          <h3 class="files-name" title=${shown.name}>${shown.name}</h3>
+        </div>`,
         true,
       );
     const index = groups.length - 1 - groups.indexOf(versions);
     render(
       shown
-        ? html`${errorBanner}${detailBody(
+        ? attachmentViewer(
             id,
             shown,
             element,
-            detailBar(shown, fileNav(id, index, groups.length)),
-          )}`
+            versions,
+            {
+              pick: (key) => {
+                selections.set(id, { key, latest: key === versions[0]?.key });
+                repaint();
+              },
+            },
+            html`${errorBanner}${fileNav(id, index, groups.length)}`,
+          )
         : value.error
           ? html`${backButton(id)}${errorBanner}`
           : html`<div class="files-state" role="status">Loading file…</div>`,

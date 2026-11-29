@@ -17,10 +17,8 @@
   position: static; display: flex; align-items: center; gap: var(--space-2); }
 .pane-powerbar .artifact-title-select { flex: 1; width: 0; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pane-powerbar .artifact-actions, .pane-powerbar .files-actions { flex: none; gap: 0; }
-.pane-powerbar .files-detail-title { display: flex; align-items: center; gap: var(--space-2); }
+.pane-powerbar .artifact-actions { flex: none; gap: 0; }
 .pane-powerbar .files-name { flex: 1; margin: 0; font-size: 0.84375rem; }
-.pane-powerbar .files-jump-status:empty { display: none; }
 .pane-powerbar .diff-base-edit { flex: 1; min-width: 0; }
 .pane-powerbar .diff-base-btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pane-powerbar-overflow { position: relative; flex: none; font-weight: 400; }

@@ -23,15 +23,11 @@ conversation and subscribes to its live updates.
   ([sidebar/script.ts](sidebar/script.ts)) or the built-in
   [sidebar/default_sidebar.js](sidebar/default_sidebar.js) (Inbox, Active and
   Archive).
-- [explorer.ts](explorer.ts) registers the Explorer panel and its file tabs; [explorer/](explorer/) holds its folder
-  state and the File pane, which reuses the Files pane's preview renderers.
+- [explorer.ts](explorer.ts) registers the Explorer panel and its file tabs; [explorer/](explorer/) reads the live workspace. Explorer and Files use the same [file viewer](file-viewer.ts) on desktop and phones. The viewer labels the source and shows controls that apply to it, such as Copy path for live files or version history for published copies.
 - [panes.ts](panes.ts), [artifacts/](artifacts/), [files.ts](files.ts) and
   [diff.ts](diff.ts) provide side panels. On desktop the icon rail sits at the
   right edge, with Delete at the bottom, and
-  [dock/](dock/) hosts the chat, open panels and file tabs in dockview (Explorer
-  files, and Files entries through [files/tab.ts](files/tab.ts) and the shared
-  detail view in [files/detail.ts](files/detail.ts), under an Explorer file
-  tab's compact header row), loaded
+  [dock/](dock/) hosts the chat, open panels and file tabs in dockview, loaded
   after the first conversation renders: tabs, drag-and-drop splitting and
   layout serialization are dockview's; each conversation's layout is saved in this
   browser and checked by [dock/layout.ts](dock/layout.ts) before restore. Phones show one full-screen panel at a time. [side-pane.ts](side-pane.ts) displays

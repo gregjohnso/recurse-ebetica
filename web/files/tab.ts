@@ -14,11 +14,10 @@ import { DRAFT, state } from "../state.js";
 import { commentMount } from "../artifacts/artifact-state.js";
 import { installBoxComments } from "./box-comments.js";
 import {
-  detailBody,
+  attachmentViewer,
   filesStore,
   syncComments,
   syncDraw,
-  tabHeader,
   type DetailHost,
 } from "./detail.js";
 import { versionGroups, type SessionFile } from "./model.js";
@@ -123,15 +122,19 @@ function detail(
   deleteFailed: boolean,
 ) {
   const store = filesStore();
-  return html`<div class="explorer-preview">
-    ${tabHeader(tab.cid, file, versions, {
+  return attachmentViewer(
+    tab.cid,
+    file,
+    tab.element,
+    versions,
+    {
       pick: (key) => {
         tab.key = key;
         paint(tab);
       },
       deleted: () => closeDockPanel(tab.id),
-    })}
-    ${deleteFailed
+    },
+    deleteFailed
       ? html`<div class="files-error" role="alert">
           Couldn’t delete ${file.name}.
           <button
@@ -144,9 +147,8 @@ function detail(
             Retry
           </button>
         </div>`
-      : nothing}
-    ${detailBody(tab.cid, file, tab.element)}
-  </div>`;
+      : nothing,
+  );
 }
 
 function missing(tab: FileTab, complete: boolean, error: string | null) {
