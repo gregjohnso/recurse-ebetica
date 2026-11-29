@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { join } from "node:path";
 import type { Page } from "playwright";
 import {
   captureErrors,
@@ -37,6 +38,44 @@ const conversationReads = (page: Page, cid: string): string[] => {
 };
 
 export const tests: BrowserTest[] = [
+  // Feature: #0 A reply links to the current workspace file, not a snapshot.
+  async function test_reply_workspace_file_link(browser, base) {
+    const { cid, cwd } = await postFixture(base, "seed-explorer");
+    const path = join(cwd, "README.md");
+    const original = await Bun.file(path).text();
+    for (const width of [390, 1280]) {
+      const phone = width === 390;
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        isMobile: phone,
+        hasTouch: phone,
+      });
+      try {
+        await page.goto(`${base}#agent=${cid}`);
+        const reply = page.locator("#messages .msg.assistant .content");
+        await reply.getByRole("link", { name: "README", exact: true }).click();
+        const tab = page.locator(
+          phone ? '.pane-col[data-pane="file:README.md"]' : ".dv-tab",
+          { hasText: "README.md" },
+        );
+        const article = page.getByRole("article", { name: "README.md" });
+        await article.getByRole("heading", { name: "Demo project" }).waitFor();
+        expect(await tab.count()).toBe(1);
+        expect(await page.locator(".agent-attachment-item").count()).toBe(0);
+        await Bun.write(path, "# Updated workspace file\n");
+        if (phone)
+          await page.getByRole("button", { name: "Close README.md" }).click();
+        await reply.getByRole("link", { name: "open it again" }).click();
+        await article
+          .getByRole("heading", { name: "Updated workspace file" })
+          .waitFor();
+        expect(await tab.count()).toBe(1);
+      } finally {
+        await Bun.write(path, original);
+        await page.close();
+      }
+    }
+  },
   // Feature: #5 Workspace files and published copies share the viewer at both screen sizes.
   async function test_shared_file_viewer(browser, base) {
     const { cid } = await postFixture(base, "seed-explorer");

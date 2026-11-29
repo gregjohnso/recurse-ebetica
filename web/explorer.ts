@@ -10,6 +10,7 @@ import { DISCLOSURE_ICON, EXPLORER_ICON, REFRESH_ICON } from "./icons.js";
 import {
   closeDockPanel,
   openDockPanel,
+  openPane,
   registerDockPanelKind,
   registerPane,
   togglePane,
@@ -22,6 +23,7 @@ import {
   openPreview,
   previewHost,
   previewShown,
+  type FilePreview,
 } from "./explorer/preview.js";
 import {
   absolutePath,
@@ -258,15 +260,37 @@ function activateRow(tree: ExplorerTree, row: Row, toChild = false): void {
 }
 
 const FILE_TAB = "file:";
+const fileTabs = new Map<string, FilePreview>();
 
 /** Open `path` in its own tab (focusing an open one), else preview inline. */
-function openFile(cid: string, path: string): void {
+function openFile(cid: string, path: string, fromReply = false): void {
+  const id = FILE_TAB + path;
+  const existing = fileTabs.get(id);
   treeFor(cid).selected = path;
-  if (openDockPanel(FILE_TAB + path, baseName(path), path, true)) {
+  if (openDockPanel(id, baseName(path), path, true)) {
+    if (fromReply) void existing?.open(path);
     closePreview();
     paint();
-  } else void openPreview(cid, path);
+  } else if (!fromReply || openPane(PANE_ID)) void openPreview(cid, path);
 }
+
+// Reply links address only the conversation shown in the main thread.
+document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || !(event.target instanceof Element)) return;
+  const link = event.target.closest(
+    "#messages .msg.assistant .content a[href^='#file=']",
+  );
+  if (!link) return;
+  event.preventDefault();
+  const cid = explorerCid();
+  const href = link.getAttribute("href")!;
+  if (!cid || href.length > 4096 || /[&#]/.test(href.slice(1))) return;
+  const path = new URLSearchParams(href.slice(1)).get("file");
+  if (!path || path.includes("\0")) return;
+  if (path.split("/").some((part) => !part || part === "." || part === ".."))
+    return;
+  openFile(cid, path, true);
+});
 
 registerDockPanelKind(FILE_TAB, (id, agentId) => {
   if (agentId === DRAFT) return null;
@@ -276,8 +300,15 @@ registerDockPanelKind(FILE_TAB, (id, agentId) => {
     link: (next) => openFile(agentId, next),
     comments: true,
   });
+  fileTabs.set(id, preview);
   void preview.open(path);
-  return preview;
+  return {
+    element: preview.element,
+    dispose() {
+      fileTabs.delete(id);
+      preview.dispose();
+    },
+  };
 });
 
 function focusCursor(): void {

@@ -911,7 +911,8 @@ const routes: Record<string, (request: Request) => Promise<Json>> = {
     return { checkout: "pr-checkout", plain: "pr-plain" };
   },
   "seed-explorer": async () => {
-    if (load("explorer-demo") !== null) return { cid: "explorer-demo" };
+    const existing = load("explorer-demo");
+    if (existing) return { cid: "explorer-demo", cwd: existing.workdir };
     const cwd = await mkdtemp(join(tmpdir(), "explorer-demo-"));
     await mkdir(join(cwd, "docs"));
     await writeFile(join(cwd, ".gitignore"), "*.log\n");
@@ -942,8 +943,12 @@ const routes: Record<string, (request: Request) => Promise<Json>> = {
       parent: rootAgentId(),
       workdir: cwd,
     });
-    await sayDurable("explorer-demo", "Show the files.", "Done.");
-    return { cid: "explorer-demo" };
+    await sayDurable(
+      "explorer-demo",
+      "Show the files.",
+      "Read the [README](#file=README.md) or [open it again](#file=README%2Emd).",
+    );
+    return { cid: "explorer-demo", cwd };
   },
   "seed-pr-links": async () => {
     const bin = await mkdtemp(join(tmpdir(), "pr-links-bin-"));

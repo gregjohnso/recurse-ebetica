@@ -40,6 +40,8 @@ conversation and subscribes to its live updates.
 
 ## Views and connections
 
+In-chat Markdown links like `[README](#file=README.md)` open workspace files in Explorer, reuse the tab, and reread the file on click. Use URL-encoded paths relative to the conversation’s workspace. These links create no attachment; `publish` saves a snapshot instead.
+
 Assistant replies and Markdown file and Artifact previews render inline math with `$...$` or `\(...\)` and display math with `$$...$$` or `\[...\]`. Operator messages stay plain text. In Markdown, `\$` escapes a literal dollar sign. See [math.ts](math.ts).
 
 [theme.css](theme.css) holds the design tokens: colours, spacing, radii,

@@ -13,7 +13,7 @@ export function createPublish(collection: string, owner: string) {
       defineTool({
         name: "publish",
         description:
-          "Publish files in the operator's reply and Files pane; images display inline. Other agents need file paths, not publication. Same filename adds a version. Limits: 100 MB/file, 120 files/minute. Markdown includes direct relative images and file links beneath its folder (100 references, 100 MB combined); hidden files, symlinks, directories and outside paths are skipped with warnings. name renames one file. Text paths/links don't publish files.",
+          "Save snapshots in the operator's reply and Files pane; images display inline. For routine workspace updates, link instead: [README](#file=README.md), using a URL-encoded workspace-relative path. Give other agents file paths. Same filename adds a version. Limits: 100 MB/file, 120 files/minute. Markdown includes direct relative images and file links beneath its folder (100 references, 100 MB combined); hidden files, symlinks, directories and outside paths are skipped with warnings. name renames one file. Text paths/links don't publish files.",
         parameters: Type.Object({
           paths: Type.Array(Type.String(), { minItems: 1 }),
           name: Type.Optional(Type.String()),
