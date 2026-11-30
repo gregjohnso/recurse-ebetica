@@ -31,7 +31,7 @@ conversation and subscribes to its live updates.
   after the first conversation renders: tabs, drag-and-drop splitting and
   layout serialization are dockview's; each conversation's layout is saved in this
   browser and checked by [dock/layout.ts](dock/layout.ts) before restore. Phones show one full-screen panel at a time. [side-pane.ts](side-pane.ts) displays
-  read-only side conversations. Take control shows a closed padlock in the desktop right rail and phone More menu; Hand back control shows an open padlock.
+  read-only side conversations. In the desktop right rail and phone More menu, Take control shows a closed padlock and Hand back control shows an open one. Both have keyholes.
 - [models.ts](models.ts), [settings.ts](settings.ts) and [settings/](settings/)
   configure the app; [keymap.ts](keymap.ts) handles keyboard controls.
 - [api.ts](api.ts), [backends/](backends/) and [connection.ts](connection.ts)

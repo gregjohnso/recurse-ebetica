@@ -1,6 +1,8 @@
 // SVG markup for Lit unsafeHTML and server-filled <svg data-icon> slots.
 const outline = (body: string): string =>
   `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const PADLOCK_BODY =
+  '<rect x="5" y="10.5" width="14" height="10" rx="2"/><circle cx="12" cy="14.6" r=".65" fill="currentColor" stroke="none"/><path d="M12 15v2.6"/>';
 
 export const PEN_ICON = outline(
   '<path d="m16 3 5 5-12 12-6 1 1-6Z M14 5l5 5"/>',
@@ -19,10 +21,10 @@ export const SHARE_ICON = outline(
   '<path d="M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11.2 4.7M14 11a5 5 0 0 0-7.1 0l-2.8 2.8a5 5 0 0 0 7.1 7.1l1.6-1.6"/>',
 );
 export const TAKE_CONTROL_ICON = outline(
-  '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  `<path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5"/>${PADLOCK_BODY}`,
 );
 export const HAND_BACK_ICON = outline(
-  '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.75-1.4"/>',
+  `<path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v.5"/>${PADLOCK_BODY}`,
 );
 export const UP_ICON = outline('<path d="m15 18-6-6 6-6"/>');
 export const ALERT_ICON =
