@@ -19,7 +19,10 @@ export const SHARE_ICON = outline(
   '<path d="M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11.2 4.7M14 11a5 5 0 0 0-7.1 0l-2.8 2.8a5 5 0 0 0 7.1 7.1l1.6-1.6"/>',
 );
 export const TAKE_CONTROL_ICON = outline(
-  '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/>',
+  '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+);
+export const HAND_BACK_ICON = outline(
+  '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.75-1.4"/>',
 );
 export const UP_ICON = outline('<path d="m15 18-6-6 6-6"/>');
 export const ALERT_ICON =

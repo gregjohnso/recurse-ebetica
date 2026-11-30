@@ -8,7 +8,6 @@ import {
   DELETE_ICON,
   MESSAGE_ICON,
   SHARE_ICON,
-  TAKE_CONTROL_ICON,
   UP_ICON,
   NEW_ICON,
   MORE_ICON,
@@ -57,7 +56,6 @@ export { setPaneLoading } from "./panes/loading.js";
 
 for (const [id, icon] of [
   ["trash-btn", DELETE_ICON],
-  ["takeover-btn", TAKE_CONTROL_ICON],
   ["share-link-btn", SHARE_ICON],
   ["up-top", UP_ICON],
   ["new-top", NEW_ICON],

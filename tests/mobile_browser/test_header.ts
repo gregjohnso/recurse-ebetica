@@ -74,6 +74,8 @@ export const tests: BrowserTest[] = [
         "armed",
       );
       expect(await page.locator(".hold-tip.on").isVisible()).toBe(true);
+      const lock = page.locator("#takeover-btn svg");
+      const takeIcon = await lock.innerHTML();
       await page.locator("#takeover-btn").click();
       await page.waitForFunction(
         () =>
@@ -81,6 +83,7 @@ export const tests: BrowserTest[] = [
             .getElementById("takeover-btn")
             .getAttribute("aria-pressed") === "true",
       );
+      expect(await lock.innerHTML()).not.toBe(takeIcon);
       expect(
         await page.locator("#trash-btn").getAttribute("class"),
       ).not.toContain("armed");
@@ -196,6 +199,8 @@ export const tests: BrowserTest[] = [
           path: `${dir}/${process.env.RECURSE_SCREENSHOT_STAGE || "after"}-${width}-enabled-menu.png`,
         });
       }
+      const lock = page.locator("#takeover-btn svg");
+      const takeIcon = await lock.innerHTML();
       if (width === 412) await page.locator("#takeover-btn").tap();
       else await page.locator("#takeover-btn").click();
       await page
@@ -208,6 +213,7 @@ export const tests: BrowserTest[] = [
       expect(await page.locator("#takeover-btn").innerText()).toBe(
         "Hand back control",
       );
+      expect(await lock.innerHTML()).not.toBe(takeIcon);
       if (width === 412) await page.locator("#takeover-btn").tap();
       else await page.locator("#takeover-btn").click();
       await page
