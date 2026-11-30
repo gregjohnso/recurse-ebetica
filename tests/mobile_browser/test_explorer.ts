@@ -78,7 +78,9 @@ export const tests: BrowserTest[] = [
   },
   // Feature: #5 Workspace files and published copies share the viewer at both screen sizes.
   async function test_shared_file_viewer(browser, base) {
-    const { cid } = await postFixture(base, "seed-explorer");
+    const { cid, cwd } = await postFixture(base, "seed-explorer");
+    const path = join(cwd, "README.md");
+    const original = await Bun.file(path).text();
     const { demo } = await postFixture(base, "seed-published-versions");
     for (const width of [390, 1280]) {
       const page = await browser.newPage({
@@ -105,6 +107,9 @@ export const tests: BrowserTest[] = [
           await live.locator(".explorer-preview-meta").innerText(),
         ).toContain("Live file");
         await live.getByRole("button", { name: "Copy path" }).waitFor();
+        await Bun.write(path, original.replace("Demo project", "Newer README"));
+        await live.getByRole("button", { name: "Refresh file" }).click();
+        await live.getByRole("heading", { name: "Newer README" }).waitFor();
         const download = (host: ReturnType<typeof viewer>) =>
           host
             .locator(".explorer-preview-bar")
@@ -127,6 +132,9 @@ export const tests: BrowserTest[] = [
           await saved.locator(".explorer-preview-meta").innerText(),
         ).toContain("Published copy");
         await saved.getByRole("button", { name: "Jump to message" }).waitFor();
+        expect(
+          await saved.getByRole("button", { name: "Refresh file" }).count(),
+        ).toBe(0);
         expect(await download(saved).getAttribute("href")).toContain(
           "/attachments/",
         );
@@ -142,8 +150,35 @@ export const tests: BrowserTest[] = [
             .waitFor();
         }
       } finally {
+        await Bun.write(path, original);
         await page.close();
       }
+    }
+  },
+  // Regression: #0 Refresh rereads a changed image at the same path.
+  async function test_refresh_live_image(browser, base) {
+    const { cid, cwd } = await postFixture(base, "seed-explorer");
+    const path = join(cwd, "docs", "plot.png");
+    const original = await Bun.file(path).bytes();
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 844 },
+    });
+    try {
+      await page.goto(`${base}#agent=${cid}`);
+      await page.locator("#pane-rail-panels [data-pane=explorer]").click();
+      await page.locator('#explorer [data-path="docs"]').click();
+      await page.locator('#explorer [data-path="docs/plot.png"]').click();
+      await page.waitForFunction(
+        "document.querySelector('img.explorer-image')?.naturalWidth === 1",
+      );
+      await Bun.write(path, Bun.file(join(cwd, "docs", "wide.png")));
+      await page.getByRole("button", { name: "Refresh file" }).click();
+      await page.waitForFunction(
+        "document.querySelector('img.explorer-image')?.naturalWidth > 1",
+      );
+    } finally {
+      await Bun.write(path, original);
+      await page.close();
     }
   },
   // Regression: #5 The phone version picker stays inside the screen and above the image.

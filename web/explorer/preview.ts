@@ -9,7 +9,13 @@ import { backendFor } from "../backends/backend.js";
 import { attachmentSize } from "../agent-attachments.js";
 import { htmlEmbed, renderDocumentMarkdown } from "../document-markdown.js";
 import { fileViewer } from "../file-viewer.js";
-import { CHANGES_ICON, CLOSE_ICON, COPY_ICON, MESSAGE_ICON } from "../icons.js";
+import {
+  CHANGES_ICON,
+  CLOSE_ICON,
+  COPY_ICON,
+  MESSAGE_ICON,
+  REFRESH_ICON,
+} from "../icons.js";
 import { mountPdf, releasePdfs } from "../pdf-view.js";
 import { viewImage } from "../files.js";
 import {
@@ -43,6 +49,7 @@ interface Preview {
   truncated?: boolean;
   size?: number;
   detail?: string;
+  revision?: number;
 }
 
 interface PreviewEl extends HTMLElement {
@@ -53,7 +60,13 @@ interface PreviewEl extends HTMLElement {
   _htmlSource?: boolean;
 }
 
+let previewRevision = 0;
 const isHtml = (path: string): boolean => /\.html?$/i.test(path);
+
+function mediaUrl(shown: Preview, path = shown.path): string {
+  const raw = treeUrl(shown.cid, "/raw", path);
+  return shown.revision ? `${raw}&preview=${shown.revision}` : raw;
+}
 
 interface PreviewHandlers {
   /** Close this preview (its × button). */
@@ -78,18 +91,25 @@ export function createFilePreview(
   const element: PreviewEl = document.createElement("div");
   element.className = "explorer-preview-host";
   let shown: Preview | null = null;
+  let pending: Preview | null = null;
+  const refresh = () => {
+    if (shown) void preview.open(shown.path);
+  };
   const repaint = () => {
-    if (shown) renderPreview(element, shown, handlers);
+    if (shown) renderPreview(element, shown, handlers, refresh);
   };
   const listener = repaint;
   onExplorerChange(listener);
-  return {
+  const preview: FilePreview = {
     element,
     async open(path) {
       const current: Preview = { cid, path, status: "loading" };
-      element._htmlSource = false;
-      shown = current;
-      repaint();
+      pending = current;
+      if (shown?.path !== path || shown.status === "loading") {
+        element._htmlSource = false;
+        shown = current;
+        repaint();
+      } else current.revision = ++previewRevision;
       try {
         const response = await backendFor(cid).api(
           treeUrl(cid, "/file", path),
@@ -99,7 +119,7 @@ export function createFilePreview(
           string,
           unknown
         > | null;
-        if (shown !== current) return;
+        if (pending !== current) return;
         if (!response.ok || !body)
           Object.assign(current, {
             status: "error",
@@ -117,18 +137,21 @@ export function createFilePreview(
             size: Number(body.size) || 0,
           });
       } catch {
-        if (shown === current)
-          Object.assign(current, {
-            status: "error",
-            detail: "Couldn’t reach the server.",
-          });
+        if (pending !== current) return;
+        Object.assign(current, {
+          status: "error",
+          detail: "Couldn’t reach the server.",
+        });
       }
+      pending = null;
+      shown = current;
+      element._explorerKey = undefined;
       repaint();
     },
     dispose() {
       if (element._rs?.selId) dropComments(`${cid}\n${element._rs.selId}`);
       if (commentMount.current === element) commentMount.current = null;
-      shown = null;
+      shown = pending = null;
       offExplorerChange(listener);
       element._markdownAbort?.abort();
       element._explorerKey = undefined;
@@ -136,6 +159,7 @@ export function createFilePreview(
       render(nothing, element);
     },
   };
+  return preview;
 }
 
 let inline: { cid: string; preview: FilePreview } | null = null;
@@ -219,12 +243,11 @@ function markdown(
     signal: controller.signal,
     resolveRelative: (relative) => {
       const path = resolve(relative);
-      return path ? treeUrl(shown.cid, "/raw", path) : null;
+      return path ? mediaUrl(shown, path) : null;
     },
     onImageOpen: (relative) => {
       const path = resolve(relative);
-      if (path)
-        viewImage(shown.cid, baseName(path), treeUrl(shown.cid, "/raw", path));
+      if (path) viewImage(shown.cid, baseName(path), mediaUrl(shown, path));
     },
   });
   // Spec: Relative links to tree files open in this preview, not a download.
@@ -268,13 +291,13 @@ function content(
     return html`<img
       class="files-image explorer-image"
       alt=${baseName(shown.path)}
-      src=${raw}
+      src=${mediaUrl(shown)}
       decoding="async"
     />`;
   if (shown.kind === "pdf") {
     const container = document.createElement("div");
     container.className = "files-pdf report-doc";
-    mountPdf(container, raw);
+    mountPdf(container, mediaUrl(shown));
     return container;
   }
   if (shown.kind !== "text")
@@ -306,6 +329,7 @@ function renderPreview(
   element: PreviewEl,
   shown: Preview,
   handlers: PreviewHandlers,
+  refresh: () => void,
 ): void {
   const key = JSON.stringify([
     shown.cid,
@@ -341,7 +365,7 @@ function renderPreview(
             aria-pressed=${element._htmlSource ? "true" : "false"}
             @click=${() => {
               element._htmlSource = !element._htmlSource;
-              renderPreview(element, shown, handlers);
+              renderPreview(element, shown, handlers, refresh);
             }}
           >
             ${element._htmlSource ? "Preview" : "Source"}
@@ -352,6 +376,7 @@ function renderPreview(
             showChanges(mark.diffPath),
           )
         : nothing}
+      ${actionButton("Refresh file", REFRESH_ICON, refresh)}
       ${actionButton("Copy path", COPY_ICON, () =>
         copyPath(absolutePath(tree, shown.path)),
       )}
