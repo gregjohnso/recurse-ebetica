@@ -155,6 +155,65 @@ export const tests: BrowserTest[] = [
       }
     }
   },
+  // Feature: #0 Visible live Markdown updates after a same-size edit.
+  async function test_live_markdown_preview(browser, base) {
+    const { cid, cwd } = await postFixture(base, "seed-explorer");
+    const path = join(cwd, "README.md");
+    const guide = join(cwd, "docs", "guide.md");
+    const original = await Bun.file(path).text();
+    const originalGuide = await Bun.file(guide).text();
+    for (const width of [390, 1280]) {
+      const phone = width === 390;
+      const page = await browser.newPage({
+        viewport: { width, height: 844 },
+        isMobile: phone,
+        hasTouch: phone,
+      });
+      try {
+        await page.goto(`${base}#agent=${cid}`);
+        if (phone) await page.locator("#pane-fab").click();
+        await page
+          .locator(
+            `${phone ? ".pane-menu-item" : ".rail-btn"}[data-pane="explorer"]`,
+          )
+          .click();
+        await page.locator('#explorer [data-path="README.md"]').click();
+        const article = page.getByRole("article", { name: "README.md" });
+        await article.getByRole("heading", { name: "Demo project" }).waitFor();
+        await Bun.write(path, original.replace("Demo project", "Newer README"));
+        await article
+          .getByRole("heading", { name: "Newer README" })
+          .waitFor({ timeout: 5000 });
+        await article.getByRole("link", { name: "guide" }).click();
+        const guideView = page.getByRole("article", { name: "guide.md" });
+        await guideView
+          .getByRole("heading", { name: "Explorer guide" })
+          .waitFor();
+        await article.waitFor({ state: "hidden" });
+        let hiddenReads = 0;
+        page.on("request", (request) => {
+          const url = new URL(request.url());
+          if (
+            url.pathname.endsWith("/tree/file") &&
+            url.searchParams.get("path") === "README.md"
+          )
+            hiddenReads++;
+        });
+        await Bun.write(
+          guide,
+          originalGuide.replace("Explorer guide", "Explorer notes"),
+        );
+        await guideView
+          .getByRole("heading", { name: "Explorer notes" })
+          .waitFor({ timeout: 5000 });
+        expect(hiddenReads).toBe(0);
+      } finally {
+        await page.close();
+        await Bun.write(path, original);
+        await Bun.write(guide, originalGuide);
+      }
+    }
+  },
   // Regression: #0 Refresh rereads a changed image at the same path.
   async function test_refresh_live_image(browser, base) {
     const { cid, cwd } = await postFixture(base, "seed-explorer");

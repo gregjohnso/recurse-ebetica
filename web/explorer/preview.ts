@@ -62,6 +62,7 @@ interface PreviewEl extends HTMLElement {
 
 let previewRevision = 0;
 const isHtml = (path: string): boolean => /\.html?$/i.test(path);
+const isMarkdown = (path: string): boolean => /\.(?:md|markdown)$/i.test(path);
 
 function mediaUrl(shown: Preview, path = shown.path): string {
   const raw = treeUrl(shown.cid, "/raw", path);
@@ -98,61 +99,55 @@ export function createFilePreview(
   const repaint = () => {
     if (shown) renderPreview(element, shown, handlers, refresh);
   };
-  const listener = repaint;
-  onExplorerChange(listener);
+  let inView = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const inForeground = () => inView && !document.hidden && element.isConnected;
+  const visible = () =>
+    inForeground() && getComputedStyle(element).visibility === "visible";
+  const selecting = () => {
+    const selection = document.getSelection();
+    return (
+      selection &&
+      !selection.isCollapsed &&
+      element.contains(selection.anchorNode)
+    );
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    if (
+      !inForeground() ||
+      pending ||
+      shown?.kind !== "text" ||
+      !isMarkdown(shown.path)
+    )
+      return;
+    const { path, size = 0 } = shown;
+    timer = setTimeout(
+      () => {
+        if (visible() && !pending && !selecting()) void open(path, true);
+        else schedule();
+      },
+      Math.min(8000, Math.max(1000, size / 128)),
+    );
+  };
+  const observer = new IntersectionObserver(([entry]) => {
+    inView = !!entry?.isIntersecting;
+    schedule();
+  });
+  observer.observe(element);
+  document.addEventListener("visibilitychange", schedule);
+  onExplorerChange(repaint);
   const preview: FilePreview = {
     element,
-    async open(path) {
-      const current: Preview = { cid, path, status: "loading" };
-      pending = current;
-      if (shown?.path !== path || shown.status === "loading") {
-        element._htmlSource = false;
-        shown = current;
-        repaint();
-      } else current.revision = ++previewRevision;
-      try {
-        const response = await backendFor(cid).api(
-          treeUrl(cid, "/file", path),
-          { cache: "no-store" },
-        );
-        const body = (await response.json().catch(() => null)) as Record<
-          string,
-          unknown
-        > | null;
-        if (pending !== current) return;
-        if (!response.ok || !body)
-          Object.assign(current, {
-            status: "error",
-            detail:
-              typeof body?.detail === "string"
-                ? body.detail
-                : `Couldn’t open this file (${response.status}).`,
-          });
-        else
-          Object.assign(current, {
-            status: "ready",
-            kind: body.kind,
-            text: typeof body.text === "string" ? body.text : undefined,
-            truncated: body.truncated === true,
-            size: Number(body.size) || 0,
-          });
-      } catch {
-        if (pending !== current) return;
-        Object.assign(current, {
-          status: "error",
-          detail: "Couldn’t reach the server.",
-        });
-      }
-      pending = null;
-      shown = current;
-      element._explorerKey = undefined;
-      repaint();
-    },
+    open,
     dispose() {
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", schedule);
+      clearTimeout(timer);
       if (element._rs?.selId) dropComments(`${cid}\n${element._rs.selId}`);
       if (commentMount.current === element) commentMount.current = null;
       shown = pending = null;
-      offExplorerChange(listener);
+      offExplorerChange(repaint);
       element._markdownAbort?.abort();
       element._explorerKey = undefined;
       releasePdfs(element);
@@ -160,6 +155,63 @@ export function createFilePreview(
     },
   };
   return preview;
+
+  async function open(path: string, automatic = false) {
+    const current: Preview = { cid, path, status: "loading" };
+    pending = current;
+    if (shown?.path !== path || shown.status === "loading") {
+      element._htmlSource = false;
+      shown = current;
+      repaint();
+    } else current.revision = ++previewRevision;
+    try {
+      const response = await backendFor(cid).api(treeUrl(cid, "/file", path), {
+        cache: "no-store",
+      });
+      const body = (await response.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null;
+      if (pending !== current) return;
+      if (!response.ok || !body)
+        Object.assign(current, {
+          status: "error",
+          detail:
+            typeof body?.detail === "string"
+              ? body.detail
+              : `Couldn’t open this file (${response.status}).`,
+        });
+      else
+        Object.assign(current, {
+          status: "ready",
+          kind: body.kind,
+          text: typeof body.text === "string" ? body.text : undefined,
+          truncated: body.truncated === true,
+          size: Number(body.size) || 0,
+        });
+    } catch {
+      if (pending !== current) return;
+      Object.assign(current, {
+        status: "error",
+        detail: "Couldn’t reach the server.",
+      });
+    }
+    pending = null;
+    if (
+      !automatic ||
+      (visible() &&
+        !selecting() &&
+        current.status === "ready" &&
+        (current.text !== shown?.text ||
+          current.size !== shown?.size ||
+          current.kind !== shown?.kind))
+    ) {
+      shown = current;
+      element._explorerKey = undefined;
+      repaint();
+    }
+    schedule();
+  }
 }
 
 let inline: { cid: string; preview: FilePreview } | null = null;
@@ -308,7 +360,7 @@ function content(
   return keyed(
     `${shown.cid}\n${shown.path}`,
     html`<div class="files-text-wrap">
-      ${/\.(?:md|markdown)$/i.test(shown.path)
+      ${isMarkdown(shown.path)
         ? markdown(shown, element, handlers)
         : isHtml(shown.path) && !element._htmlSource
           ? htmlPage(shown)
