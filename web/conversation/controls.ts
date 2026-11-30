@@ -9,6 +9,7 @@ import {
   invalidateCopyFeedback,
 } from "./copy.js";
 import { $, msgsEl, scrollBtn, scrollEl, titleEl } from "../dom.js";
+import { HAND_BACK_ICON, TAKE_CONTROL_ICON } from "../icons.js";
 import { fillViewport, loadOlder } from "./navigation.js";
 import { poll } from "./poll.js";
 import { BOTTOM_FOLLOW_THRESHOLD_PX } from "./scroll-anchor.js";
@@ -75,6 +76,7 @@ scrollBtn.addEventListener("click", scrollToLatest);
 const takeoverBtn = $<HTMLButtonElement>("#takeover-btn")!;
 // Serializes absolute-state POSTs to prevent reversed completion.
 let takeoverBusy = false;
+let takeoverIcon = "";
 
 export type TakeoverToggleResult =
   | { ok: true; takenOver: boolean }
@@ -104,6 +106,12 @@ export function paintTakeoverControl(conv?: Conversation | null): void {
   const menuLabel = taken ? "Hand back control" : "Take control";
   takeoverBtn.querySelector("span")!.textContent = menuLabel;
   takeoverBtn.setAttribute("aria-label", menuLabel);
+  const icon = taken ? HAND_BACK_ICON : TAKE_CONTROL_ICON;
+  if (icon !== takeoverIcon) {
+    takeoverBtn.querySelector("svg")?.remove();
+    takeoverBtn.insertAdjacentHTML("afterbegin", icon);
+    takeoverIcon = icon;
+  }
 }
 
 export async function requestTakeoverToggle(
