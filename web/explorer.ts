@@ -274,23 +274,43 @@ function openFile(cid: string, path: string, fromReply = false): void {
   } else if (!fromReply || openPane(PANE_ID)) void openPreview(cid, path);
 }
 
-// Reply links address only the conversation shown in the main thread.
-document.addEventListener("click", (event) => {
-  if (event.defaultPrevented || !(event.target instanceof Element)) return;
-  const link = event.target.closest(
-    "#messages .msg.assistant .content a[href^='#file=']",
-  );
-  if (!link) return;
-  event.preventDefault();
-  const cid = explorerCid();
-  const href = link.getAttribute("href")!;
-  if (!cid || href.length > 4096 || /[&#]/.test(href.slice(1))) return;
-  const path = new URLSearchParams(href.slice(1)).get("file");
-  if (!path || path.includes("\0")) return;
-  if (path.split("/").some((part) => !part || part === "." || part === ".."))
-    return;
-  openFile(cid, path, true);
-});
+function replyFilePath(href: string): string | null {
+  if (!href || href.length > 4096) return null;
+  let raw: string | null = null;
+  if (href.startsWith("#file=")) {
+    if (/[&#]/.test(href.slice(1))) return null;
+    raw = new URLSearchParams(href.slice(1)).get("file");
+  } else if (!/^([a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(href)) {
+    const clean = href.split("#", 1)[0]!;
+    if (clean.includes("?")) return null;
+    try {
+      raw = decodeURIComponent(clean.replace(/^(?:\.\/)+/, ""));
+    } catch {
+      return null;
+    }
+  }
+  if (!raw || raw.includes("\0") || raw.includes("\\")) return null;
+  const parts = raw.split("/");
+  return parts.some((part) => !part || part === "." || part === "..")
+    ? null
+    : raw;
+}
+
+function registerReplyFileLinks(): void {
+  // Invariant: Reply links address only the main thread's conversation.
+  document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || !(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>(
+      "#messages .msg.assistant .content a[href]:not([download])",
+    );
+    const path = link ? replyFilePath(link.getAttribute("href")!) : null;
+    if (!path) return;
+    event.preventDefault();
+    const cid = explorerCid();
+    if (cid) openFile(cid, path, true);
+  });
+}
+registerReplyFileLinks();
 
 registerDockPanelKind(FILE_TAB, (id, agentId) => {
   if (agentId === DRAFT) return null;

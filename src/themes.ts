@@ -1,6 +1,6 @@
 // Pi palettes generate web tokens; themes.json selects family/appearance.
 // Operator bubbles keep Pi lightness/hue with capped chroma.
-// Legacy values stay readable; custom singles may override tokens.
+// Legacy values stay readable; Studio and custom singles may override tokens.
 // Report invalid entries; atomic writes retain unknown keys.
 import {
   colorToHex,
@@ -11,6 +11,7 @@ import {
   parseColor,
 } from "@earendil-works/pi-tui";
 import builtins from "./themes/palettes.json";
+import studio from "./themes/studio.json";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -44,7 +45,10 @@ const { generateSystemThemeColors, wcagContrast, terminalAppearance } =
       second: ReturnType<typeof colorToRgb>,
     ) => number;
   };
-export const themePalettes: ThemePalette[] = builtins.themes;
+export const themePalettes: ThemePalette[] = [
+  ...builtins.themes,
+  ...studio.themes,
+];
 
 /** Expose Pi roles; terminal-default text uses the palette foreground. */
 export function generatePaletteColors(palette: ThemePalette) {
@@ -296,7 +300,7 @@ const LENGTH = /^(?:0|\d{1,3}(?:\.\d+)?px)$/;
 const FONT_STACK = /^[\w\s,"'-]{1,200}$/;
 
 /** Generated tokens with the palette's overrides applied. */
-function themeTokens(palette: ThemePalette): Record<string, string> {
+export function themeTokens(palette: ThemePalette): Record<string, string> {
   return { ...generateTheme(palette), ...palette.tokens };
 }
 
@@ -342,6 +346,7 @@ export const themeFamilies = [
   ["Gruvbox Dark", "Gruvbox Light", "Gruvbox"],
   ["Nord", "Nord Light", "Nord"],
   ["Catppuccin Frappé", "Catppuccin Latte", "Catppuccin"],
+  ["Studio Dark", "Studio Light", "Studio"],
 ] as const;
 const familyFor = (name: string) =>
   themeFamilies.find(([dark, light]) => name === dark || name === light);
@@ -393,6 +398,8 @@ function selection(raw: Record<string, unknown>, problems: string[]) {
     ? raw.custom
     : []
   ).entries()) {
+    if (studio.themes.some((palette) => Bun.deepEquals(palette, entry)))
+      continue;
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
     const label = `Custom theme ${name || `#${index + 1}`}`;
     const colours = [

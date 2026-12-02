@@ -109,6 +109,28 @@ export const tests: BrowserTest[] = [
           .getByRole("heading", { name: "Updated workspace file" })
           .waitFor();
         expect(await tab.count()).toBe(1);
+        if (phone)
+          await page.getByRole("button", { name: "Close README.md" }).click();
+        else {
+          await tab.hover();
+          await tab.locator(".dv-default-tab-action").click();
+        }
+        await reply
+          .getByRole("link", { name: "README.md", exact: true })
+          .click();
+        await article
+          .getByRole("heading", { name: "Updated workspace file" })
+          .waitFor();
+        expect(await tab.count()).toBe(1);
+        if (phone)
+          await page.getByRole("button", { name: "Close README.md" }).click();
+        await reply
+          .getByRole("link", { name: "guide.md", exact: true })
+          .click();
+        await page
+          .getByRole("article", { name: "guide.md" })
+          .getByRole("heading", { name: "Explorer guide" })
+          .waitFor();
       } finally {
         await Bun.write(path, original);
         await page.close();

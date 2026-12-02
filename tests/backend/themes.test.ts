@@ -8,11 +8,14 @@ import {
   contrast,
   generatePaletteColors,
   generateTheme,
+  renderThemeCss,
   themePalettes,
+  themeTokens,
   readTheme,
   readThemeSettings,
   writeTheme,
 } from "../../src/themes";
+import studio from "../../src/themes/studio.json";
 
 test("selection validates real files, preserves extra keys, and renders system CSS", async () => {
   const dir = await mkdtemp(join(tmpdir(), "themes-")),
@@ -206,11 +209,113 @@ test("old selections migrate to one family and preserve its appearance across sa
   }
 });
 
+test("Studio follows the system appearance, passes custom-token validation and keeps text, controls and focus readable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "themes-studio-"));
+  const path = join(dir, "themes.json");
+  const [dark, light] = studio.themes;
+  try {
+    await writeFile(
+      path,
+      JSON.stringify({
+        theme: "Studio Light",
+        custom: [
+          ...studio.themes,
+          ...studio.themes.map((p) => ({ ...p, name: `Copy ${p.name}` })),
+        ],
+      }),
+    );
+    const named = await readTheme(path);
+    expect(named.problems).toEqual([]);
+    expect(named.custom.map((p) => p.name)).toEqual([
+      "Copy Studio Dark",
+      "Copy Studio Light",
+    ]);
+    expect([named.theme, named.appearance]).toEqual(["Studio Dark", "light"]);
+    expect(named.css).toBe(renderThemeCss(light!));
+    const system = await writeTheme(path, { appearance: "system" });
+    expect(system.css).toBe(
+      `${renderThemeCss(dark!)}@media (prefers-color-scheme: light){${renderThemeCss(light!)}}`,
+    );
+    expect(
+      system.themes
+        .filter((t) => t.family === "Studio Dark")
+        .map((t) => [t.name, t.label, t.appearance]),
+    ).toEqual([
+      ["Studio Dark", "Studio", "dark"],
+      ["Studio Light", "Studio", "light"],
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  const surfaces = [
+    "bg",
+    "panel",
+    "panel-2",
+    "code-bg",
+    "user-bubble",
+    "shell-bg",
+    "frame-bg",
+    "input-bg",
+    "row-selected",
+    "count-bg",
+  ];
+  const texts = [
+    "text",
+    "muted",
+    "text-faint",
+    "text-placeholder",
+    "accent",
+    "info",
+    "danger",
+    "error-text",
+    "running",
+    "running-strong",
+    "warn",
+    "notice",
+    "usage-prompt",
+    "usage-output",
+  ];
+  for (const palette of studio.themes) {
+    const t = themeTokens(palette);
+    for (const role of [
+      ...texts,
+      ...Object.keys(t).filter((k) => k.startsWith("syntax-")),
+    ])
+      for (const surface of surfaces)
+        expect(
+          contrast(t[role]!, t[surface]!),
+          `${palette.name}: ${role} on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+    for (const [front, back, minimum] of [
+      ["text-on-accent", "accent", 4.5],
+      ["text-on-accent", "accent-deep", 4.5],
+      ["count-text-active", "count-bg-active", 4.5],
+      ["input-border", "bg", 3],
+      ["accent-dim", "bg", 3],
+      ["accent-dim", "panel-2", 3],
+      ["row-cursor", "frame-bg", 3],
+      ["row-cursor", "row-selected", 3],
+      ["accent", "bg", 3],
+      ["accent", "panel", 3],
+    ] as const)
+      expect(
+        contrast(t[front]!, t[back]!),
+        `${palette.name}: ${front} on ${back}`,
+      ).toBeGreaterThanOrEqual(minimum);
+    expect(t).toMatchObject({
+      "content-inset": "8px",
+      "content-radius": "12px",
+      "focus-width": "2px",
+    });
+    expect(t["font-sans"]).toStartWith('"Inter", ');
+  }
+});
+
 describe("terminal palette themes", () => {
   // Feature: #2429 cap loud ANSI-blue bubbles without greying muted Pi tints.
   test("operator bubbles cap chroma while preserving Pi lightness, hue and below-cap bytes", () => {
     const changed: string[] = [];
-    for (const palette of themePalettes) {
+    for (const palette of themePalettes.filter((p) => !p.tokens)) {
       const pi = generatePaletteColors(palette).colors.userMessageBg!;
       const original = colorToOklch(parseColor(pi));
       const hex = generateTheme(palette)["user-bubble"]!;
@@ -235,7 +340,8 @@ describe("terminal palette themes", () => {
     ]);
   });
   test("reproduces the recorded Pi generator output and palette inputs", () => {
-    expect(themePalettes).toEqual(
+    const piPalettes = themePalettes.filter((p) => !p.tokens);
+    expect(piPalettes).toEqual(
       fixture.themes.map(({ name, background, foreground, palette }) => ({
         name,
         background,
@@ -243,7 +349,7 @@ describe("terminal palette themes", () => {
         palette: palette.slice(0, 16),
       })),
     );
-    for (const palette of themePalettes) {
+    for (const palette of piPalettes) {
       const recorded = fixture.themes.find((p) => p.name === palette.name)!;
       const { colors, appearance } = generatePaletteColors(palette);
       expect(String(appearance)).toBe(recorded.appearance);

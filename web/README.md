@@ -54,6 +54,7 @@ that overrides generated colours, the layout colours in theme.css (inputs, rows,
 rail buttons, the shell and frame), the `radius-*` scale, `focus-width`, and
 `content-inset`/`content-radius`, which float the chat and panes as inset cards,
 `icon-radius` for icon-only buttons, and the `font-sans`/`font-mono` stacks. The
+built-in Studio family ([src/themes/studio.json](../src/themes/studio.json)) uses the same `tokens` object. The
 build publishes Inter ([inter/](inter/), OFL) for stacks that name it;
 [src/themes.ts](../src/themes.ts) validates the names and values. [icons.ts](icons.ts) holds every inline SVG icon; the server fills
 `index.html`'s `<svg data-icon="NAME">` slots from it. Oxlint does not cover Lit

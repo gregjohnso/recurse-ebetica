@@ -36,7 +36,7 @@
 }
 
 /* The main editor and live status share one card. */
-html:not([data-embed]) #composer-shell { --composer-border: var(--border); }
+html:not([data-embed]) #composer-shell { --composer-border: var(--input-border); }
 @media (min-width: 701px) {
   html:not([data-embed]) #composer-shell { container: composer / inline-size; }
 }
