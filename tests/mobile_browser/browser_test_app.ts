@@ -946,7 +946,7 @@ const routes: Record<string, (request: Request) => Promise<Json>> = {
     await sayDurable(
       "explorer-demo",
       "Show the files.",
-      "Read the [README](#file=README.md) or [open it again](#file=README%2Emd).",
+      "Read the [README](#file=README.md) or [open it again](#file=README%2Emd).\n\n```python\ndef hello():\n    return 'world'\n```",
     );
     return { cid: "explorer-demo", cwd };
   },

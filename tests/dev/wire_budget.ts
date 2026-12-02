@@ -632,7 +632,11 @@ interface Pairing {
   paired: Record<string, number>;
 }
 
-/** Counts every request of one page through CDP Network events. */
+/**
+ * Counts every request of one page and its dedicated workers through CDP
+ * Network events. Request ids are shared across targets: a worker's own
+ * target reports its requests and the end of its script's request.
+ */
 class Meter {
   /** One entry per request hop; a redirect starts a new hop. */
   private exchanges: Exchange[] = [];
@@ -643,6 +647,11 @@ class Meter {
   static async attach(page: Page): Promise<Meter> {
     const meter = new Meter();
     const cdp = await page.context().newCDPSession(page);
+    const listeners = new Map<string, (event: Json) => void>();
+    const on = (name: string, listener: (event: Json) => void) => {
+      listeners.set(name, listener);
+      cdp.on(name as "Network.requestWillBeSent", listener);
+    };
     const current = (id: string) => meter.hops.get(id)?.at(-1);
     // Invariant: CDP sends ExtraInfo only for hops it flags (hasExtraInfo,
     // redirectHasExtraInfo), in hop order, possibly before the hop's events.
@@ -674,13 +683,13 @@ class Meter {
       handle: (event: Json, hop: Exchange) => void,
     ) => {
       handlers.set(name, handle);
-      cdp.on(name as "Network.requestWillBeSentExtraInfo", (event: Json) => {
+      on(name, (event: Json) => {
         const entry = pairing(event.requestId);
         entry.waiting.set(name, [...(entry.waiting.get(name) ?? []), event]);
         pair(event.requestId);
       });
     };
-    cdp.on("Network.requestWillBeSent", (event: Json) => {
+    on("Network.requestWillBeSent", (event: Json) => {
       const hops = meter.hops.get(event.requestId) ?? [];
       const prior = hops.at(-1);
       if (event.redirectResponse && prior) {
@@ -715,7 +724,7 @@ class Meter {
     onExtraInfo("Network.requestWillBeSentExtraInfo", (event, item) => {
       item.sent += headerBytes(event.headers);
     });
-    cdp.on("Network.requestServedFromCache", (event: Json) => {
+    on("Network.requestServedFromCache", (event: Json) => {
       const item = current(event.requestId);
       if (item) item.cacheHit = "memory";
     });
@@ -729,7 +738,7 @@ class Meter {
         item.status = 304;
       }
     });
-    cdp.on("Network.responseReceived", (event: Json) => {
+    on("Network.responseReceived", (event: Json) => {
       const item = current(event.requestId);
       if (!item) return;
       if (event.hasExtraInfo) flag(event.requestId, item);
@@ -746,25 +755,48 @@ class Meter {
       item.received = Math.max(item.received, response.encodedDataLength);
       item.headers ||= response.encodedDataLength;
     });
-    cdp.on("Network.dataReceived", (event: Json) => {
+    on("Network.dataReceived", (event: Json) => {
       const item = current(event.requestId);
       if (!item) return;
       item.body += event.dataLength;
       item.received += event.encodedDataLength;
     });
-    cdp.on("Network.loadingFinished", (event: Json) => {
+    on("Network.loadingFinished", (event: Json) => {
       const item = current(event.requestId);
       if (!item) return;
       item.received = Math.max(item.received, event.encodedDataLength);
       item.done = true;
     });
-    cdp.on("Network.loadingFailed", (event: Json) => {
+    on("Network.loadingFailed", (event: Json) => {
       const item = current(event.requestId);
       if (item) item.done = true;
       const waiting = [...pairing(event.requestId).waiting.values()];
       if (waiting.some((events) => events.length)) flag(event.requestId, item);
     });
+    // Non-flat sessions: Playwright drops events of flat sessions it did not
+    // open. Each target starts paused, so its first requests are seen.
+    let sent = 0;
+    cdp.on("Target.attachedToTarget", (event: Json) => {
+      const send = (method: string) =>
+        cdp
+          .send("Target.sendMessageToTarget", {
+            sessionId: event.sessionId,
+            message: JSON.stringify({ id: ++sent, method }),
+          })
+          .catch(() => undefined);
+      if (event.targetInfo.type === "worker") void send("Network.enable");
+      void send("Runtime.runIfWaitingForDebugger");
+    });
+    cdp.on("Target.receivedMessageFromTarget", (event: Json) => {
+      const message = JSON.parse(event.message);
+      if (message.method) listeners.get(message.method)?.(message.params);
+    });
     await cdp.send("Network.enable");
+    await cdp.send("Target.setAutoAttach", {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: false,
+    });
     return meter;
   }
 

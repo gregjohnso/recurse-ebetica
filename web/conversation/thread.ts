@@ -11,6 +11,7 @@ import {
   planVEyePress,
 } from "../thread-render/activity-boundary.js";
 import { turnGroupBlocks } from "../thread-render/turn-groups.js";
+import { highlightCodeIn } from "../thread-render/code-highlight.js";
 import { updateChrome } from "./chrome.js";
 import {
   cancelThreadBottom,
@@ -756,6 +757,7 @@ export function paint(conv: Conversation): void {
     );
   const [threadT, liveBar] = threadTemplate(conv);
   render(threadT, msgsEl);
+  highlightCodeIn(msgsEl);
   render(liveBar ? liveBar() : nothing, liveBarEl);
   liveBarEl.hidden = !liveBar;
   for (const image of msgsEl.querySelectorAll<HTMLImageElement>("img")) {

@@ -38,6 +38,45 @@ const conversationReads = (page: Page, cid: string): string[] => {
 };
 
 export const tests: BrowserTest[] = [
+  // Feature: #0 Explorer and language-tagged replies colour source without changing its text.
+  async function test_source_syntax_highlighting(browser, base) {
+    const { cid, cwd } = await postFixture(base, "seed-explorer");
+    const path = join(cwd, "docs", "source.py");
+    const source = "def hello():\n    return '<b>world</b>'\n";
+    await Bun.write(path, source);
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 844 },
+    });
+    try {
+      await page.goto(`${base}#agent=${cid}`);
+      const reply = page.locator(
+        "#messages .msg.assistant code.language-python",
+      );
+      await reply.locator(".hljs-keyword", { hasText: "return" }).waitFor();
+      expect(await reply.textContent()).toBe(
+        "def hello():\n    return 'world'\n",
+      );
+      await page.locator('.rail-btn[data-pane="explorer"]').click();
+      await page.locator('#explorer [data-path="docs"]').click();
+      await page.locator('#explorer [data-path="docs/source.py"]').click();
+      const preview = page
+        .getByRole("article", { name: "source.py" })
+        .locator("pre");
+      const keyword = preview.locator(".hljs-keyword", { hasText: "return" });
+      const element = await keyword.elementHandle();
+      await page.waitForFunction((el) => {
+        const pre = el.closest("pre");
+        return (
+          pre && getComputedStyle(el).color !== getComputedStyle(pre).color
+        );
+      }, element);
+      expect(await preview.textContent()).toBe(source);
+      expect(await preview.locator("b").count()).toBe(0);
+    } finally {
+      await page.close();
+      await Bun.file(path).delete();
+    }
+  },
   // Feature: #0 A reply links to the current workspace file, not a snapshot.
   async function test_reply_workspace_file_link(browser, base) {
     const { cid, cwd } = await postFixture(base, "seed-explorer");
