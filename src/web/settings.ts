@@ -66,7 +66,7 @@ export const PI_PROVIDER_LABELS: readonly (readonly [string, string])[] = [
   ["openrouter", "OpenRouter"],
   ["gemini", "Gemini"],
 ];
-const GEMINI_KEY = /^[\x21-\x7e]{20,512}$/u;
+const GEMINI_KEY = /^(?![{!])[\x21-\x7e]{20,512}$/u;
 
 // Serve ladder choices separately from full searchable Settings catalog.
 // Stored unlisted/logged-out IDs stay visible with a reachability reason.
@@ -459,15 +459,13 @@ export function registerSettingsRoutes(
     const authed = config.authedModelProviders();
     const custom = config.customModelProviders();
     const providers: Rec[] = PI_PROVIDER_LABELS.filter(
-      ([id]) => id !== "gemini" || !Object.hasOwn(custom, "google"),
+      ([id]) => id !== "gemini" || !config.hasCustomGeminiRoute(),
     ).map(([id, label]) => ({
       id,
       label,
       authed: logicalProviderAuthed(id, authed),
     }));
-    const catalog = config
-      .chatModels()
-      .filter((option) => authed.has(config.providerOf(option.id)));
+    const catalog = config.authedChatModels();
     for (const name of Object.keys(custom))
       providers.push({
         id: name,
@@ -475,10 +473,8 @@ export function registerSettingsRoutes(
         custom: true,
         authed: authed.has(name),
       });
-    const want = config.defaultChatModel();
-    const fallback = catalog.length ? catalog[0]!.id : null;
     return conditionalJson(ex.request, {
-      default: catalog.some((option) => option.id === want) ? want : fallback,
+      default: config.signedInDefaultChatModel(catalog),
       models: catalog,
       backend: "pi",
       providers,
@@ -825,12 +821,12 @@ export function registerSettingsRoutes(
     async (ex) => {
       const { key: raw } = await jsonDictBody(ex);
       const key = typeof raw === "string" ? pyStrip(raw) : "";
-      if (!GEMINI_KEY.test(key) || /^[{!]/u.test(key))
+      if (!GEMINI_KEY.test(key))
         throw new HttpError(
           422,
           "Enter a Gemini API key from Google AI Studio.",
         );
-      if (Object.hasOwn(config.customModelProviders(), "google"))
+      if (config.hasCustomGeminiRoute())
         throw new HttpError(
           409,
           'Rename the custom provider named "google" before adding a Gemini key.',

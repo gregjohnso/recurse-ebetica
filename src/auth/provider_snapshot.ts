@@ -81,13 +81,11 @@ export class ProviderSnapshot {
     } catch {
       names = [];
     }
-    if (!names.includes("google")) {
-      const [, key] = await quiet(
-        () => sources.storedApiKey(GEMINI_CREDENTIAL),
-        [false, null],
-      );
-      if (key) authed.add("google");
-    }
+    const [, geminiKey] = await quiet(
+      () => sources.storedApiKey(GEMINI_CREDENTIAL),
+      [false, null],
+    );
+    if (geminiKey) authed.add(GEMINI_CREDENTIAL);
     for (const name of names) {
       const [, key] = await quiet(() => sources.storedApiKey(name), [
         false,

@@ -4,6 +4,7 @@
 // Zero-window CLI reads stay synchronous; no refusal before the first list.
 import { createHash } from "node:crypto";
 import { ConfigFiles } from "./config_files";
+import { GEMINI_CREDENTIAL } from "./auth/provider_store";
 import fs from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { readFile, stat } from "node:fs/promises";
@@ -283,6 +284,7 @@ const SONNET_ROUTE: ModelRoute = {
   model: "claude-sonnet-5",
   effort: "low",
 };
+const BUILTIN_DEFAULT_CHAT_MODEL = "anthropic/claude-opus-5-5";
 const CODEX_LUNA_ROUTE: ModelRoute = {
   provider: "openai-codex",
   model: "gpt-5.6-luna",
@@ -750,7 +752,7 @@ export class Config {
     this.storedCustomProviderSource =
       options.storedCustomProviders ?? (() => []);
     this.CHAT_MODEL = this.canonicalModelId(
-      this.env.CHAT_MODEL ?? "anthropic/claude-opus-5-5",
+      this.env.CHAT_MODEL ?? BUILTIN_DEFAULT_CHAT_MODEL,
     );
     this.chatEffortOverride = this.env.CHAT_EFFORT;
     if (this.chatEffortOverride !== undefined)
@@ -936,12 +938,18 @@ export class Config {
   }
 
   private pinLadderReviewer(value: ModelPolicy): ModelPolicy {
-    const reviewer = this.ladderReviewer();
+    const ladder = this.ladderReviewer();
+    const reviewer = this.isGeminiModel(`${ladder.provider}/${ladder.model}`)
+      ? value.reviewer
+      : ladder;
     const seen = new Set([routeKey(reviewer)]);
     const fallbacks: ModelRoute[] = [];
     for (const candidate of [value.reviewer, ...value.reviewer_fallbacks]) {
       const key = routeKey(candidate);
-      if (!seen.has(key)) {
+      if (
+        !seen.has(key) &&
+        !this.isGeminiModel(`${candidate.provider}/${candidate.model}`)
+      ) {
         seen.add(key);
         fallbacks.push({ ...candidate });
       }
@@ -1330,8 +1338,7 @@ export class Config {
     if (inputs.policies) return inputs.policies;
     const out: Record<string, ModelPolicy> = Object.create(null);
     for (const [provider, label] of PI_MODEL_ROUTES) {
-      if (provider === "google" && Object.hasOwn(inputs.providers, provider))
-        continue;
+      if (provider === "google" && this.hasCustomGeminiRoute()) continue;
       for (const model of inputs.pi?.[provider] ?? []) {
         const id = `${provider}/${model.id}`;
         out[id] = this.routePolicy(
@@ -1423,19 +1430,33 @@ export class Config {
     return levels ? [...levels] : null;
   }
 
+  hasCustomGeminiRoute(): boolean {
+    return Object.hasOwn(this.customModelProviders(), "google");
+  }
+
+  private isGeminiModel(model: string): boolean {
+    return this.providerOf(model) === "google" && !this.hasCustomGeminiRoute();
+  }
+
+  private automaticFallbackModel(): string {
+    return this.isGeminiModel(this.CHAT_MODEL)
+      ? BUILTIN_DEFAULT_CHAT_MODEL
+      : this.CHAT_MODEL;
+  }
+
+  signedInDefaultChatModel(catalog: readonly ModelOption[]): string | null {
+    const eligible = catalog.filter(({ id }) => !this.isGeminiModel(id));
+    const want = this.customDefaultModel() || this.automaticFallbackModel();
+    return eligible.some(({ id }) => id === want)
+      ? want
+      : (eligible[0]?.id ?? null);
+  }
+
   defaultChatModel(): string {
-    const want = this.customDefaultModel() || this.CHAT_MODEL;
-    let authedCatalog: string[];
-    try {
-      const providers = this.authedModelProviders();
-      authedCatalog = this.chatModels()
-        .filter((option) => providers.has(this.providerOf(option.id)))
-        .map((option) => option.id);
-    } catch {
-      authedCatalog = [];
-    }
-    if (!authedCatalog.length) return want;
-    return authedCatalog.includes(want) ? want : authedCatalog[0]!;
+    return (
+      this.signedInDefaultChatModel(this.authedChatModels()) ??
+      (this.customDefaultModel() || this.automaticFallbackModel())
+    );
   }
 
   /** Days deleted history remains available; applied each maintenance pass. */
@@ -1616,6 +1637,8 @@ export class Config {
     } catch {
       return new Set();
     }
+    if (authed.delete(GEMINI_CREDENTIAL) && !this.hasCustomGeminiRoute())
+      authed.add("google");
     for (const provider of this.configuredCustomProviders())
       authed.add(provider);
     return authed;
@@ -1683,12 +1706,15 @@ export class Config {
       let catalog: string[];
       try {
         catalog = this.chatModels()
-          .filter((option) => authed.has(this.providerOf(option.id)))
-          .map((option) => option.id);
+          .filter(
+            ({ id }) =>
+              authed.has(this.providerOf(id)) && !this.isGeminiModel(id),
+          )
+          .map(({ id }) => id);
       } catch {
         catalog = [];
       }
-      const best = catalog[0] ?? this.CHAT_MODEL;
+      const best = catalog[0] ?? this.automaticFallbackModel();
       entries = [
         [best, "low"],
         [best, "medium"],

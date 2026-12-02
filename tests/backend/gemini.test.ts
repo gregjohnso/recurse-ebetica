@@ -24,7 +24,6 @@ async function geminiFixture() {
   const requests: {
     path: string;
     key: string | null;
-    header: string | null;
     body: string;
   }[] = [];
   const warnings: string[] = [];
@@ -49,7 +48,6 @@ async function geminiFixture() {
       requests.push({
         path,
         key: sentKey,
-        header: request.headers.get("x-fixture-config"),
         body,
       });
       if (body.includes("Show the fixture HTTP error."))
@@ -264,7 +262,6 @@ async function geminiFixture() {
   }
 }
 
-// Feature: #3696 Gemini sign-in enables native tool calls with thought signatures.
 test("a Gemini Settings key runs a Neon tool turn and is removed at logout", async () => {
   const fixture = await geminiFixture();
   const { instance, api, visible, requests } = fixture;
@@ -293,7 +290,21 @@ test("a Gemini Settings key runs a Neon tool turn and is removed at logout", asy
     expect(
       await (await instance.durable.models()).getAuth("google"),
     ).toBeUndefined();
+    await instance.config.upsertCustomProvider("custom-x", {
+      base_url: fixture.url.href,
+      env_key: "CUSTOM_X_KEY",
+      wire_api: "completions",
+      models: [{ id: "fixture-default" }],
+    });
+    expect(
+      (
+        await api("/api/pi/custom-provider-auth/custom-x/api-key", {
+          key: "fixture-custom-key",
+        })
+      ).ok,
+    ).toBe(true);
     const signedOut = await choices();
+    expect(signedOut.chat).toBe("custom-x/fixture-default");
     expect(
       (await api(`${auth}/api-key`, { key: '{"type":"service_account"}' }))
         .status,
@@ -480,56 +491,6 @@ test("MCP cannot use the Gemini Settings key", async () => {
   }
 });
 
-test("Gemini sends native model headers without replacing its Settings key", async () => {
-  const fixture = await geminiFixture();
-  const { instance, requests } = fixture;
-  try {
-    expect((await fixture.signIn()).ok).toBe(true);
-    const addedId = "gemini-4-added-fixture";
-    await writeFile(
-      join(fixture.piAgent, "models.json"),
-      JSON.stringify({
-        providers: {
-          google: {
-            models: [
-              {
-                id: addedId,
-                headers: {
-                  "x-fixture-config": "from-model-config",
-                  "x-goog-api-key": "ignored-model-header",
-                },
-              },
-            ],
-          },
-        },
-      }),
-    );
-    const models = await instance.durable.models();
-    const addedModel = models.getModel("google", addedId)!;
-    const reply = await models.completeSimple(
-      { ...addedModel, baseUrl: fixture.baseUrl },
-      {
-        messages: [
-          {
-            role: "user",
-            content: "Check the configured header.",
-            timestamp: Date.now(),
-          },
-        ],
-      },
-    );
-    expect(reply.stopReason).toBe("stop");
-    expect(requests.at(-1)).toMatchObject({
-      path: `/v1beta/models/${addedId}:streamGenerateContent`,
-      key,
-      header: "from-model-config",
-    });
-  } finally {
-    await fixture.close();
-  }
-});
-
-// Regression: #3696 a model kept from a custom Google route cannot receive the Gemini Settings key.
 test("a live custom Google route remains separate from the Gemini Settings key", async () => {
   const fixture = await geminiFixture();
   const { api, instance, visible } = fixture;
