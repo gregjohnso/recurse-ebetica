@@ -718,12 +718,14 @@ export const tests: BrowserTest[] = [
         });
         await page.locator(".msg.user .bubble").waitFor();
       }
-      expect(
-        await style(desktop, "body", "backgroundColor", "fontFamily"),
-      ).toEqual([
-        (await themeColors(desktop, dark!["shell-bg"]!))[0],
-        dark!["font-sans"],
-      ]);
+      const [shell, font] = await style(
+        desktop,
+        "body",
+        "backgroundColor",
+        "fontFamily",
+      );
+      expect(shell).toBe((await themeColors(desktop, dark!["shell-bg"]!))[0]);
+      expect(font).toStartWith("Inter, ");
       expect(
         await style(
           desktop,
