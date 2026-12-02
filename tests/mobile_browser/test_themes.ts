@@ -6,6 +6,7 @@ import {
   renderThemeCss,
   themePalettes,
   themeFamilies,
+  themeTokens,
 } from "../../src/themes";
 import captured from "../backend/fixtures/pull_request_diff.json";
 import {
@@ -672,6 +673,116 @@ export const tests: BrowserTest[] = [
     } finally {
       await page.close();
       await rm(join(data, "data/config/themes.json"), { force: true });
+    }
+  },
+  async function test_studio_insets_desktop_and_reflows_phone_with_visible_focus(
+    browser,
+    base,
+    data,
+  ) {
+    const path = join(data, "data/config/themes.json");
+    const [dark, light] = ["Studio Dark", "Studio Light"].map((name) =>
+      themeTokens(themePalettes.find((p) => p.name === name)!),
+    );
+    await mkdir(join(data, "data/config"), { recursive: true });
+    await writeFile(
+      path,
+      JSON.stringify({ theme: "Studio Dark", appearance: "system" }),
+    );
+    const { demo } = await postFixture(base, "seed-theme-surfaces");
+    const desktop = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+      colorScheme: "dark",
+    });
+    const phone = await browser.newPage({
+      viewport: { width: 320, height: 640 },
+      isMobile: true,
+      hasTouch: true,
+      colorScheme: "light",
+    });
+    const style = (page: Page, selector: string, ...properties: string[]) =>
+      page
+        .locator(selector)
+        .first()
+        .evaluate(
+          (node, properties) =>
+            properties.map(
+              (name) => (globalThis as any).getComputedStyle(node)[name],
+            ),
+          properties,
+        );
+    try {
+      for (const page of [desktop, phone]) {
+        await page.goto(`${base}#agent=${demo}`, {
+          waitUntil: "domcontentloaded",
+        });
+        await page.locator(".msg.user .bubble").waitFor();
+      }
+      expect(
+        await style(desktop, "body", "backgroundColor", "fontFamily"),
+      ).toEqual([
+        (await themeColors(desktop, dark!["shell-bg"]!))[0],
+        dark!["font-sans"],
+      ]);
+      expect(
+        await style(
+          desktop,
+          "#main",
+          "backgroundColor",
+          "marginTop",
+          "borderTopLeftRadius",
+        ),
+      ).toEqual([(await themeColors(desktop, dark!.bg!))[0], "8px", "12px"]);
+      const composerBorder = () =>
+        style(desktop, "#composer", "borderTopColor");
+      expect(await composerBorder()).toEqual(
+        await themeColors(desktop, dark!["input-border"]!),
+      );
+      await desktop.locator("#input").click();
+      expect(await composerBorder()).toEqual(
+        await themeColors(desktop, dark!["accent-dim"]!),
+      );
+      await desktop.keyboard.press("Tab");
+      const rail = desktop.locator(".rail-btn[data-pane]").first();
+      await rail.focus();
+      expect(
+        await rail.evaluate((node) => node.matches(":focus-visible")),
+      ).toBe(true);
+      expect(
+        await style(
+          desktop,
+          ".rail-btn[data-pane]",
+          "outlineStyle",
+          "outlineWidth",
+          "outlineColor",
+        ),
+      ).toEqual([
+        "solid",
+        "2px",
+        (await themeColors(desktop, dark!.accent!))[0],
+      ]);
+      expect(
+        await style(phone, "#main", "backgroundColor", "marginTop"),
+      ).toEqual([(await themeColors(phone, light!.bg!))[0], "0px"]);
+      expect(await style(phone, "#input", "fontSize")).toEqual(["16px"]);
+      const reflow = await phone.evaluate(() => {
+        const { document } = globalThis as any;
+        return {
+          page: document.documentElement.scrollWidth,
+          composer: document.querySelector("#composer").getBoundingClientRect()
+            .right,
+        };
+      });
+      expect(reflow.page).toBe(320);
+      expect(reflow.composer).toBeLessThanOrEqual(320);
+      await phone.emulateMedia({ colorScheme: "dark" });
+      expect(await style(phone, "#main", "backgroundColor")).toEqual(
+        await themeColors(phone, dark!.bg!),
+      );
+    } finally {
+      await desktop.close();
+      await phone.close();
+      await rm(path, { force: true });
     }
   },
   // Regression: #2323 Mermaid nodes and arrows must follow the current palette, including live switches.
