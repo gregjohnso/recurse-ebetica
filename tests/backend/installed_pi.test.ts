@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { builtinProviders } from "@earendil-works/pi-ai";
 import {
   mkdirSync,
   mkdtempSync,
@@ -88,8 +87,17 @@ test("Settings sign-in refreshes the public Gemini catalog without credentials",
   try {
     const authPath = join(dir, "auth.json");
     const key = "fixture-gemini-settings-key";
-    const google = builtinProviders().find(({ id }) => id === "google")!;
-    const model = { ...google.models[0]!, id: "gemini-catalog-fixture" };
+    const model = {
+      id: "gemini-catalog-fixture",
+      name: "Gemini catalog fixture",
+      api: "google-generative-ai",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      reasoning: true,
+      input: ["text"],
+      contextWindow: 1_048_576,
+      maxTokens: 65_536,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    };
     const preload = join(dir, "catalog.ts");
     writeFileSync(
       preload,
