@@ -740,14 +740,15 @@ export const tests: BrowserTest[] = [
           .first()
           .evaluate((node) => Math.round(node.getBoundingClientRect().top)),
       ).toBe(8);
-      const composerBorder = () =>
-        style(desktop, "#composer", "borderTopColor");
-      expect(await composerBorder()).toEqual(
-        await themeColors(desktop, dark!["input-border"]!),
+      const composer = desktop.locator("#composer");
+      await browserExpect(composer).toHaveCSS(
+        "border-top-color",
+        (await themeColors(desktop, dark!["input-border"]!))[0]!,
       );
       await desktop.locator("#input").click();
-      expect(await composerBorder()).toEqual(
-        await themeColors(desktop, dark!["accent-dim"]!),
+      await browserExpect(composer).toHaveCSS(
+        "border-top-color",
+        (await themeColors(desktop, dark!["accent-dim"]!))[0]!,
       );
       await desktop.keyboard.press("Tab");
       const rail = desktop.locator(".rail-btn[data-pane]").first();
@@ -783,8 +784,9 @@ export const tests: BrowserTest[] = [
       expect(reflow.page).toBe(320);
       expect(reflow.composer).toBeLessThanOrEqual(320);
       await phone.emulateMedia({ colorScheme: "dark" });
-      expect(await style(phone, "#main", "backgroundColor")).toEqual(
-        await themeColors(phone, dark!.bg!),
+      await browserExpect(phone.locator("#main")).toHaveCSS(
+        "background-color",
+        (await themeColors(phone, dark!.bg!))[0]!,
       );
     } finally {
       await desktop.close();
