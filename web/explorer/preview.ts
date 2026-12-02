@@ -3,12 +3,14 @@
 // HTML in the Artifacts' offline sandbox, its source a toggle away. Others show
 // their size and a download link; credential files show the server's refusal.
 import { html, nothing, render, type TemplateResult } from "lit";
+import { guard } from "lit/directives/guard.js";
 import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/backend.js";
 import { attachmentSize } from "../agent-attachments.js";
 import { htmlEmbed, renderDocumentMarkdown } from "../document-markdown.js";
 import { fileViewer } from "../file-viewer.js";
+import { highlightSource } from "../source-preview.js";
 import {
   CHANGES_ICON,
   CLOSE_ICON,
@@ -327,6 +329,16 @@ function htmlPage(shown: Preview): HTMLElement {
   return page;
 }
 
+function sourceCode(shown: Preview): HTMLElement {
+  const pre = document.createElement("pre");
+  pre.className = "report-doc";
+  pre.textContent = shown.text ?? "";
+  queueMicrotask(() => {
+    if (pre.isConnected) highlightSource(pre, shown.path);
+  });
+  return pre;
+}
+
 function content(
   shown: Preview,
   element: PreviewEl,
@@ -364,7 +376,7 @@ function content(
         ? markdown(shown, element, handlers)
         : isHtml(shown.path) && !element._htmlSource
           ? htmlPage(shown)
-          : html`<pre class="report-doc">${shown.text}</pre>`}
+          : guard([shown.text], () => sourceCode(shown))}
       ${shown.truncated
         ? html`<span class="files-preview-note"
             >Showing the first 1 MiB.

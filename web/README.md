@@ -40,6 +40,8 @@ conversation and subscribes to its live updates.
 
 ## Views and connections
 
+Explorer highlights source files such as Python, TypeScript, and JSON. Chat highlights fenced code blocks with language tags such as `python`, `ts`, or `json`. A browser worker adds colour without changing or running the code. Inputs above 65,536 characters or 2,000 lines stay plain.
+
 In-chat Markdown links like `[README](#file=README.md)` open workspace files in Explorer, reuse the tab, and reread the file on click. Use URL-encoded paths relative to the conversation’s workspace. These links create no attachment; `publish` saves a snapshot instead. **Refresh file** rereads a live workspace file without closing its tab. Visible Markdown previews also update after saves, checking about once a second for regular-sized files and less often for large ones. Published copies remain fixed.
 
 Assistant replies and Markdown file and Artifact previews render inline math with `$...$` or `\(...\)` and display math with `$$...$$` or `\[...\]`. Operator messages stay plain text. In Markdown, `\$` escapes a literal dollar sign. See [math.ts](math.ts).
