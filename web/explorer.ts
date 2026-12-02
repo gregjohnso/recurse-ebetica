@@ -297,7 +297,7 @@ function replyFilePath(href: string): string | null {
 }
 
 function registerReplyFileLinks(): void {
-  // Invariant: Reply links address only the conversation shown in the main thread.
+  // Invariant: Reply links address only the main thread's conversation.
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     const link = event.target.closest<HTMLAnchorElement>(
