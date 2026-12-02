@@ -1,7 +1,6 @@
 // Pi palettes generate web tokens; themes.json selects family/appearance.
 // Operator bubbles keep Pi lightness/hue with capped chroma.
-// Designed built-ins (Studio) set their own tokens like custom palettes.
-// Legacy values stay readable; custom singles may override tokens.
+// Legacy values stay readable; Studio and custom singles may override tokens.
 // Report invalid entries; atomic writes retain unknown keys.
 import {
   colorToHex,
