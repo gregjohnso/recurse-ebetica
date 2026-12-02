@@ -1,5 +1,6 @@
 // Built-ins use only Settings-owned auth.json, never ambient credentials.
 // Custom providers use their own key or env_key, never tool environments.
+// Gemini uses its reserved Settings slot (gemini.ts), not `google`'s.
 // Anthropic OAuth uses Recurse's refresh. Patched lazy credentials and
 // asynchronous catalog reads keep disk I/O off the event loop.
 import {
@@ -27,6 +28,11 @@ import {
   withRemoteCatalog,
 } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/core/remote-catalog-provider.js";
 import { join } from "node:path";
+import {
+  geminiKeyAuth,
+  isChatOnlyProvider,
+  withGeminiTransport,
+} from "./gemini";
 
 /** No environment variables and no ambient credential files. */
 export const STORED_CREDENTIALS_ONLY: AuthContext = {
@@ -104,13 +110,18 @@ export function withRequestedEffort(models: Models): Models {
 
 /** Settings-owned credentials and Pi's catalog; restore offline only. */
 export function durableModels(piAgentDir: string): MutableModels {
+  const credentials = AuthStorage.createLazy(join(piAgentDir, "auth.json"));
   const models = createModels({
-    credentials: AuthStorage.createLazy(join(piAgentDir, "auth.json")),
+    credentials,
     authContext: STORED_CREDENTIALS_ONLY,
     modelsStore: new FileModelsStore(join(piAgentDir, "models-store.json")),
   });
   const generatedAt = getBuiltinModelDataGeneratedAt();
-  for (const provider of builtinProviders()) {
+  for (const builtin of builtinProviders()) {
+    const provider: Provider =
+      builtin.id === "google"
+        ? { ...builtin, auth: { apiKey: geminiKeyAuth(credentials) } }
+        : builtin;
     const catalog =
       provider.id === "radius"
         ? provider
@@ -122,18 +133,23 @@ export function durableModels(piAgentDir: string): MutableModels {
               generatedAt,
             )
           : withRemoteCatalog(provider, undefined, generatedAt);
-    models.setProvider(withRecurseAnthropicRefresh(catalog));
+    const installed = withRecurseAnthropicRefresh(catalog);
+    models.setProvider(
+      provider.id === "google" ? withGeminiTransport(installed) : installed,
+    );
   }
   return models;
 }
 
 /** `provider`'s Settings login token, as Pi's model registry gives MCP
- * servers with `"auth": { "provider" }`; undefined when signed out. */
+ * servers with `"auth": { "provider" }`; undefined when signed out or when
+ * the key serves chat only (Gemini). */
 export async function providerToken(
   models: Models,
   provider: string,
 ): Promise<string | undefined> {
   try {
+    if (isChatOnlyProvider(models.getProvider(provider))) return undefined;
     return (await models.getAuth(provider))?.auth.apiKey;
   } catch {
     return undefined;

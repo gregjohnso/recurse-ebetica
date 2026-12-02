@@ -109,7 +109,9 @@ codemode usage in the tool description and list only non-deferred script-only
 tool names in the codemode section, without schemas. Discovery is unchanged. Message provenance is separate from user text
 ([../runtime/prompt_stamp.ts](../runtime/prompt_stamp.ts)).
 [models.ts](models.ts) and [model_selection.ts](model_selection.ts) resolve
-models; Settings owns credentials. Pi's credential store defers its first read
+models; Settings owns credentials. [gemini.ts](gemini.ts) gives Pi's `google`
+provider only Settings' reserved Gemini key and masks it in its replies.
+Pi's credential store defers its first read
 until an asynchronous auth operation. Credential and stored-catalog revision
 checks, locked reads and writes use asynchronous filesystem calls, preserving
 Pi's cross-process locking and external Settings-update visibility. The
