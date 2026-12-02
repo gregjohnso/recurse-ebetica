@@ -210,7 +210,9 @@ to the row. Resizing preserves edits without leaving a sheet open on desktop.
 Nested model pickers preserve unsaved effort-level edits until the ladder is
 saved. Safe preferences such as themes save on change; credentials, passwords
 and model policy retain their explicit confirmation actions. The prompt-cache
-warming switch saves directly from the Models overview.
+warming switch saves directly from the Models overview. Gemini and OpenRouter
+share the API-key form in [settings/auth.ts](settings/auth.ts) but sign in
+separately.
 
 ## Styles and assets
 

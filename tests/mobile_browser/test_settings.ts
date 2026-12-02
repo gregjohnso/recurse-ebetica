@@ -409,7 +409,7 @@ export const tests: BrowserTest[] = [
     await visibleAndUncovered(page, ".update-now");
     await closeDetails(page);
     expect(await page.locator("#settings-nav button").count()).toBe(7);
-    expect(await page.locator("#settings-modal .signout").count()).toBe(3);
+    expect(await page.locator("#settings-modal .signout").count()).toBe(4);
     expect(
       await page
         .getByRole("heading", {
@@ -1304,6 +1304,75 @@ export const tests: BrowserTest[] = [
     } finally {
       for (const path of ["auth", "codex-auth"])
         await page.request.post(`${base}api/pi/${path}/logout`);
+      await context.close();
+    }
+  },
+  async function test_gemini_api_key_saves_and_logs_out(browser, base) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+    });
+    const page = await context.newPage();
+    const errors = captureErrors(page);
+    const requests: [string, unknown][] = [];
+    let configured = false;
+    await page.route(`${base}api/pi/gemini-auth**`, (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname;
+      requests.push([path, request.postDataJSON()]);
+      if (path.endsWith("/api-key")) configured = true;
+      if (path.endsWith("/logout")) configured = false;
+      return route.fulfill({
+        json: configured
+          ? { configured, type: "api_key", label: "Gemini API key" }
+          : { configured },
+      });
+    });
+    try {
+      await gotoRoot(page, base);
+      await page.locator(".agent").first().waitFor();
+      await page.locator("#settings-btn").click();
+      await showCategory(page, "auth");
+      const provider = page.locator('.provider[data-provider="gemini"]');
+      const state = provider.locator(
+        ".settings-detail-summary .settings-row-value",
+      );
+      const section = page.getByRole("region", { name: "Gemini", exact: true });
+      const logout = section.getByRole("button", {
+        name: "Log out",
+        exact: true,
+      });
+      await browserExpect(state).toHaveText("Not signed in");
+      await browserExpect(logout).toBeHidden();
+      await section
+        .getByRole("button", { name: "API key", exact: true })
+        .click();
+      await browserExpect(
+        section.getByRole("link", {
+          name: "Get an API key in Google AI Studio",
+        }),
+      ).toHaveAttribute("href", "https://aistudio.google.com/apikey");
+      const key = section.getByLabel("Gemini API key");
+      await key.fill("  test-gemini-key  ");
+      await section.getByRole("button", { name: "Save key" }).click();
+      await browserExpect(
+        section.getByText("Gemini API key saved.", { exact: true }),
+      ).toBeVisible();
+      await browserExpect(state).toHaveText("API key · signed in");
+      await browserExpect(key).toBeHidden();
+      await browserExpect(key).toHaveValue("");
+      await logout.click();
+      await browserExpect(
+        section.getByText("Logged out.", { exact: true }),
+      ).toBeVisible();
+      await browserExpect(state).toHaveText("Not signed in");
+      await browserExpect(logout).toBeHidden();
+      expect(requests).toEqual([
+        ["/api/pi/gemini-auth", null],
+        ["/api/pi/gemini-auth/api-key", { key: "test-gemini-key" }],
+        ["/api/pi/gemini-auth/logout", {}],
+      ]);
+      expect(errors).toEqual([]);
+    } finally {
       await context.close();
     }
   },

@@ -9,7 +9,7 @@ import { backends } from "./backends/backend.js";
 import {
   buildClaudeSection,
   buildOpenAISection,
-  buildOpenRouterSection,
+  buildProviderApiKeySection,
   buildCustomKeysSection,
   buildMuseSubscriptionSection,
   SHOW_MUSE_SUBSCRIPTION,
@@ -55,7 +55,7 @@ const settingsSections: { title: string; cat: Category; build: BuildFn }[] = [];
 const settingsSection = (title: string, cat: Category, build: BuildFn) =>
   settingsSections.push({ title, cat, build });
 // Login sections show the provider's tile and login state.
-const PROVIDERS = new Set(["Claude", "OpenAI", "Muse", "OpenRouter"]);
+const PROVIDERS = new Set(["Claude", "OpenAI", "Muse", "Gemini", "OpenRouter"]);
 
 const settingsOverlay = $("#settings-overlay")!;
 const settingsModal = $("#settings-modal")!;
@@ -304,7 +304,12 @@ settingsSection("Claude", "auth", buildClaudeSection);
 settingsSection("OpenAI", "auth", buildOpenAISection);
 if (SHOW_MUSE_SUBSCRIPTION)
   settingsSection("Muse", "auth", buildMuseSubscriptionSection);
-settingsSection("OpenRouter", "auth", buildOpenRouterSection);
+settingsSection("Gemini", "auth", (body) =>
+  buildProviderApiKeySection(body, "Gemini"),
+);
+settingsSection("OpenRouter", "auth", (body) =>
+  buildProviderApiKeySection(body, "OpenRouter"),
+);
 settingsSection("Custom model keys", "auth", buildCustomKeysSection);
 
 settingsSection("Deleted agents' history", "account", (body) => {
