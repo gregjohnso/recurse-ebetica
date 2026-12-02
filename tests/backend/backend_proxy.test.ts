@@ -328,16 +328,19 @@ test("connected backend proxy streams and enforces the operator boundary", async
     expect(await (await fetch(`${home}/api/${contextWindow}`)).json()).toEqual(
       homeWindow,
     );
-    expect(
-      (await send("pi/openrouter-auth/api-key", { key: "sk-or-remote" }))
-        .status,
-    ).toBe(200);
-    expect(await (await proxy("pi/openrouter-auth")).json()).toMatchObject({
-      configured: true,
-    });
-    expect(
-      await (await fetch(`${home}/api/pi/openrouter-auth`)).json(),
-    ).toMatchObject({ configured: false });
+    for (const [provider, key] of [
+      ["openrouter", "sk-or-remote"],
+      ["gemini", "gemini-fixture-remote-key"],
+    ]) {
+      const path = `pi/${provider}-auth`;
+      expect((await send(`${path}/api-key`, { key })).status).toBe(200);
+      expect(await (await proxy(path)).json()).toMatchObject({
+        configured: true,
+      });
+      expect(await (await fetch(`${home}/api/${path}`)).json()).toMatchObject({
+        configured: false,
+      });
+    }
     const mcp = { mcpServers: { docs: { url: "https://mcp.invalid/" } } };
     expect(
       (await send("settings/mcp-servers", { text: JSON.stringify(mcp) }, "PUT"))

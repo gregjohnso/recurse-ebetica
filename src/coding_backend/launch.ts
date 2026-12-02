@@ -112,6 +112,8 @@ export async function buildEnv(
   delete env.ANTHROPIC_OAUTH_TOKEN;
   delete env.ANTHROPIC_AUTH_TOKEN;
   delete env.ANTHROPIC_API_KEY;
+  delete env.GEMINI_API_KEY;
+  delete env.GOOGLE_API_KEY;
   delete env.RECURSE_CHANGES_TOKEN;
   delete env.RECURSE_TURN_CONTEXT_KEY;
   if (o.turnContextKey) env.RECURSE_TURN_CONTEXT_KEY = o.turnContextKey;

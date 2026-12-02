@@ -317,6 +317,7 @@ export const PI_MODEL_ROUTES: readonly (readonly [string, string])[] = [
   ["openai-codex", "ChatGPT subscription"],
   ["openai", "OpenAI API"],
   ["openrouter", "OpenRouter"],
+  ["google", "Gemini"],
 ];
 // Schema version; unknown stored lists permit all until relisted.
 export const PI_MODEL_LIST_VERSION = 1;
@@ -1328,7 +1329,9 @@ export class Config {
     const inputs = this.catalogInputs();
     if (inputs.policies) return inputs.policies;
     const out: Record<string, ModelPolicy> = Object.create(null);
-    for (const [provider, label] of PI_MODEL_ROUTES)
+    for (const [provider, label] of PI_MODEL_ROUTES) {
+      if (provider === "google" && Object.hasOwn(inputs.providers, provider))
+        continue;
       for (const model of inputs.pi?.[provider] ?? []) {
         const id = `${provider}/${model.id}`;
         out[id] = this.routePolicy(
@@ -1340,6 +1343,7 @@ export class Config {
           model.context_window,
         );
       }
+    }
     for (const [name, provider] of inputs.providerEntries)
       for (const model of provider.models) {
         const id = `${name}/${model.id}`;

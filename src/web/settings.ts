@@ -42,7 +42,7 @@ import type {
   UsageLimits,
   UsageProvider,
 } from "../extensions/extra/usage-limits/usage-limits.ts";
-import { pyStrip } from "../auth/provider_store";
+import { GEMINI_CREDENTIAL, pyStrip } from "../auth/provider_store";
 import {
   McpConfigError,
   MCP_FILE_NAME,
@@ -64,7 +64,9 @@ export const PI_PROVIDER_LABELS: readonly (readonly [string, string])[] = [
   ["claude", "Claude"],
   ["openai", "OpenAI"],
   ["openrouter", "OpenRouter"],
+  ["gemini", "Gemini"],
 ];
+const GEMINI_KEY = /^[\x21-\x7e]{20,512}$/u;
 
 // Serve ladder choices separately from full searchable Settings catalog.
 // Stored unlisted/logged-out IDs stay visible with a reachability reason.
@@ -98,7 +100,7 @@ function ladderModels(
 
 /** Every model a Settings model box offers: logged-in routes and configured
  * custom providers only, Anthropic, ChatGPT subscription, OpenAI API,
- * OpenRouter, then custom, each in Pi's order. `reasoning_levels` is null
+ * OpenRouter, Gemini, then custom, each in Pi's order. `reasoning_levels` is null
  * when Pi's list does not give a model's levels; any level is then allowed. */
 function settingsModelList(config: Config): Rec[] {
   return config.authedChatModels().map((option) => ({
@@ -118,6 +120,7 @@ export function logicalProviderAuthed(
   if (provider === "openai")
     return authed.has("openai-codex") || authed.has("openai");
   if (provider === "openrouter") return authed.has("openrouter");
+  if (provider === "gemini") return authed.has("google");
   return false;
 }
 
@@ -131,8 +134,9 @@ export interface SettingsRoutesDeps {
   readonly codex: CodexAuth;
   readonly muse: MuseAuth;
   readonly openrouter: OpenRouterAuth;
-  /** auth.oauth replace_credentials/remove_credentials. */
+  /** The Settings-owned Pi credential store. */
   readonly credentials: {
+    storedApiKey(provider: string): Promise<[boolean, string | null]>;
     replaceCredentials(provider: string, credential: Rec): Promise<unknown>;
     removeCredentials(providers: string[]): Promise<void>;
   };
@@ -453,7 +457,10 @@ export function registerSettingsRoutes(
     // Invariant: Only models whose provider is logged in are offered;
     // `providers` reports each login state so the UI can prompt a first login.
     const authed = config.authedModelProviders();
-    const providers: Rec[] = PI_PROVIDER_LABELS.map(([id, label]) => ({
+    const custom = config.customModelProviders();
+    const providers: Rec[] = PI_PROVIDER_LABELS.filter(
+      ([id]) => id !== "gemini" || !Object.hasOwn(custom, "google"),
+    ).map(([id, label]) => ({
       id,
       label,
       authed: logicalProviderAuthed(id, authed),
@@ -461,7 +468,7 @@ export function registerSettingsRoutes(
     const catalog = config
       .chatModels()
       .filter((option) => authed.has(config.providerOf(option.id)));
-    for (const name of Object.keys(config.customModelProviders()))
+    for (const name of Object.keys(custom))
       providers.push({
         id: name,
         label: name,
@@ -804,6 +811,44 @@ export function registerSettingsRoutes(
       return json(
         await providerAuthUpdated(await deps.openrouter.authStatus()),
       );
+    },
+    long,
+  );
+
+  router.get("/api/pi/gemini-auth", async () => {
+    const [, key] = await deps.credentials.storedApiKey(GEMINI_CREDENTIAL);
+    return json({ configured: Boolean(key) });
+  });
+
+  router.post(
+    "/api/pi/gemini-auth/api-key",
+    async (ex) => {
+      const { key: raw } = await jsonDictBody(ex);
+      const key = typeof raw === "string" ? pyStrip(raw) : "";
+      if (!GEMINI_KEY.test(key) || /^[{!]/u.test(key))
+        throw new HttpError(
+          422,
+          "Enter a Gemini API key from Google AI Studio.",
+        );
+      if (Object.hasOwn(config.customModelProviders(), "google"))
+        throw new HttpError(
+          409,
+          'Rename the custom provider named "google" before adding a Gemini key.',
+        );
+      await deps.credentials.replaceCredentials(GEMINI_CREDENTIAL, {
+        type: "api_key",
+        key,
+      });
+      return json(await providerAuthUpdated({ configured: true }));
+    },
+    long,
+  );
+
+  router.post(
+    "/api/pi/gemini-auth/logout",
+    async () => {
+      await deps.credentials.removeCredentials([GEMINI_CREDENTIAL]);
+      return json(await providerAuthUpdated({ configured: false }));
     },
     long,
   );

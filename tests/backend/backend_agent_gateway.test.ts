@@ -37,13 +37,16 @@ test("local agents cannot change operator settings or authentication", async () 
     });
   const snapshot = async () =>
     Promise.all(
-      ["/api/settings/theme", "/api/settings/mcp-servers", "/api/pi/auth"].map(
-        async (path) => {
-          const response = await operator(path);
-          expect(response.status).toBe(200);
-          return response.text();
-        },
-      ),
+      [
+        "/api/settings/theme",
+        "/api/settings/mcp-servers",
+        "/api/pi/auth",
+        "/api/pi/gemini-auth",
+      ].map(async (path) => {
+        const response = await operator(path);
+        expect(response.status).toBe(200);
+        return response.text();
+      }),
     );
   try {
     await until(() => app.instance.lifecycle.readinessSnapshot().ready);
@@ -96,6 +99,13 @@ test("local agents cannot change operator settings or authentication", async () 
           JSON.stringify({ key: "sk-test-blocked" }),
         ],
         ["/api/pi/auth/logout", "POST", undefined],
+        ["/api/pi/gemini-auth", "GET", undefined],
+        [
+          "/api/pi/gemini-auth/api-key",
+          "POST",
+          JSON.stringify({ key: "gemini-fixture-key-blocked" }),
+        ],
+        ["/api/pi/gemini-auth/logout", "POST", undefined],
         ["/logout", "POST", undefined],
         [
           "/api/password",
@@ -317,6 +327,9 @@ test("agent CLI creates and manages a connected remote agent", async () => {
       ["pi/auth/login-url", "POST"],
       ["pi/auth/api-key", "POST"],
       ["pi/openrouter-auth/api-key", "POST"],
+      ["pi/gemini-auth", "GET"],
+      ["pi/gemini-auth/api-key", "POST"],
+      ["pi/gemini-auth/logout", "POST"],
       ["password", "POST"],
       ["backend-keys", "GET"],
       ["backends", "GET"],

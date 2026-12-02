@@ -1,6 +1,9 @@
 // Settings-owned credential-store interface shared by provider login flows.
 // OAuthStore implements it; providers receive the store as an explicit input.
 
+// Separate from a custom endpoint named google, and not a valid custom ID.
+export const GEMINI_CREDENTIAL = "$recurse.gemini";
+
 export interface ProviderCredentialStore {
   /** oauth.stored_api_key: [whether a selection exists, its usable key]. */
   storedApiKey(provider: string): Promise<[boolean, string | null]>;

@@ -3,6 +3,8 @@
 // External edits wait for refresh. Concurrent refreshes share work; a request
 // during a run schedules one more, so the last change wins.
 
+import { GEMINI_CREDENTIAL } from "./provider_store";
+
 export interface ProviderSnapshotSources {
   readonly anthropic: { claudeConfigured(): Promise<boolean> };
   readonly codex: { modelProviders(): Promise<Set<string>> };
@@ -78,6 +80,13 @@ export class ProviderSnapshot {
       names = sources.customProviderNames();
     } catch {
       names = [];
+    }
+    if (!names.includes("google")) {
+      const [, key] = await quiet(
+        () => sources.storedApiKey(GEMINI_CREDENTIAL),
+        [false, null],
+      );
+      if (key) authed.add("google");
     }
     for (const name of names) {
       const [, key] = await quiet(() => sources.storedApiKey(name), [
