@@ -1,5 +1,5 @@
 // Read-only source viewers paint text first, then add bounded syntax tokens
-// from one shared worker (syntax-worker.ts) using Changes' highlighter. DOM
+// from one shared worker using Changes' highlighter. DOM
 // construction never parses HTML, and tokens apply only when they concatenate
 // to the element's current text. Comment marks are kept; a native selection or
 // an open selection-comment draft defers decoration until it ends.
@@ -60,12 +60,19 @@ function cancel(id: number | undefined): void {
   clearTimeout(replies.get(id)?.timer);
   replies.delete(id);
 }
-function tokenize(text: string, name: string, reply: Reply): number {
+function tokenize(
+  text: string,
+  name: string,
+  reply: Reply,
+): number | undefined {
   if (!worker) {
-    const version = encodeURIComponent(document.body.dataset.version ?? "");
-    worker = new Worker(`/static/syntax-worker.js?v=${version}`, {
-      type: "module",
-    });
+    try {
+      worker = new Worker("/static/source-syntax.worker.js", {
+        type: "module",
+      });
+    } catch {
+      return;
+    }
     worker.onerror = restart;
     worker.onmessage = (
       event: MessageEvent<{ id?: number; tokens?: SourceToken[] }>,
@@ -136,7 +143,6 @@ export function highlightSource(element: Element, name: string): void {
   if (preview?.text === text && preview.name === name) {
     if (preview.applied || !preview.tokens) return;
     decorate(element, preview.tokens);
-    element.setAttribute("data-source-syntax", "highlighted");
     preview.applied = true;
     return;
   }
@@ -145,7 +151,6 @@ export function highlightSource(element: Element, name: string): void {
     span.replaceWith(...span.childNodes);
   preview = { text, name };
   previews.set(element, preview);
-  element.setAttribute("data-source-syntax", "plain");
   if (
     !text ||
     text.length > MAX_CHARACTERS ||
@@ -154,12 +159,10 @@ export function highlightSource(element: Element, name: string): void {
     return;
   element.classList.add("source-syntax");
   addStylesheet();
-  element.setAttribute("data-source-syntax", "loading");
   const current = preview;
   current.request = tokenize(text, name, (tokens) => {
     current.request = undefined;
     if (previews.get(element) !== current) return;
-    element.setAttribute("data-source-syntax", "plain");
     if (
       !element.isConnected ||
       !tokens?.length ||

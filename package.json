@@ -13,9 +13,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build web/app.ts web/sidebar-worker.ts web/syntax-worker.ts --splitting --outdir web/dist --target=browser --minify --define process.env.NODE_ENV='\"production\"' && bun run build:assets",
+    "build": "bun build web/app.ts web/sidebar-worker.ts web/source-syntax.worker.ts --splitting --outdir web/dist --target=browser --minify --define process.env.NODE_ENV='\"production\"' && bun run build:assets",
     "build:assets": "bun src/launcher/frontend_assets.ts",
-    "dev": "bun build web/app.ts web/sidebar-worker.ts web/syntax-worker.ts --splitting --outdir web/dist --target=browser --sourcemap=inline --watch & bun run build:assets && wait",
+    "dev": "bun build web/app.ts web/sidebar-worker.ts web/source-syntax.worker.ts --splitting --outdir web/dist --target=browser --sourcemap=inline --watch & bun run build:assets && wait",
     "format:check": "prettier --check \"web/*.ts\" \"tests/web/*.ts\"",
     "format:backend": "prettier --write \"tests/checks/*.ts\" \"tests/dev/*.ts\" \"src/**/*.ts\" \"tests/extensions/**/*.ts\" \"tests/backend/**/*.ts\" \"tests/mobile_browser/*.ts\" \"tests/live_e2e*.ts\" \"tests/backend/live_e2e.test.ts\" \"tools/*.ts\" \"scripts/*.ts\" \"tsconfig.backend.json\"",
     "format:backend:check": "prettier --check \"tests/checks/*.ts\" \"tests/dev/*.ts\" \"tests/extensions/**/*.ts\" \"src/**/*.ts\" \"tests/backend/**/*.ts\" \"tests/mobile_browser/*.ts\" \"tests/live_e2e*.ts\" \"tests/backend/live_e2e.test.ts\" \"tools/*.ts\" \"scripts/*.ts\" \"tsconfig.backend.json\"",
