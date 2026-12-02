@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { builtinProviders } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
   mkdirSync,
   mkdtempSync,
