@@ -284,6 +284,14 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 			const controller = new AbortController();
 			const timer = setTimeout(() => controller.abort(), 15_000);
 			try {
+				const gemini = ids.includes("google")
+					? readStoredCredentialFrom(authPath, GEMINI_CREDENTIAL) : undefined;
+				if (gemini?.type === "api_key" && gemini.key) {
+					// Pi gates public catalog requests on auth. Do not give this
+					// catalog-only runtime the real Gemini key.
+					await runtime.setRuntimeApiKey("google", "recurse-public-catalog",
+						{ signal: controller.signal });
+				}
 				const result = await runtime.refresh({ allowNetwork: true,
 					force: true, signal: controller.signal });
 				if (result?.aborted) {

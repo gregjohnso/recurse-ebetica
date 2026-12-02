@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { getModels } from "@earendil-works/pi-ai";
 import {
   mkdirSync,
   mkdtempSync,
@@ -79,6 +80,65 @@ test("installed Pi lists every model Recurse's defaults and routes use", async (
       ]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("Settings sign-in refreshes the public Gemini catalog without credentials", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-gemini-catalog-"));
+  try {
+    const authPath = join(dir, "auth.json");
+    const key = "fixture-gemini-settings-key";
+    const model = { ...getModels("google")[0]!, id: "gemini-catalog-fixture" };
+    const preload = join(dir, "catalog.ts");
+    writeFileSync(
+      preload,
+      `globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        if (url.origin !== "https://pi.dev" || url.pathname !== "/api/models/providers/google"
+          || headers.has("authorization") || headers.has("x-goog-api-key")
+          || url.searchParams.has("key") || init?.body) throw Error("Unexpected catalog request");
+        return Response.json([${JSON.stringify(model)}], {
+          headers: { "Last-Modified": "Thu, 01 Jan 2099 00:00:00 GMT" },
+        });
+      };`,
+    );
+    const list = async (update: boolean) => {
+      const run = await captureFixture(
+        [
+          process.execPath,
+          "--preload",
+          preload,
+          join(CHECKOUT_ROOT, "src/pi_auth.worker.mjs"),
+        ],
+        {
+          input: `${JSON.stringify({ action: "list_models", providers: ["google"], update })}\n`,
+          env: {
+            PATH: process.env.PATH ?? "",
+            HOME: dir,
+            RECURSE_PI_PACKAGE_ROOT: PI_PACKAGE_ROOT,
+            RECURSE_PI_AUTH_PATH: authPath,
+          },
+        },
+      );
+      const stdout = run.stdout.toString();
+      expect(run.exitCode).toBe(0);
+      expect(stdout + run.stderr.toString()).not.toContain(key);
+      const reply = JSON.parse(stdout.trim());
+      expect(reply.kind).toBe("models");
+      expect(reply.errors).toEqual([]);
+      return reply.models.map(({ id }: { id: string }) => id);
+    };
+    expect(await list(true)).not.toContain(model.id);
+    const credentials = JSON.stringify({
+      "$recurse.gemini": { type: "api_key", key },
+    });
+    writeFileSync(authPath, credentials, { mode: 0o600 });
+    expect(await list(true)).toContain(model.id);
+    expect(await list(false)).toContain(model.id);
+    expect(readFileSync(authPath, "utf8")).toBe(credentials);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }, 60_000);
 
