@@ -729,12 +729,17 @@ export const tests: BrowserTest[] = [
       expect(
         await style(
           desktop,
-          "#main",
+          "#dock .dv-groupview",
           "backgroundColor",
-          "marginTop",
           "borderTopLeftRadius",
         ),
-      ).toEqual([(await themeColors(desktop, dark!.bg!))[0], "8px", "12px"]);
+      ).toEqual([(await themeColors(desktop, dark!.bg!))[0], "12px"]);
+      expect(
+        await desktop
+          .locator("#dock .dv-groupview")
+          .first()
+          .evaluate((node) => Math.round(node.getBoundingClientRect().top)),
+      ).toBe(8);
       const composerBorder = () =>
         style(desktop, "#composer", "borderTopColor");
       expect(await composerBorder()).toEqual(
