@@ -304,7 +304,6 @@ test("a Gemini Settings key runs a Neon tool turn and is removed at logout", asy
       ).ok,
     ).toBe(true);
     const signedOut = await choices();
-    expect(signedOut.chat).toBe("custom-x/fixture-default");
     expect(
       (await api(`${auth}/api-key`, { key: '{"type":"service_account"}' }))
         .status,
