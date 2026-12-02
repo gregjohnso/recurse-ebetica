@@ -218,11 +218,18 @@ test("Studio follows the system appearance, passes custom-token validation and k
       path,
       JSON.stringify({
         theme: "Studio Light",
-        custom: studio.themes.map((p) => ({ ...p, name: `Copy ${p.name}` })),
+        custom: [
+          ...studio.themes,
+          ...studio.themes.map((p) => ({ ...p, name: `Copy ${p.name}` })),
+        ],
       }),
     );
     const named = await readTheme(path);
     expect(named.problems).toEqual([]);
+    expect(named.custom.map((p) => p.name)).toEqual([
+      "Copy Studio Dark",
+      "Copy Studio Light",
+    ]);
     expect([named.theme, named.appearance]).toEqual(["Studio Dark", "light"]);
     expect(named.css).toBe(renderThemeCss(light!));
     const system = await writeTheme(path, { appearance: "system" });

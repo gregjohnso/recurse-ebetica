@@ -398,6 +398,8 @@ function selection(raw: Record<string, unknown>, problems: string[]) {
     ? raw.custom
     : []
   ).entries()) {
+    if (studio.themes.some((palette) => Bun.deepEquals(palette, entry)))
+      continue;
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
     const label = `Custom theme ${name || `#${index + 1}`}`;
     const colours = [
