@@ -41,7 +41,7 @@ html[data-tui] .agent .title {
   font-size: 0.8125rem;
   font-weight: 400;
   line-height: 1.35;
-  color: var(--accent);
+  color: var(--text);
 }
 html[data-tui] .agent .time {
   font-size: 0.8125rem;
@@ -91,12 +91,12 @@ html[data-tui] #dock .dv-tab {
   min-height: 24px;
 }
 html[data-tui] #dock .dv-tab.dv-active-tab {
-  background: color-mix(in srgb, var(--accent-deep) 88%, var(--bg));
+  background: var(--accent-deep);
   color: var(--on-media);
   font-weight: 400;
 }
 html[data-tui] #topbar {
-  background: color-mix(in srgb, var(--accent-deep) 88%, var(--bg));
+  background: var(--accent-deep);
   color: var(--on-media);
   border-bottom: 0;
   padding: var(--space-1) var(--space-4);
@@ -167,11 +167,11 @@ html[data-tui] .disclosure-body,
 html[data-tui] .prompt-details {
   border-radius: var(--radius-lg);
   border: 1px solid var(--accent-dim);
-  background: var(--code-bg);
+  background: var(--panel);
   padding: var(--space-2) var(--space-4);
 }
 html[data-tui] .msg.user .bubble {
-  background: var(--user-bubble);
+  background: var(--panel);
   color: var(--on-media);
 }
 

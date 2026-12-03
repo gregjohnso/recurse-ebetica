@@ -315,7 +315,7 @@ test("Studio follows the system appearance, passes custom-token validation and k
       "focus-width": "2px",
     });
     expect(t["font-sans"]).toStartWith(
-      palette.name === "Jobwatch TUI" ? '"Menlo", ' : '"Inter", ',
+      palette.name === "Jobwatch TUI" ? '"Monaco", ' : '"Inter", ',
     );
   }
 });

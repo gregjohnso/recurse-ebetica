@@ -19,7 +19,7 @@ function syncThemeColor(): void {
   const sans = style.getPropertyValue("--font-sans").trim();
   document.documentElement.toggleAttribute(
     "data-tui",
-    /^["']?(?:Menlo|JetBrains Mono)["']?\b/i.test(sans),
+    /^["']?(?:Monaco|Menlo|JetBrains Mono)["']?\b/i.test(sans),
   );
 }
 if (typeof document !== "undefined") syncThemeColor();
