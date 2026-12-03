@@ -9,14 +9,18 @@ export function setThemePreview(active: boolean): void {
   themePreviewActive = active;
 }
 
-/** Tint the browser's bars (iOS status bar, Safari toolbar) like the frame. */
+/** Tint the browser's bars and toggle TUI chrome when a TUI font is active. */
 function syncThemeColor(): void {
-  const color = getComputedStyle(document.documentElement)
-    .getPropertyValue("--frame-bg")
-    .trim();
+  const style = getComputedStyle(document.documentElement);
+  const color = style.getPropertyValue("--frame-bg").trim();
   document
     .querySelector('meta[name="theme-color"]')
     ?.setAttribute("content", color);
+  const sans = style.getPropertyValue("--font-sans").trim();
+  document.documentElement.toggleAttribute(
+    "data-tui",
+    /^["']?JetBrains Mono["']?\b/i.test(sans),
+  );
 }
 if (typeof document !== "undefined") syncThemeColor();
 
