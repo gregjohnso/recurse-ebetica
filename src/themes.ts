@@ -65,13 +65,14 @@ function studioVariant(
   };
 }
 
-/** Built-in Studio palettes: base indigo plus accent variants. */
+/** Built-in designed palettes: Studio families plus Jobwatch TUI. */
 export const studioPalettes: ThemePalette[] = [
   ...studio.themes,
   ...studio.variants.flatMap((variant) => [
     studioVariant(studio.themes[0]!, `${variant.label} Dark`, variant.dark),
     studioVariant(studio.themes[1]!, `${variant.label} Light`, variant.light),
   ]),
+  ...studio.singles,
 ];
 
 export const themePalettes: ThemePalette[] = [
