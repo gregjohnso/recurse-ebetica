@@ -263,15 +263,33 @@ const FILE_TAB = "file:";
 const fileTabs = new Map<string, FilePreview>();
 
 /** Open `path` in its own tab (focusing an open one), else preview inline. */
-function openFile(cid: string, path: string, fromReply = false): void {
+export function openWorkspaceFile(
+  cid: string,
+  path: string,
+  fromReply = false,
+  background = false,
+): void {
   const id = FILE_TAB + path;
   const existing = fileTabs.get(id);
   treeFor(cid).selected = path;
-  if (openDockPanel(id, baseName(path), path, true)) {
+  if (openDockPanel(id, baseName(path), path, true, background)) {
     if (fromReply) void existing?.open(path);
     closePreview();
     paint();
-  } else if (!fromReply || openPane(PANE_ID)) void openPreview(cid, path);
+  } else if (
+    !fromReply ||
+    openPane(
+      PANE_ID,
+      background
+        ? { focusHeading: false, userInitiated: false, background: true }
+        : undefined,
+    )
+  )
+    void openPreview(cid, path);
+}
+
+function openFile(cid: string, path: string, fromReply = false): void {
+  openWorkspaceFile(cid, path, fromReply);
 }
 
 function replyFilePath(href: string): string | null {

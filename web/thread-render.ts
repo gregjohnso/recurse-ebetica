@@ -48,7 +48,7 @@ import {
   agentAttachmentLayout,
   agentAttachmentView,
 } from "./agent-attachments.js";
-import { showFileInPane } from "./files.js";
+import { showFileInPane, showWorkspacePublication } from "./files.js";
 import {
   activityUsage,
   activityUsageLabel,
@@ -1003,7 +1003,10 @@ function assistantAttachments(
             class="agent-attachment-preview"
             type="button"
             aria-label=${view.previewLabel}
-            @click=${() => showFileInPane(cid, view.id)}
+            @click=${() =>
+              view.workspacePath
+                ? showWorkspacePublication(cid, view.workspacePath, true)
+                : showFileInPane(cid, view.id)}
           >
             <img
               src=${view.previewHref}
@@ -1029,9 +1032,12 @@ function assistantAttachments(
         <button
           class="agent-attachment"
           type="button"
-          title=${view.name}
+          title=${view.workspacePath ?? view.name}
           aria-label=${`Open ${view.name} in Files`}
-          @click=${() => showFileInPane(cid, view.id)}
+          @click=${() =>
+            view.workspacePath
+              ? showWorkspacePublication(cid, view.workspacePath, false)
+              : showFileInPane(cid, view.id)}
         >
           ${fileIcon}
           <span class="agent-attachment-name">${view.name}</span>

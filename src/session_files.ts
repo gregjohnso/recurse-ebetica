@@ -616,17 +616,31 @@ function validManifest(
       (Object.values(base.INLINE_RASTER_TYPES) as readonly string[]).includes(
         inline,
       ));
+  const inSitu = Object.hasOwn(value, "workspace_path");
+  const workspacePath = inSitu
+    ? base.readWorkspacePath(value.workspace_path)
+    : null;
   if (
     value.version !== base.VERSION ||
     value.id !== attachmentId ||
     value.owner !== owner ||
-    value.blob !== `${attachmentId}.blob` ||
+    (inSitu
+      ? workspacePath === null ||
+        (value.workspace_root !== undefined &&
+          base.readWorkspaceRoot(value.workspace_root) === null) ||
+        value.blob !== null ||
+        value.sha256 !== null ||
+        sizeNumber < 0 ||
+        value.related_files !== undefined ||
+        source !== base.SOURCE_PUBLICATION
+      : value.blob !== `${attachmentId}.blob` ||
+        value.workspace_root !== undefined ||
+        sizeNumber <= 0 ||
+        typeof value.sha256 !== "string" ||
+        !/^[0-9a-f]{64}$/u.test(value.sha256)) ||
     safeDisplay !== value.name ||
     !Number.isInteger(sizeNumber) ||
-    sizeNumber <= 0 ||
     sizeNumber > base.MAX_FILE_BYTES ||
-    typeof value.sha256 !== "string" ||
-    !/^[0-9a-f]{64}$/u.test(value.sha256) ||
     typeof value.media_type !== "string" ||
     !MEDIA_RE.test(value.media_type) ||
     !validInline ||
@@ -760,6 +774,7 @@ async function describe(
 ): Promise<Manifest | null> {
   const manifest = await readManifest(opened, attachmentId);
   if (manifest === null || manifest.published !== true) return null;
+  if (typeof manifest.workspace_path === "string") return manifest;
   const blob = await openBlob(opened, manifest, maxBytes);
   if (blob === null) return null;
   await blob.close().catch(() => undefined);
@@ -903,6 +918,9 @@ function publishedRecord(
     media_type: mediaType(name, info.media_type),
     preview,
     created_at: Number(info.created_at),
+    ...(typeof info.workspace_path === "string"
+      ? { workspace_path: info.workspace_path }
+      : {}),
   };
 }
 
@@ -952,6 +970,7 @@ export async function listPage(
           nextCursor = Buffer.from(
             JSON.stringify([Number(last.created_at), last.id]),
           ).toString("base64url");
+        const seenWorkspace = new Set<string>();
         for (const item of page.rows.slice(0, boundedLimit)) {
           const itemId = item.id;
           if (typeof itemId !== "string") continue;
@@ -964,8 +983,18 @@ export async function listPage(
               ? uploadRecord(itemId, info)
               : publishedRecord(itemId, item, info);
           if (!("id" in record)) continue;
+          const workspacePath =
+            typeof info.workspace_path === "string"
+              ? info.workspace_path
+              : null;
+          if (workspacePath) {
+            if (seenWorkspace.has(workspacePath)) continue;
+            seenWorkspace.add(workspacePath);
+          }
           files.push({
-            key: `${storage}:${itemId}`,
+            key: workspacePath
+              ? `workspace:${workspacePath}`
+              : `${storage}:${itemId}`,
             storage,
             references: 0,
             sources: [],

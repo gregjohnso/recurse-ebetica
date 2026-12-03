@@ -950,6 +950,39 @@ const routes: Record<string, (request: Request) => Promise<Json>> = {
     );
     return { cid: "explorer-demo", cwd };
   },
+  "seed-workspace-publish": async () => {
+    const cid = "workspace-publish-demo";
+    const existing = load(cid);
+    if (existing) {
+      const uploads = instance.agentTemp.uploadsDir(String(existing.tmp_key));
+      return { cid, cwd: String(existing.workdir), uploads };
+    }
+    const cwd = await mkdtemp(join(tmpdir(), "workspace-publish-"));
+    await mkdir(join(cwd, "docs"));
+    await writeFile(join(cwd, "README.md"), "# In-situ README\n");
+    await writeFile(join(cwd, "docs", "wide.png"), NAVIGATION_IMAGES[0]!);
+    durableModel.set(cid, "fauxfast/faux-1");
+    await instance.create.create({
+      cid,
+      title: "Workspace publish",
+      parent: rootAgentId(),
+      workdir: cwd,
+    });
+    durableFast.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("publish", {
+            paths: ["README.md", "docs/wide.png"],
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage("Published README.md and docs/wide.png."),
+    ]);
+    await submitDurable(cid, "Publish workspace files.");
+    const uploads = instance.agentTemp.uploadsDir(String(load(cid)!.tmp_key));
+    return { cid, cwd, uploads };
+  },
   "seed-pr-links": async () => {
     const bin = await mkdtemp(join(tmpdir(), "pr-links-bin-"));
     const calls = join(bin, "calls");

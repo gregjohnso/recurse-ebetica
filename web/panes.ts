@@ -1529,11 +1529,15 @@ export function openDockPanel(
   title: string,
   tooltip?: string,
   phone = false,
+  background = false,
 ): boolean {
   if (isMobile() && phone && !embedded) return showPhoneTab(id, title);
   if (!dock || isMobile()) return false;
   if (!dock.has(id) && !dockElement(id)) return false;
-  dock.show({ id, title, tooltip }, dockPlacement());
+  dock.show(
+    { id, title, tooltip },
+    background ? { ...dockPlacement(), background: true } : dockPlacement(),
+  );
   layout();
   return true;
 }
@@ -1705,7 +1709,10 @@ function syncPanesNow(): void {
     ...artifactAutoOpenGuards(),
   });
   if (filesDecision.open && files && availIds.has(FILES_PANE_ID)) {
-    files.autoOpened?.(ctx);
+    if (files.autoOpened?.(ctx) === true) {
+      announceArtifacts("opened", "Explorer");
+      return;
+    }
     announceArtifacts("opened", "Files");
     openPane(FILES_PANE_ID, {
       focusHeading: false,

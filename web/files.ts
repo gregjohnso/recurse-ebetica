@@ -15,6 +15,9 @@ import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { mountPdf, releasePdfs } from "./pdf-view.js";
 import { backendFor } from "./backends/backend.js";
+import { workspaceRawHref } from "./agent-attachments.js";
+import { openWorkspaceFile } from "./explorer.js";
+import { baseName } from "./explorer/state.js";
 import { scrollToLatest } from "./conversation/controls.js";
 import { drawOn } from "./image-preview/drawing.js";
 import { installImageCommentLayout } from "./image-preview/comments-layout.js";
@@ -419,6 +422,24 @@ function allFiles(value: CacheEntry): SessionFile[] {
   return [...visibleFiles(value).values()];
 }
 
+/** Open an in-situ workspace publication in Explorer (or pop out an image). */
+export function showWorkspacePublication(
+  cid: string,
+  workspacePath: string,
+  isImage: boolean,
+): void {
+  if (isImage && !sideWindowOpen()) {
+    viewImage(
+      cid,
+      baseName(workspacePath),
+      workspaceRawHref(cid, workspacePath),
+      workspacePath,
+    );
+    return;
+  }
+  openWorkspaceFile(cid, workspacePath, true);
+}
+
 /** Open one attached file: its dock tab on desktop, else the detail view in
  * this conversation's Files pane. */
 export async function showFileInPane(
@@ -448,6 +469,8 @@ export async function showFileInPane(
   // Spec: With a side window up, an image opens in Files there, not popped out.
   if (file && imageHref(cid, file) && !sideWindowOpen())
     return openImage(cid, file);
+  if (file?.workspace_path)
+    return openWorkspaceFile(cid, file.workspace_path, true);
   if (file && openFileTab(cid, file)) return;
   selections.set(cid, { id: attachmentId });
   if (paneEl?.isConnected && shownId === cid) {
@@ -459,6 +482,11 @@ export async function showFileInPane(
 
 function selectFile(cid: string, selection: FileSelection | null): void {
   const file = selection && selectedFile(allFiles(entry(cid)), selection);
+  if (file?.workspace_path) {
+    if (imageHref(cid, file) && !sideWindowOpen()) return openImage(cid, file);
+    openWorkspaceFile(cid, file.workspace_path, true);
+    return;
+  }
   if (file && openFileTab(cid, file)) return;
   if (file && imageHref(cid, file)) return openImage(cid, file);
   if (selection) selections.set(cid, selection);
@@ -873,10 +901,16 @@ async function downloadImage(cid: string, file: SessionFile): Promise<void> {
 }
 
 /** Open the image at `url` (from conversation `cid`) in the image viewer. */
-export function viewImage(cid: string, name: string, url: string): void {
+export function viewImage(
+  cid: string,
+  name: string,
+  url: string,
+  workspacePath?: string,
+): void {
   const file: SessionFile = {
-    key: `url:${url}`,
+    key: workspacePath ? `workspace:${workspacePath}` : `url:${url}`,
     storage: "published",
+    ...(workspacePath ? { workspace_path: workspacePath } : {}),
     name,
     size: 0,
     media_type: "image/*",
@@ -1298,7 +1332,15 @@ registerPane({
   autoOpenGeneration,
   autoOpened(ctx) {
     const id = settledTurnFile.current(ctx.agentId);
+    const file = id
+      ? selectedFile(visibleFiles(entry(ctx.agentId)).values(), { id })
+      : null;
+    if (file?.workspace_path) {
+      openWorkspaceFile(ctx.agentId, file.workspace_path, false, true);
+      return true;
+    }
     if (id) selections.set(ctx.agentId, { id, latest: true });
+    return false;
   },
   badge,
   cache: {

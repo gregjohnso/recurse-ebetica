@@ -94,20 +94,24 @@ export interface ExplorerRoutesDeps {
   readonly dataDir: string;
 }
 
-/**
- * True when the file at real absolute `path` may hold secrets: credential
- * names, anything under .ssh, known config files, or Recurse's data dir.
- */
-export function credentialPath(path: string, dataDir: string): boolean {
+/** True when `path` names a secret/credential file or directory. */
+export function secretPath(path: string): boolean {
   const parts = path.split("/").filter(Boolean);
   return (
     CREDENTIAL_RE.test(parts.at(-1) ?? "") ||
     parts.includes(".ssh") ||
     CREDENTIAL_SUFFIXES.some((suffix) =>
       suffix.every((part, index) => parts.at(index - suffix.length) === part),
-    ) ||
-    recurseStatePath(path, dataDir)
+    )
   );
+}
+
+/**
+ * True when the file at real absolute `path` may hold secrets: credential
+ * names, anything under .ssh, known config files, or Recurse's data dir.
+ */
+export function credentialPath(path: string, dataDir: string): boolean {
+  return secretPath(path) || recurseStatePath(path, dataDir);
 }
 
 /** True inside Recurse's data dir, except files of a managed worktree. */

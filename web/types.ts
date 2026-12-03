@@ -81,6 +81,7 @@ export interface AgentAttachment {
     | "image/webp"
     | null;
   unavailable?: "copied" | "missing";
+  workspace_path?: string | null;
 }
 
 export interface Message {
@@ -606,8 +607,8 @@ export interface PaneDef {
   autoOpenGeneration?(ctx: PaneContext): string | null | undefined;
   // Called when the reader starts a visit (a conversation, the draft, or none).
   visit?(agentId: string): void;
-  // Called just before the policy opens this pane.
-  autoOpened?(ctx: PaneContext): void;
+  // Called just before the policy opens this pane; true handles opening itself.
+  autoOpened?(ctx: PaneContext): void | boolean;
   badge?(ctx: PaneContext): string | number | null | undefined;
   viewState?: PaneViewStateDef;
   cache?: PaneCacheDef;

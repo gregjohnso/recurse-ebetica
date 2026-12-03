@@ -65,7 +65,7 @@
   },
   {
     "name": "publish",
-    "description": "Publish files in the operator's reply and Files pane; images display inline. Other agents need file paths, not publication. Same filename adds a version. Limits: 100 MB/file, 120 files/minute. Markdown includes direct relative images and file links beneath its folder (100 references, 100 MB combined); hidden files, symlinks, directories and outside paths are skipped with warnings. name renames one file. Text paths/links don't publish files.",
+    "description": "Surface files in the operator's reply and Explorer/Files; images display inline. Workspace files open in-place on disk without copying; files outside the workspace or renamed with name save snapshots. Limits: 100 MB/file, 120 files/minute.",
     "parameters": {
       "type": "object",
       "required": ["paths"],

@@ -23,12 +23,18 @@ out owners, reads transcripts, or recreates a deleted agent's directory.
 supervisor decide who may write and pass explicit quotas on each call. Deleting
 an agent fences new writes first, so a late write cannot bring its directory back.
 
-Each file gets an opaque storage ID, with its display name kept separately. A
-publication copies and hashes the open source in bounded chunks; a file is
-published atomically, and only after its bytes and metadata validate. Listings come in
-bounded pages, and deleting a file needs no proof that no message refers to it.
-A publication lookup is complete only when its collection and every manifest
-can be read. Valid results stay visible while incomplete lookups retry.
+Each file gets an opaque storage ID, with its display name kept separately. When
+`publish` names a regular non-credential file inside the conversation's working
+directory (without a `name` rename or symlink), it records only an in-situ
+manifest (`workspace_path`, `workspace_root`, `blob: null`, `sha256: null`) and
+copies no bytes. The UI opens that live file in Explorer, and downloads read the
+live file through component-by-component no-follow opens. For paths outside the
+working directory, symlinks, or explicit renames, publication copies and hashes
+the open source in bounded chunks. The file is published atomically after its
+bytes and metadata validate. Listings come in bounded pages. Deleting a file
+does not check whether any message refers to it. A publication lookup is
+complete only when its collection and every manifest can be read. Valid results
+stay visible while incomplete lookups retry.
 
 Comment crops may supply an owner-scoped operation key and expiry; the pair
 identifies the operation and its URL. Replays return

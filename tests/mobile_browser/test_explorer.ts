@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import {
@@ -790,6 +791,70 @@ export const tests: BrowserTest[] = [
     expect(await left("Explorer")).toBeCloseTo(placed, 0);
     expect(errors).toEqual([]);
     await context.close();
+  },
+  // Feature: #0 Workspace publish stays in-situ, opens one Live file tab, and supports image box comments.
+  async function test_published_workspace_file_opens_in_situ(browser, base) {
+    const { cid, cwd, uploads } = await postFixture(
+      base,
+      "seed-workspace-publish",
+    );
+    const uploadEntries = await readdir(uploads);
+    expect(uploadEntries.filter((name) => name.endsWith(".blob"))).toEqual([]);
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 844 },
+    });
+    const page = await context.newPage();
+    const errors = captureErrors(page);
+    try {
+      await page.goto(`${base}#agent=${cid}`, {
+        waitUntil: "domcontentloaded",
+      });
+      const inlineImg = page.locator('#messages img[alt="wide.png"]');
+      await inlineImg.waitFor();
+      expect(await inlineImg.getAttribute("src")).toContain(
+        "/tree/raw?path=docs%2Fwide.png",
+      );
+      await page
+        .getByRole("button", { name: "Open README.md in Files", exact: true })
+        .click();
+      const article = page.getByRole("article", { name: "README.md" });
+      const viewer = page.locator(".explorer-preview", { has: article });
+      await article.getByRole("heading", { name: "In-situ README" }).waitFor();
+      expect(await viewer.locator(".files-meta").textContent()).toContain(
+        "Live file",
+      );
+      expect(await page.locator(".files-tab").count()).toBe(0);
+      await Bun.write(join(cwd, "README.md"), "# Live edited README\n");
+      await viewer.getByRole("button", { name: "Refresh file" }).click();
+      await article
+        .getByRole("heading", { name: "Live edited README" })
+        .waitFor();
+      await page.locator('#pane-rail-panels [data-pane="explorer"]').click();
+      await page.locator('.explorer-row[data-path="README.md"]').click();
+      expect(
+        await page.locator(".dv-tab", { hasText: "README.md" }).count(),
+      ).toBe(1);
+
+      await inlineImg.click();
+      const imgArticle = page.getByRole("article", { name: "wide.png" });
+      const liveImg = imgArticle.locator("img.explorer-image");
+      await liveImg.waitFor();
+      await liveImg.evaluate((el: any) => el.decode());
+      const box = (await liveImg.boundingBox())!;
+      await page.keyboard.down("Control");
+      await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.7, {
+        steps: 4,
+      });
+      await page.mouse.up();
+      await page.keyboard.up("Control");
+      await page.locator(".report-comment-popover").waitFor();
+      expect(await imgArticle.locator("mark.report-cbox").count()).toBe(1);
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
   },
 ];
 
