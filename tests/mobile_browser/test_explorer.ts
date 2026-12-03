@@ -822,6 +822,11 @@ export const tests: BrowserTest[] = [
     await explorer.waitFor();
     expect(await left("Explorer")).toBeCloseTo(placed, 0);
     expect(await left("Explorer")).toBeLessThan(await left("Chat"));
+    await explorer.click({ button: "middle" });
+    await explorer.waitFor({ state: "detached" });
+    await button.click();
+    await explorer.waitFor();
+    expect(await left("Explorer")).toBeCloseTo(placed, 0);
     expect(errors).toEqual([]);
     await context.close();
   },

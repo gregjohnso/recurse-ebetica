@@ -327,6 +327,27 @@ export function createDockHost(
   };
   api.onDidMovePanel(refocus);
   container.addEventListener("dragend", refocus);
+  container.addEventListener(
+    "mousedown",
+    (event) => {
+      if (event.button === 1 && (event.target as Element).closest?.(".dv-tab"))
+        event.preventDefault();
+    },
+    true,
+  );
+  container.addEventListener("auxclick", (event) => {
+    if (event.button !== 1 || event.defaultPrevented) return;
+    const tab = (event.target as Element).closest?.(".dv-tab");
+    if (!tab) return;
+    const panel = api.panels.find(
+      (item) =>
+        item.view.tab.element.contains(tab) ||
+        tab.contains(item.view.tab.element),
+    );
+    if (!panel) return;
+    event.preventDefault();
+    panel.api.close();
+  });
   // Invariant: A drag-selection stays in the window (or the copyable path)
   // where the press began; divider highlights wait for the release. The
   // release lifts the limit, so keyboard and script selections reach every
