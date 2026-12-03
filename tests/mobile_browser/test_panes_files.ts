@@ -2561,5 +2561,43 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await phone.close();
   },
+
+  // Regression: #0 clicking an inline figure retries after a failed background /files probe
+  async function test_figure_click_recovers_after_transient_files_error(
+    browser,
+    base,
+  ) {
+    const { demo } = await postFixture(base, "seed-image-navigation");
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+    });
+    let failFirst = true;
+    try {
+      await page.route(`**/api/conversations/${demo}/files*`, async (route) => {
+        if (failFirst) {
+          failFirst = false;
+          await route.abort();
+          return;
+        }
+        await route.continue();
+      });
+      await page.goto(`${base}#agent=${demo}`, {
+        waitUntil: "domcontentloaded",
+      });
+      const img = page.locator("#messages img").first();
+      await img.waitFor();
+      await page.waitForTimeout(300);
+      await img.click();
+      await page
+        .locator(
+          "dialog.image-popout img.files-image, .dock-panel img.files-image",
+        )
+        .first()
+        .waitFor({ timeout: 10_000 });
+      expect(await page.locator(".files-error").count()).toBe(0);
+    } finally {
+      await closeWithRoutes(page);
+    }
+  },
 ];
 if (import.meta.main) await runBrowserTests([["panes-files", tests]]);

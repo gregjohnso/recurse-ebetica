@@ -427,10 +427,22 @@ export async function showFileInPane(
 ): Promise<void> {
   const value = entry(cid);
   let file = selectedFile(visibleFiles(value).values(), { id: attachmentId });
+  if (!file && value.error) value.error = null;
   if (!file && value.complete) revalidate(value, value.generation);
-  while (!file && !value.complete && !value.error && cid === state.selectedId) {
+  for (
+    let attempt = 0;
+    !file &&
+    !value.complete &&
+    !value.error &&
+    cid === state.selectedId &&
+    attempt < 20;
+    attempt++
+  ) {
+    const before = `${value.initialized}:${value.files.size}:${value.cursor ?? ""}:${value.generation ?? ""}`;
     await loadPage(cid);
     file = selectedFile(visibleFiles(value).values(), { id: attachmentId });
+    const after = `${value.initialized}:${value.files.size}:${value.cursor ?? ""}:${value.generation ?? ""}`;
+    if (!file && !value.complete && !value.error && before === after) break;
   }
   if (cid !== state.selectedId) return;
   // Spec: With a side window up, an image opens in Files there, not popped out.
@@ -677,7 +689,12 @@ function loadPage(id: string, signal?: AbortSignal): Promise<void> | void {
     .api(url, { signal: activeSignal })
     .then(async (response) => {
       if (
-        !currentFilesRequest(lastSelectedId || id, id, value.request, request)
+        !currentFilesRequest(
+          state.selectedId || lastSelectedId || id,
+          id,
+          value.request,
+          request,
+        )
       ) {
         // Invariant: An unread body holds its connection open; release it.
         void response.body?.cancel().catch(() => {});
@@ -686,7 +703,12 @@ function loadPage(id: string, signal?: AbortSignal): Promise<void> | void {
       if (!response.ok) throw new Error(`files ${response.status}`);
       const page = (await response.json()) as FilesPage;
       if (
-        !currentFilesRequest(lastSelectedId || id, id, value.request, request)
+        !currentFilesRequest(
+          state.selectedId || lastSelectedId || id,
+          id,
+          value.request,
+          request,
+        )
       )
         return;
       if (
