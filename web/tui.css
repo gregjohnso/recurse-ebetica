@@ -1,50 +1,64 @@
-/* Terminal TUI mode (jobwatch-inspired): activated only when a TUI theme sets
-   `html[data-tui]`. Flat rows, solid header strips, crisp 1px box frames. */
+/* Jobwatch TUI skin (html[data-tui]): pure-black full-bleed terminal canvas,
+   steel-blue status/header strips, solid teal row highlight, uniform monospace
+   grid, and sky-300 rounded-terminal boxes only on inset panels. */
 html[data-tui] body {
-  line-height: 1.4;
+  font-size: 0.8125rem;
+  line-height: 1.38;
   font-feature-settings: "liga" 0;
 }
 
-/* Framed terminal sidebar with flat column headers and full-bleed rows. */
+/* Full-bleed flat terminal sidebar: #111 column headers, edge-to-edge rows,
+   solid teal selection bar (no outer box, no rounded pills). */
 html[data-tui] #sidebar {
   background: var(--bg);
-  border: 1px solid var(--content-border);
-  border-radius: var(--content-radius);
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  margin: 0;
 }
 html[data-tui] #agent-list {
   padding: 0;
+  scrollbar-color: var(--scrollbar) var(--bg);
 }
 html[data-tui] .tree-section-header {
   background: var(--panel);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  padding: var(--space-1) var(--space-3);
-  margin: 0;
-  border-radius: 0;
-}
-html[data-tui] .tree-section:first-child .tree-section-header {
-  border-top: 0;
-}
-html[data-tui] .agent {
-  min-height: 24px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  letter-spacing: 0;
   padding: var(--space-1) var(--space-3);
   margin: 0;
   border: 0;
-  border-left: 2px solid transparent;
   border-radius: 0;
+}
+html[data-tui] .agent {
+  min-height: 22px;
+  padding: var(--space-1) var(--space-3);
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+html[data-tui] .agent .title {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--accent);
+}
+html[data-tui] .agent .time {
+  font-size: 0.8125rem;
+  color: var(--muted);
 }
 html[data-tui] .agent.selected,
 html[data-tui] .agent.cursor {
   background: var(--row-selected);
-  border-left-color: var(--accent);
+  border-color: transparent;
 }
 html[data-tui] .agent.selected .title,
 html[data-tui] .agent.cursor .title {
   color: var(--accent);
 }
-html[data-tui] .agent .title {
-  font-weight: 400;
-  line-height: 1.35;
+html[data-tui] .agent.selected .time,
+html[data-tui] .agent.cursor .time {
+  color: var(--text);
 }
 html[data-tui] #agent-list-foot {
   background: var(--panel);
@@ -52,93 +66,159 @@ html[data-tui] #agent-list-foot {
   padding: var(--space-1) var(--space-2);
 }
 
-/* Crisp Textual-style round box frames and solid steel-blue active bars. */
+/* Full-bleed black panes with steel-blue header/info strips (no pane boxes). */
 html[data-tui] #dock .dv-groupview {
   background: var(--bg);
-  box-shadow: var(--content-ring);
-  border-radius: var(--content-radius);
+  box-shadow: none;
+  border-radius: 0;
 }
 html[data-tui] #dock .dv-tabs-and-actions-container {
   background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 0;
   padding: 0;
   gap: 0;
+  min-height: 24px;
 }
 html[data-tui] #dock .dv-tab {
   border-radius: 0;
   border: 0;
-  border-right: 1px solid var(--border);
   background: var(--panel);
   color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
   margin: 0;
   padding: var(--space-1) var(--space-4);
+  min-height: 24px;
 }
 html[data-tui] #dock .dv-tab.dv-active-tab {
-  background: var(--accent-deep);
-  color: var(--text-on-accent);
-  font-weight: 700;
+  background: color-mix(in srgb, var(--accent-deep) 88%, var(--bg));
+  color: var(--on-media);
+  font-weight: 400;
 }
 html[data-tui] #topbar {
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent-deep) 88%, var(--bg));
+  color: var(--on-media);
+  border-bottom: 0;
   padding: var(--space-1) var(--space-4);
-  min-height: 28px;
+  min-height: 26px;
+}
+html[data-tui] #topbar :is(#conv-title, #conv-cwd, #up-top, #key-mode) {
+  color: var(--on-media);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+html[data-tui] #topbar #key-mode {
+  background: transparent;
+  border: 0;
+  padding: 0 var(--space-2);
 }
 html[data-tui] #topbar::after,
 html[data-tui] #composer-wrap::before {
   display: none;
 }
 
-/* Dense terminal thread, boxed detail panels, and sharp rectangular controls. */
+/* Uniform terminal grid prose and sky-300 inset callout panels. */
 html[data-tui] #messages {
   padding: var(--space-4) var(--space-5);
   gap: var(--space-3);
+  max-width: none;
 }
-html[data-tui] .msg.user .bubble {
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  border-left: 2px solid var(--accent);
-  padding: var(--space-2) var(--space-4);
+html[data-tui] .content,
+html[data-tui] .content p,
+html[data-tui] .content li,
+html[data-tui] .content h1,
+html[data-tui] .content h2,
+html[data-tui] .content h3,
+html[data-tui] .content h4 {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+html[data-tui] .content h1,
+html[data-tui] .content h2,
+html[data-tui] .content h3,
+html[data-tui] .content h4 {
+  color: var(--accent-dim);
+  font-weight: 700;
+  margin: var(--space-3) 0 var(--space-1);
+}
+html[data-tui] .content strong,
+html[data-tui] .content b {
+  color: var(--on-media);
+  font-weight: 700;
+}
+html[data-tui] .content a {
+  color: var(--accent);
+  text-decoration: none;
+}
+html[data-tui] .content a:hover {
+  text-decoration: underline;
 }
 html[data-tui] .content code {
-  border-radius: var(--radius-sm);
   border: 0;
+  border-radius: 0;
   background: var(--panel);
-  padding: 0 var(--space-2);
+  color: var(--accent-dim);
+  font-size: 0.8125rem;
+  padding: 0 var(--space-1);
 }
+html[data-tui] .msg.user .bubble,
 html[data-tui] .content pre,
 html[data-tui] .disclosure-body,
 html[data-tui] .prompt-details {
-  border-radius: var(--content-radius);
-  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--accent-dim);
   background: var(--code-bg);
+  padding: var(--space-2) var(--space-4);
+}
+html[data-tui] .msg.user .bubble {
+  background: var(--user-bubble);
+  color: var(--on-media);
+}
+
+/* Inset sky-300 composer panel and flat terminal controls. */
+html[data-tui] #composer-wrap {
+  padding: var(--space-2) var(--space-4) var(--space-3);
+}
+html[data-tui] #composer-shell {
+  max-width: none;
+}
+html[data-tui]:not([data-embed]) #composer {
+  background: var(--input-bg);
+  border: 1px solid var(--accent-dim);
+  border-radius: var(--radius-lg);
+  padding: var(--space-2) var(--space-3);
 }
 html[data-tui] .badge,
 html[data-tui] .chip,
 html[data-tui] .btn,
 html[data-tui] button.diff-base-btn,
-html[data-tui] #key-mode {
-  border-radius: var(--radius-sm);
+html[data-tui] #pane-rail .rail-btn,
+html[data-tui] #safety-btn .track,
+html[data-tui] #safety-btn .knob {
+  border-radius: 0;
   box-shadow: none;
 }
+html[data-tui] .badge {
+  border: 0;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  padding: 0 var(--space-2);
+}
+html[data-tui] #pane-rail {
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+}
 html[data-tui] #pane-rail .rail-btn {
-  border-radius: var(--radius-sm);
+  border: 0;
 }
 html[data-tui] #pane-rail .rail-btn.active {
   background: var(--row-selected);
-  border-color: var(--accent);
   color: var(--accent);
 }
-html[data-tui]:not([data-embed]) #composer {
-  background: var(--input-bg);
-  border-radius: var(--content-radius);
-  border: 1px solid var(--composer-border);
-  padding: var(--space-2) var(--space-3);
-}
-html[data-tui] #composer-wrap {
-  padding: var(--space-2) var(--space-4) var(--space-3);
-}
-html[data-tui] #safety-btn .track,
-html[data-tui] #safety-btn .knob {
-  border-radius: var(--radius-sm);
+html[data-tui] ::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+  border-radius: 0;
+  border: 0;
 }
