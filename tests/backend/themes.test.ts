@@ -310,12 +310,12 @@ test("Studio follows the system appearance, passes custom-token validation and k
         `${palette.name}: ${front} on ${back}`,
       ).toBeGreaterThanOrEqual(minimum);
     expect(t).toMatchObject({
-      "content-inset": palette.name === "Jobwatch TUI" ? "6px" : "8px",
-      "content-radius": palette.name === "Jobwatch TUI" ? "4px" : "12px",
+      "content-inset": palette.name === "Jobwatch TUI" ? "0px" : "8px",
+      "content-radius": palette.name === "Jobwatch TUI" ? "0px" : "12px",
       "focus-width": "2px",
     });
     expect(t["font-sans"]).toStartWith(
-      palette.name === "Jobwatch TUI" ? '"JetBrains Mono", ' : '"Inter", ',
+      palette.name === "Jobwatch TUI" ? '"Menlo", ' : '"Inter", ',
     );
   }
 });
