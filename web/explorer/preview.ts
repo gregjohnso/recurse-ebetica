@@ -16,8 +16,13 @@ import {
   CLOSE_ICON,
   COPY_ICON,
   MESSAGE_ICON,
+  PEN_ICON,
   REFRESH_ICON,
 } from "../icons.js";
+import { drawOn } from "../image-preview/drawing.js";
+import { installImageZoom } from "../image-preview/zoom.js";
+import { installBoxComments } from "../files/box-comments.js";
+import { drawImage, syncDraw } from "../files/detail.js";
 import { mountPdf, releasePdfs } from "../pdf-view.js";
 import { viewImage } from "../files.js";
 import {
@@ -93,6 +98,12 @@ export function createFilePreview(
 ): FilePreview {
   const element: PreviewEl = document.createElement("div");
   element.className = "explorer-preview-host";
+  if (handlers.comments) {
+    installBoxComments(element);
+    element.addEventListener("recurse:pdf-pages", () => {
+      if (shown) syncComments(element, shown);
+    });
+  }
   let shown: Preview | null = null;
   let pending: Preview | null = null;
   const refresh = () => {
@@ -258,10 +269,11 @@ const icon = (svg: string) => unsafeHTML(svg);
 function actionButton(
   label: string,
   svg: string,
-  run: () => void,
+  run: (event: Event) => void,
+  extraClass = "",
 ): TemplateResult {
   return html`<button
-    class="icon-btn explorer-action"
+    class=${`icon-btn explorer-action${extraClass ? ` ${extraClass}` : ""}`}
     type="button"
     title=${label}
     aria-label=${label}
@@ -301,7 +313,8 @@ function markdown(
     },
     onImageOpen: (relative) => {
       const path = resolve(relative);
-      if (path) viewImage(shown.cid, baseName(path), mediaUrl(shown, path));
+      if (path)
+        viewImage(shown.cid, baseName(path), mediaUrl(shown, path), path);
     },
   });
   // Spec: Relative links to tree files open in this preview, not a download.
@@ -351,13 +364,31 @@ function content(
       ${shown.detail}
     </div>`;
   const raw = treeUrl(shown.cid, "/raw", shown.path);
-  if (shown.kind === "image")
-    return html`<img
+  if (shown.kind === "image") {
+    const img = html`<img
       class="files-image explorer-image"
       alt=${baseName(shown.path)}
       src=${mediaUrl(shown)}
       decoding="async"
+      @load=${(event: Event) => {
+        syncDraw();
+        const image = event.target as HTMLImageElement;
+        image
+          .closest<HTMLElement>(".files-image-frame")
+          ?.style.setProperty(
+            "--image-aspect",
+            String(image.naturalWidth / image.naturalHeight),
+          );
+        installImageZoom(image);
+      }}
     />`;
+    return keyed(
+      `${shown.cid}\n${shown.path}\n${shown.revision ?? 0}`,
+      html`<div class="image-zoom-viewport">
+        <div class="files-image-frame report-doc report-box-frame">${img}</div>
+      </div>`,
+    );
+  }
   if (shown.kind === "pdf") {
     const container = document.createElement("div");
     container.className = "files-pdf report-doc";
@@ -435,6 +466,14 @@ function renderPreview(
             ${element._htmlSource ? "Preview" : "Source"}
           </button>`
         : nothing}
+      ${shown.kind === "image" && shown.status === "ready"
+        ? actionButton(
+            "Draw",
+            PEN_ICON,
+            (event) => drawOn(drawImage(event.currentTarget as Element)),
+            "files-draw",
+          )
+        : nothing}
       ${mark
         ? actionButton("Show changes", CHANGES_ICON, () =>
             showChanges(mark.diffPath),
@@ -455,6 +494,7 @@ function renderPreview(
     element,
   );
   if (handlers.comments) syncComments(element, shown);
+  syncDraw();
 }
 
 // Spec: A dock tab's text takes selection comments like a Files preview:

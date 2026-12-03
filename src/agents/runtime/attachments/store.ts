@@ -24,6 +24,8 @@ import {
   MAX_FILE_BYTES,
   MAX_MANIFEST_BYTES,
   readRelatedFiles,
+  readWorkspacePath,
+  readWorkspaceRoot,
   MEDIA_TYPE_REGEX,
   RUN_ID_REGEX,
   SOURCE_PUBLICATION,
@@ -158,18 +160,33 @@ export function manifestFieldsValid(
   } catch {
     return false;
   }
+  const inSitu = Object.hasOwn(v, "workspace_path");
+  const workspacePath = inSitu ? readWorkspacePath(v.workspace_path) : null;
+  const source = (
+    Object.hasOwn(v, "source") ? v.source : SOURCE_PUBLICATION
+  ) as string;
   return (
     (v.version === VERSION || v.version === true) &&
     v.id === id &&
     v.owner === owner &&
-    v.blob === blobName(id) &&
+    (inSitu
+      ? workspacePath !== null &&
+        (!Object.hasOwn(v, "workspace_root") ||
+          readWorkspaceRoot(v.workspace_root) !== null) &&
+        v.blob === null &&
+        v.sha256 === null &&
+        Number(v.size) >= 0 &&
+        !Object.hasOwn(v, "related_files") &&
+        source === SOURCE_PUBLICATION
+      : v.blob === blobName(id) &&
+        !Object.hasOwn(v, "workspace_root") &&
+        Number(v.size) > 0 &&
+        typeof v.sha256 === "string" &&
+        hex64.test(v.sha256)) &&
     safeName === v.name &&
     ((typeof v.size === "number" && Number.isInteger(v.size)) ||
       typeof v.size === "boolean") &&
-    Number(v.size) > 0 &&
     Number(v.size) <= MAX_FILE_BYTES &&
-    typeof v.sha256 === "string" &&
-    hex64.test(v.sha256) &&
     typeof v.media_type === "string" &&
     MEDIA_TYPE_REGEX.test(v.media_type) &&
     (v.inline_media_type == null ||
@@ -181,9 +198,7 @@ export function manifestFieldsValid(
     typeof v.published === "boolean" &&
     (!Object.hasOwn(v, "related_files") ||
       readRelatedFiles(v.related_files) !== null) &&
-    SOURCES.has(
-      (Object.hasOwn(v, "source") ? v.source : SOURCE_PUBLICATION) as string,
-    )
+    SOURCES.has(source)
   );
 }
 

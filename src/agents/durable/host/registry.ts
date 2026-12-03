@@ -178,7 +178,13 @@ export async function installTools(
       (change) => host.changeEnvironment(cid, change),
     ),
   );
-  registry.install(rt.createPublish(host.collection(cid, baseEnv), cid));
+  registry.install(
+    rt.createPublish(
+      host.collection(cid, baseEnv),
+      cid,
+      host.deps.config?.paths.DATA_DIR,
+    ),
+  );
   registry.install(
     rt.createArtifact(
       {

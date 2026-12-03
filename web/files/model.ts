@@ -37,6 +37,7 @@ export interface SessionFile {
   key: string;
   storage: "upload" | "published";
   id?: string;
+  workspace_path?: string;
   name: string;
   size: number;
   media_type: string;
@@ -148,7 +149,9 @@ export function selectedFile(
 
 // Groups same-name published versions newest-first; uploads never group.
 const versionName = (file: SessionFile): string | null =>
-  file.storage === "published" && file.id ? file.name : null;
+  file.storage === "published" && file.id && !file.workspace_path
+    ? file.name
+    : null;
 const latestOffset = (file: SessionFile): number =>
   Math.max(-1, ...file.sources.map((source) => source.offset ?? -1));
 const newestFirst = (a: SessionFile, b: SessionFile): number =>
@@ -178,7 +181,11 @@ export function rendersAsMarkdown(file: SessionFile): boolean {
   return file.preview === "text" && /\.(?:md|markdown)$/i.test(file.name);
 }
 
-export function fileKindLabel(storage: SessionFile["storage"]) {
+export function fileKindLabel(
+  storage: SessionFile["storage"],
+  inSitu = false,
+): "Live file" | "Published copy" | "Uploaded" {
+  if (inSitu) return "Live file";
   return storage === "upload" ? "Uploaded" : "Published copy";
 }
 

@@ -245,6 +245,29 @@ export function relatedFilePath(href: string): string | null {
   return parts.join("/");
 }
 
+/** Validate a clean workspace-relative path for in-situ publications. */
+export function readWorkspacePath(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value.length > 1024) return null;
+  if (value.includes("\0") || value.includes("\\") || value.startsWith("/"))
+    return null;
+  const parts = value.split("/");
+  return parts.some((part) => !part || part === "." || part === "..")
+    ? null
+    : value;
+}
+
+/** Validate an absolute workspace root stored on an in-situ manifest. */
+export function readWorkspaceRoot(value: unknown): string | null {
+  if (
+    typeof value !== "string" ||
+    !value.startsWith("/") ||
+    value.length > 1024 ||
+    value.includes("\0")
+  )
+    return null;
+  return value;
+}
+
 /** Decode bounded immutable document references; absent/invalid is null. */
 export function readRelatedFiles(
   value: unknown,

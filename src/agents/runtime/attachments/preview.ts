@@ -3,7 +3,7 @@
 // descriptor outlives the collection fd.
 import { createHash } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import type { FileHandle } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { lstatAt, openAt } from "../../../utils/dir_fd";
 import {
   AttachmentNotFound,
@@ -21,6 +21,46 @@ import {
 
 const same = (a: Stats, b: Stats): boolean =>
   a.dev === b.dev && a.ino === b.ino;
+const WORKSPACE_DIR_FLAGS =
+  constants.O_RDONLY |
+  (constants.O_DIRECTORY ?? 0) |
+  (constants.O_NOFOLLOW ?? 0);
+const WORKSPACE_FILE_FLAGS =
+  constants.O_RDONLY |
+  (constants.O_NOFOLLOW ?? 0) |
+  (constants.O_NONBLOCK ?? 0);
+
+async function openWorkspaceTarget(
+  root: string,
+  rel: string,
+  maxBytes: number | null,
+): Promise<{ blob: FileHandle; opened: Stats }> {
+  let dir: FileHandle | undefined;
+  let blob: FileHandle | undefined;
+  try {
+    dir = await open(root, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0));
+    const parts = rel.split("/");
+    for (const part of parts.slice(0, -1)) {
+      const next = await openAt(dir.fd, part, WORKSPACE_DIR_FLAGS);
+      await dir.close();
+      dir = next;
+    }
+    blob = await openAt(dir.fd, parts.at(-1)!, WORKSPACE_FILE_FLAGS);
+    const opened = await blob.stat();
+    if (
+      !opened.isFile() ||
+      (maxBytes !== null && opened.size > Math.max(Math.trunc(maxBytes), 0))
+    )
+      throw new AttachmentNotFound();
+    return { blob, opened };
+  } catch {
+    await blob?.close().catch(() => {});
+    throw new AttachmentNotFound();
+  } finally {
+    await dir?.close().catch(() => {});
+  }
+}
+
 export async function openIn(
   fd: FileHandle,
   owner: string,
@@ -30,6 +70,21 @@ export async function openIn(
   if (!FILE_ID_REGEX.test(id)) throw new AttachmentNotFound();
   const manifest = await readManifest(fd, owner, id);
   if (!manifest || !manifest.published) throw new AttachmentNotFound();
+  if (
+    typeof manifest.workspace_path === "string" &&
+    typeof manifest.workspace_root === "string"
+  ) {
+    const { blob, opened } = await openWorkspaceTarget(
+      manifest.workspace_root,
+      manifest.workspace_path,
+      maxBytes,
+    );
+    return {
+      manifest: { ...manifest, size: opened.size },
+      blob,
+      opened,
+    };
+  }
   let blob: FileHandle | undefined;
   try {
     const name = manifestBlob(manifest);
@@ -129,7 +184,8 @@ export async function verifiedRead(
     position += bytesRead;
   }
   if (keep !== null && position !== keep.length) throw new AttachmentNotFound();
-  if (digest.digest("hex") !== manifest.sha256) throw new AttachmentNotFound();
+  if (manifest.sha256 !== null && digest.digest("hex") !== manifest.sha256)
+    throw new AttachmentNotFound();
 }
 export async function readDownload(
   collection: string,
@@ -184,5 +240,8 @@ export function publicMetadata(manifest: Manifest): Manifest {
     source: Object.hasOwn(manifest, "source")
       ? manifest.source
       : SOURCE_PUBLICATION,
+    ...(typeof manifest.workspace_path === "string"
+      ? { workspace_path: manifest.workspace_path }
+      : {}),
   };
 }

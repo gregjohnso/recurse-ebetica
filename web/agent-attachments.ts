@@ -29,12 +29,22 @@ export function agentAttachmentThumbnailHref(
   return `${agentAttachmentHref(conversationId, attachmentId)}/thumbnail`;
 }
 
+export function workspaceRawHref(
+  conversationId: string,
+  workspacePath: string,
+): string {
+  return backendFor(conversationId).url(
+    `/api/conversations/${encodeURIComponent(conversationId)}/tree/raw?path=${encodeURIComponent(workspacePath)}`,
+  );
+}
+
 type AttachmentSummary = {
   id?: string;
   name?: string;
   size?: number;
   inline_media_type?: string | null;
   unavailable?: "copied" | "missing";
+  workspace_path?: string | null;
 };
 
 export type AgentAttachmentView =
@@ -47,6 +57,7 @@ export type AgentAttachmentView =
       previewLabel: string;
       downloadName: string;
       downloadLabel: string;
+      workspacePath?: string;
     }
   | {
       kind: "file";
@@ -56,6 +67,7 @@ export type AgentAttachmentView =
       size: string;
       downloadName: string;
       downloadLabel: string;
+      workspacePath?: string;
     }
   | {
       kind: "unavailable";
@@ -83,18 +95,27 @@ export function agentAttachmentView(
       state: attachmentUnavailableLabel(item.unavailable),
     };
   }
-  const href = agentAttachmentHref(conversationId, item.id);
+  const workspacePath =
+    typeof item.workspace_path === "string" && item.workspace_path
+      ? item.workspace_path
+      : undefined;
+  const href = workspacePath
+    ? workspaceRawHref(conversationId, workspacePath)
+    : agentAttachmentHref(conversationId, item.id);
   if (item.inline_media_type) {
     const alt = item.name || "Attached image";
     return {
       kind: "image",
       id: item.id,
       href,
-      previewHref: agentAttachmentThumbnailHref(conversationId, item.id),
+      previewHref: workspacePath
+        ? href
+        : agentAttachmentThumbnailHref(conversationId, item.id),
       alt,
       previewLabel: `Open ${alt}`,
       downloadName: item.name || "download",
       downloadLabel: downloadLabel(item.name || "image", size),
+      ...(workspacePath ? { workspacePath } : {}),
     };
   }
   return {
@@ -105,6 +126,7 @@ export function agentAttachmentView(
     size,
     downloadName: item.name || "download",
     downloadLabel: downloadLabel(item.name || "file", size),
+    ...(workspacePath ? { workspacePath } : {}),
   };
 }
 

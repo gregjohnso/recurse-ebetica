@@ -4,10 +4,18 @@
 // Files are pinned through collection descriptors and source file handles.
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, isAbsolute, join, extname } from "node:path";
+import {
+  basename,
+  isAbsolute,
+  join,
+  extname,
+  relative,
+  resolve,
+} from "node:path";
 import { lstatAt, openAt, renameAt, unlinkAt } from "../../../utils/dir_fd";
+import { credentialPath, secretPath } from "../../../web/explorer";
 import {
   AttachmentError,
   FILE_ID_REGEX,
@@ -21,6 +29,7 @@ import {
   UPLOAD_LIMITS,
   PUBLICATION_LIMITS,
   readRelatedFiles,
+  readWorkspacePath,
   VERSION,
   displayName,
   inlineRasterMediaType,
@@ -311,7 +320,7 @@ export async function removeFile(
       const result = await removeCommittedLocked(
         fd,
         id,
-        manifestBlob(manifest),
+        manifest.blob === null ? null : manifestBlob(manifest),
       );
       if (result === "record-failed") return false;
       const related = readRelatedFiles(manifest.related_files);
@@ -342,7 +351,7 @@ export async function removeFile(
 export async function removeCommittedLocked(
   fd: FileHandle,
   id: string,
-  blob: string,
+  blob: string | null,
 ): Promise<"removed" | "record-failed" | "blob-stuck"> {
   try {
     await unlinkAt(fd.fd, manifestName(id));
@@ -350,6 +359,7 @@ export async function removeCommittedLocked(
     console.warn("attachment record removal failed:", String(error));
     return "record-failed";
   }
+  if (blob === null) return "removed";
   try {
     await unlinkAt(fd.fd, blob);
   } catch (error) {
@@ -582,6 +592,137 @@ export interface RegisterOptions extends PublishOptions {
   relatedFiles?: string;
   expectedSha256?: string;
   reserveParentSlot?: boolean;
+  dataDir?: string;
+}
+
+const WORKSPACE_DIR_FLAGS =
+  constants.O_RDONLY |
+  (constants.O_DIRECTORY ?? 0) |
+  (constants.O_NOFOLLOW ?? 0);
+const WORKSPACE_FILE_FLAGS =
+  constants.O_RDONLY |
+  (constants.O_NOFOLLOW ?? 0) |
+  (constants.O_NONBLOCK ?? 0);
+
+/** Register an in-situ workspace publication without copying its bytes. */
+export async function registerWorkspaceFile(
+  collection: string,
+  owner: string,
+  runId: string,
+  toolCallId: string,
+  source: string,
+  workdir: string,
+  options: RegisterOptions = {},
+): Promise<Manifest | null> {
+  if (options.name != null) return null;
+  if (typeof runId !== "string" || !RUN_ID_REGEX.test(runId))
+    throw new AttachmentError("attachments require an active agent turn");
+  if (typeof toolCallId !== "string" || !CALL_ID_REGEX.test(toolCallId))
+    throw new AttachmentError("attachments require a valid Pi tool call");
+  const root = await realpath(workdir).catch(() => null);
+  if (!root) return null;
+  const resolvedWorkdir = resolve(workdir);
+  const target = isAbsolute(source)
+    ? resolve(source)
+    : resolve(resolvedWorkdir, source);
+  const rel =
+    readWorkspacePath(relative(resolvedWorkdir, target)) ??
+    readWorkspacePath(relative(root, target));
+  if (!rel) return null;
+  if (secretPath(`${root}/${rel}`))
+    throw new AttachmentError("credential files cannot be published");
+  if (options.dataDir && credentialPath(`${root}/${rel}`, options.dataDir))
+    return null;
+  const [display, sourceIntent] = stageRequest(source);
+  const replay = await registeredFile(
+    collection,
+    owner,
+    runId,
+    toolCallId,
+    source,
+    options,
+  );
+  if (replay) return publicMetadata(replay);
+  const { limits = PUBLICATION_LIMITS, now, ids = defaultId } = options;
+  let dir: FileHandle | undefined;
+  let file: FileHandle | undefined;
+  try {
+    dir = await open(root, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0));
+    const parts = rel.split("/");
+    for (const part of parts.slice(0, -1)) {
+      const next = await openAt(dir.fd, part, WORKSPACE_DIR_FLAGS);
+      await dir.close();
+      dir = next;
+    }
+    file = await openAt(dir.fd, parts.at(-1)!, WORKSPACE_FILE_FLAGS);
+    const info = await file.stat();
+    if (!info.isFile())
+      throw new AttachmentError("source must be a regular file");
+    if (info.size > limits.maxFileBytes)
+      throw new AttachmentError(
+        `file is too large (max ${Math.floor(limits.maxFileBytes / (1024 * 1024))} MB)`,
+      );
+    const prefix = new Uint8Array(16);
+    const { bytesRead } =
+      info.size > 0
+        ? await file.read(prefix, 0, prefix.length, 0)
+        : { bytesRead: 0 };
+    const inline = inlineRasterMediaType(prefix.subarray(0, bytesRead));
+    await file.close();
+    file = undefined;
+    await dir.close();
+    dir = undefined;
+    return await withLockedCollection(collection, async (fd) => {
+      const manifests = await cleanupDebris(fd, owner);
+      const old = manifests.find(
+        (manifest) =>
+          manifest.run_id === runId &&
+          manifest.tool_call_id === toolCallId &&
+          (!options.manyPerCall || manifest.intent_sha256 === sourceIntent),
+      );
+      if (old) return publicMetadata(old);
+      const created = now ?? Date.now() / 1000;
+      admitPublishRate(manifests, limits, created);
+      const id = ids();
+      const manifest: Manifest = {
+        version: VERSION,
+        id,
+        owner,
+        name: display,
+        size: info.size,
+        media_type: mediaType(display),
+        inline_media_type: inline,
+        sha256: null,
+        blob: null,
+        workspace_path: rel,
+        workspace_root: root,
+        created_at: created,
+        source: SOURCE_PUBLICATION,
+        intent_sha256: sourceIntent,
+        run_id: runId,
+        tool_call_id: toolCallId,
+        published: true,
+      };
+      await writeManifestJson(fd, manifestName(id), manifest, ids);
+      return publicMetadata(manifest);
+    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ELOOP" || code === "EMLINK") return null;
+    if (error instanceof AttachmentError) throw error;
+    const reason =
+      code === "ENOENT"
+        ? "No such file or directory"
+        : code === "EACCES"
+          ? "Permission denied"
+          : code === "EISDIR"
+            ? "Is a directory"
+            : (error as Error).message;
+    throw new AttachmentError(`cannot open ${source}: ${reason}`);
+  } finally {
+    await file?.close().catch(() => {});
+    await dir?.close().catch(() => {});
+  }
 }
 
 /** Find the committed original before reading any current source bytes. */

@@ -4,16 +4,21 @@ import { randomUUID } from "node:crypto";
 import {} from "@earendil-works/pi-ai";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { registerDocumentFile } from "../../../agents/runtime/attachments/document";
+import { registerWorkspaceFile } from "../../../agents/runtime/attachments/publish";
 import { AttachmentError } from "../../../agents/runtime/attachments/base";
 
-export function createPublish(collection: string, owner: string) {
+export function createPublish(
+  collection: string,
+  owner: string,
+  dataDir?: string,
+) {
   return defineExtension({
     name: "recurse-publish",
     tools: [
       defineTool({
         name: "publish",
         description:
-          "Save snapshots in the operator's reply and Files pane; images display inline. For routine workspace updates, link instead: [README](#file=README.md), using a URL-encoded workspace-relative path. Give other agents file paths. Same filename adds a version. Limits: 100 MB/file, 120 files/minute. Markdown includes direct relative images and file links beneath its folder (100 references, 100 MB combined); hidden files, symlinks, directories and outside paths are skipped with warnings. name renames one file. Text paths/links don't publish files.",
+          "Surface files in the operator's reply and Explorer/Files; images display inline. Workspace files open in-place on disk without copying; files outside the workspace or renamed with name save snapshots. Limits: 100 MB/file, 120 files/minute.",
         parameters: Type.Object({
           paths: Type.Array(Type.String(), { minItems: 1 }),
           name: Type.Optional(Type.String()),
@@ -33,6 +38,25 @@ export function createPublish(collection: string, owner: string) {
           let failed = false;
           for (const path of args.paths) {
             try {
+              const inSitu = await registerWorkspaceFile(
+                collection,
+                owner,
+                run,
+                api.callId,
+                path,
+                api.env!.cwd,
+                {
+                  name: args.name,
+                  manyPerCall: true,
+                  dataDir: dataDir ?? api.env?.env?.CHAT_DATA_DIR,
+                },
+              );
+              if (inSitu) {
+                lines.push(
+                  `Published ${inSitu.workspace_path} (${inSitu.size} bytes)${inSitu.inline_media_type ? "; it displays inline" : ""}.`,
+                );
+                continue;
+              }
               const { item, included, warnings } = await registerDocumentFile(
                 collection,
                 owner,

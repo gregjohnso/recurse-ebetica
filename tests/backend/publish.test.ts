@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  readdir,
   rm,
   symlink,
   truncate,
@@ -15,6 +16,7 @@ import {
   addUpload,
   registerFile,
   registeredFile,
+  registerWorkspaceFile,
   removeFile,
 } from "../../src/agents/runtime/attachments/publish";
 import {
@@ -428,4 +430,63 @@ test("an agent publishes up to 100 MB; uploads stay at 25 MB", () =>
     await expect(
       registerFile(collection, "owner", run, "call-2", source, "/"),
     ).rejects.toThrow("file is too large (max 100 MB)");
+  }));
+
+test("workspace publications stay in-situ without blob copies and read live edits", () =>
+  withCollection(async (collection) => {
+    const workspace = join(collection, "..", "workspace");
+    await mkdir(join(workspace, "docs"), { recursive: true });
+    await writeFile(join(workspace, "README.md"), "# Initial\n");
+    await writeFile(join(workspace, "docs", "note.md"), "linked\n");
+    await writeFile(join(workspace, ".env"), "SECRET=1\n");
+    await writeFile(join(collection, "..", "outside.txt"), "outside\n");
+    const run = "d".repeat(32);
+
+    const inSitu = await registerWorkspaceFile(
+      collection,
+      "owner",
+      run,
+      "ws-call-1",
+      "README.md",
+      workspace,
+      { manyPerCall: true },
+    );
+    expect(inSitu).not.toBeNull();
+    expect(inSitu!.workspace_path).toBe("README.md");
+    const entries = await readdir(collection);
+    expect(entries.filter((name) => name.endsWith(".blob"))).toEqual([]);
+    expect(entries.filter((name) => name.endsWith(".json"))).toHaveLength(1);
+
+    await writeFile(join(workspace, "README.md"), "# Edited in place\n");
+    const [, liveBytes] = await readDownload(
+      collection,
+      "owner",
+      String(inSitu!.id),
+    );
+    expect(new TextDecoder().decode(liveBytes)).toBe("# Edited in place\n");
+
+    await expect(
+      registerWorkspaceFile(
+        collection,
+        "owner",
+        run,
+        "ws-call-env",
+        ".env",
+        workspace,
+      ),
+    ).rejects.toThrow("credential files cannot be published");
+
+    expect(
+      await registerWorkspaceFile(
+        collection,
+        "owner",
+        run,
+        "ws-call-out",
+        "../outside.txt",
+        workspace,
+      ),
+    ).toBeNull();
+    expect(await removeFile(collection, "owner", String(inSitu!.id))).toBe(
+      true,
+    );
   }));

@@ -11,7 +11,8 @@ import {
   PEN_ICON,
 } from "../icons.js";
 import { backendFor } from "../backends/backend.js";
-import { attachmentSize } from "../agent-attachments.js";
+import { attachmentSize, workspaceRawHref } from "../agent-attachments.js";
+import { absolutePath, loadListing, treeFor } from "../explorer/state.js";
 import { jumpToFile, jumpToMessage } from "../conversation/navigation.js";
 import { canDraw, drawOn } from "../image-preview/drawing.js";
 import { installImageZoom } from "../image-preview/zoom.js";
@@ -77,6 +78,7 @@ export const urlImages = new WeakMap<SessionFile, string>();
 export function downloadHref(cid: string, file: SessionFile): string | null {
   const url = urlImages.get(file);
   if (url) return url;
+  if (file.workspace_path) return workspaceRawHref(cid, file.workspace_path);
   if (!file.id || file.unavailable) return null;
   return backendFor(cid).url(
     `/api/conversations/${encodeURIComponent(cid)}/attachments/${encodeURIComponent(file.id)}`,
@@ -86,6 +88,10 @@ export function downloadHref(cid: string, file: SessionFile): string | null {
 export function imageHref(cid: string, file: SessionFile): string | null {
   const url = urlImages.get(file);
   if (url) return url;
+  if (file.workspace_path)
+    return file.preview === "image"
+      ? workspaceRawHref(cid, file.workspace_path)
+      : null;
   const base = downloadHref(cid, file);
   if (!base || file.preview !== "image") return null;
   // Invariant: The bytes route forces octet-stream + nosniff (never renders);
@@ -111,8 +117,11 @@ export function textPreviewHref(cid: string, file: SessionFile): string | null {
 export function drawImage(from: Element | null): HTMLImageElement | null {
   return (
     from
-      ?.closest(".pane-col, .image-popout-body, .files-tab")
-      ?.querySelector<HTMLImageElement>(".files-detail img") ?? null
+      ?.closest(
+        ".pane-col, .image-popout-body, .files-tab, .explorer-preview-host",
+      )
+      ?.querySelector<HTMLImageElement>(".files-detail img, .explorer-image") ??
+    null
   );
 }
 
@@ -374,7 +383,7 @@ export function metaLine(file: SessionFile, extra: string[]): string {
   return [
     file.media_type || "application/octet-stream",
     file.size > 0 ? attachmentSize(file.size) : "",
-    fileKindLabel(file.storage),
+    fileKindLabel(file.storage, !!file.workspace_path),
     ...extra,
   ]
     .filter(Boolean)
@@ -476,7 +485,7 @@ export function attachmentViewer(
   return fileViewer({
     name: file.name,
     key: file.key,
-    source: fileKindLabel(file.storage),
+    source: fileKindLabel(file.storage, !!file.workspace_path),
     meta: [
       file.size > 0 ? attachmentSize(file.size) : "",
       version,
@@ -522,7 +531,15 @@ export function syncComments(
   syncSelectionDraft();
   const pending = file && diffPending(store?.preview(cid, file.key));
   if (pending) void pending.then(() => store?.repaint());
-  const doc = file?.id && element.querySelector(".report-doc") ? file : null;
+  const workspacePath = file?.workspace_path ?? null;
+  const selId = workspacePath
+    ? `explorer:${workspacePath}`
+    : (file?.id ?? null);
+  const doc = selId && element.querySelector(".report-doc") ? file : null;
+  if (doc && workspacePath) {
+    const tree = treeFor(cid);
+    if (!tree.listings.has("")) void loadListing(tree, "");
+  }
   // Invariant: Mutated in place: an in-flight send clears the flags on the
   // object it started with.
   element._rs ??= {
@@ -536,9 +553,17 @@ export function syncComments(
   };
   Object.assign(element._rs, {
     agentId: cid,
-    selId: doc?.id ?? null,
+    selId: doc ? selId : null,
     contentInfo: doc
-      ? { noun: "file", id: doc.id!, title: doc.name, version: doc.key }
+      ? {
+          noun: "file",
+          id: selId!,
+          title: doc.name,
+          version: doc.key,
+          ...(workspacePath
+            ? { path: absolutePath(treeFor(cid), workspacePath) }
+            : {}),
+        }
       : null,
   });
   const pane = element as CommentPane;
@@ -547,6 +572,6 @@ export function syncComments(
     return;
   }
   claimComments(pane);
-  reanchor(pane, doc.id!);
+  reanchor(pane, selId!);
   renderComments(pane);
 }

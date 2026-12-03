@@ -20,6 +20,7 @@ import {
   syncDraw,
   type DetailHost,
 } from "./detail.js";
+import { openWorkspaceFile } from "../explorer.js";
 import { versionGroups, type SessionFile } from "./model.js";
 
 const FILES_TAB = "files:";
@@ -43,6 +44,10 @@ const tabs = new Map<string, FileTab>();
 /** Open `file` in its own dock tab, focusing an open one; false without a
  * dock (phones), where the Files pane shows it instead. */
 export function openFileTab(cid: string, file: SessionFile): boolean {
+  if (file.workspace_path) {
+    openWorkspaceFile(cid, file.workspace_path, true);
+    return true;
+  }
   const id = FILES_TAB + file.key;
   const tab = tabs.get(id);
   if (tab?.cid === cid) tab.key = file.key;
