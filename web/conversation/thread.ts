@@ -265,6 +265,11 @@ export function followLatestReply(): void {
   bottomFollowConversation = toolDetailConversation;
   followedScrollTop = scrollEl.scrollTop;
 }
+/** Jump the open thread to its bottom and follow incoming updates. */
+export function scrollThreadToBottom(): void {
+  followLatestReply();
+  scrollToBottom();
+}
 const rowElement = (row: string) =>
   msgsEl.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(row)}"]`);
 // Operator messages after the row: stored ones, then queued copies.

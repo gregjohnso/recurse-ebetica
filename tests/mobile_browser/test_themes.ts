@@ -177,7 +177,7 @@ export const tests: BrowserTest[] = [
       await bg("Tokyo Night Day");
       await page.emulateMedia({ colorScheme: "dark" });
       await bg("Tokyo Night");
-      for (const name of ["Dracula", "GitHub Light", custom.name]) {
+      for (const name of ["Dracula", custom.name]) {
         await closeDetail(page, "Appearance");
         await openDetail(page, "Theme");
         await page.locator(`.theme-cards button[data-theme="${name}"]`).click();
@@ -216,7 +216,6 @@ export const tests: BrowserTest[] = [
         "Ocean",
         "Tokyo Night",
         "Material Dark",
-        "GitHub Light",
       ]) {
         const bubble = page
           .locator(
@@ -271,9 +270,16 @@ export const tests: BrowserTest[] = [
       hasTouch: true,
     });
     const path = join(data, "data/config/themes.json");
+    const customLight = {
+      ...themePalettes.find((p) => p.name === "One Light")!,
+      name: "Custom Light",
+    };
     try {
       await mkdir(join(data, "data/config"), { recursive: true });
-      await writeFile(path, JSON.stringify({ theme: "missing" }));
+      await writeFile(
+        path,
+        JSON.stringify({ theme: "missing", custom: [customLight] }),
+      );
       await gotoRoot(page, base);
       const open = async () => {
         await page.locator(".agent").first().waitFor();
@@ -303,9 +309,11 @@ export const tests: BrowserTest[] = [
           .waitFor();
       };
       await open();
-      for (const name of ["Material Dark", "GitHub Light"]) {
+      for (const name of ["Material Dark", customLight.name]) {
         const tokens = generateTheme(
-          themePalettes.find((theme) => theme.name === name)!,
+          name === customLight.name
+            ? customLight
+            : themePalettes.find((theme) => theme.name === name)!,
         );
         const expected = await themeColors(
           page,
@@ -387,11 +395,9 @@ export const tests: BrowserTest[] = [
           await page.unroute(url, stale);
         }
       };
-      await pick("GitHub Light").click();
+      await pick(customLight.name).click();
       await started;
-      const bg = themePalettes.find(
-        (p) => p.name === "GitHub Light",
-      )!.background;
+      const bg = customLight.background;
       const rgb = `rgb(${bg
         .slice(1)
         .match(/../g)!
@@ -409,7 +415,7 @@ export const tests: BrowserTest[] = [
       expect(Boolean(await page.evaluate("window.themePickerMarker"))).toBe(
         true,
       );
-      expect(await pick("GitHub Light").getAttribute("aria-pressed")).toBe(
+      expect(await pick(customLight.name).getAttribute("aria-pressed")).toBe(
         "true",
       );
       await pick("Nord").click();
@@ -429,15 +435,15 @@ export const tests: BrowserTest[] = [
         state,
       );
       await page.unroute(`${base}api/settings/theme`);
-      await pick("GitHub Light").click();
-      const githubSaved = await waitForSavedTheme(
-        { theme: "GitHub Light" },
+      await pick(customLight.name).click();
+      const oceanSaved = await waitForSavedTheme(
+        { theme: customLight.name },
         lightSaved,
       );
       await page.reload();
       await waitBg();
       await open();
-      expect(await pick("GitHub Light").getAttribute("aria-pressed")).toBe(
+      expect(await pick(customLight.name).getAttribute("aria-pressed")).toBe(
         "true",
       );
       await pick("Solarized Dark").click();
@@ -479,7 +485,7 @@ export const tests: BrowserTest[] = [
           theme: "Solarized Dark",
           appearance: "system",
         },
-        githubSaved,
+        oceanSaved,
       );
       expect(await pick("Solarized Dark").getAttribute("aria-pressed")).toBe(
         "true",
@@ -493,12 +499,13 @@ export const tests: BrowserTest[] = [
         path,
         JSON.stringify({
           theme: "system",
-          dark: "GitHub Light",
+          dark: customLight.name,
           light: "Material Dark",
+          custom: [customLight],
         }),
       );
       await open();
-      expect(await pick("GitHub Light").getAttribute("aria-pressed")).toBe(
+      expect(await pick(customLight.name).getAttribute("aria-pressed")).toBe(
         "true",
       );
       expect(await pick("Material Dark").getAttribute("aria-pressed")).toBe(
@@ -519,7 +526,7 @@ export const tests: BrowserTest[] = [
       await pick("Material Dark").click();
       const response = await saved;
       expect(response.status()).toBe(200);
-      expect((await response.json()).dark).toBe("GitHub Light");
+      expect((await response.json()).dark).toBe(customLight.name);
       let releaseRefresh!: () => void;
       const refreshHeld = new Promise<void>(
         (resolve) => (releaseRefresh = resolve),
@@ -535,7 +542,10 @@ export const tests: BrowserTest[] = [
         await refreshHeld;
         await route.fulfill({ response: old });
       });
-      await writeFile(path, JSON.stringify({ theme: "GitHub Light" }));
+      await writeFile(
+        path,
+        JSON.stringify({ theme: customLight.name, custom: [customLight] }),
+      );
       await refreshing;
       const newSave = page.waitForResponse(
         (response) =>
@@ -595,7 +605,7 @@ export const tests: BrowserTest[] = [
         .locator(".msg.err:not([hidden])")
         .waitFor();
       expect(await pick("Nord").getAttribute("aria-pressed")).toBe("true");
-      expect(await pick("GitHub Light").isEnabled()).toBe(true);
+      expect(await pick(customLight.name).isEnabled()).toBe(true);
     } finally {
       await closeWithRoutes(page);
       await rm(path, { force: true });
@@ -614,9 +624,9 @@ export const tests: BrowserTest[] = [
       );
       await mkdir(join(data, "data/config"), { recursive: true });
       const path = join(data, "data/config/themes.json");
-      await writeFile(path, JSON.stringify({ theme: "GitHub Light" }));
+      await writeFile(path, JSON.stringify({ theme: "One Light" }));
       const light = themePalettes.find(
-        (p) => p.name === "GitHub Light",
+        (p) => p.name === "One Light",
       )!.background;
       const waitBg = (bg: string) =>
         page.waitForFunction((bg: string) => {
@@ -840,7 +850,7 @@ export const tests: BrowserTest[] = [
       await diagram.waitFor();
       await page.locator('.rail-btn[data-pane="diff"]').click();
       await page.locator(".diff-patch .hljs-keyword").first().waitFor();
-      for (const name of ["GitHub Light", "Solarized Light", "Nord"]) {
+      for (const name of ["One Light", "Solarized Light", "Nord"]) {
         const css = renderThemeCss(themePalettes.find((p) => p.name === name)!);
         const oldId = await diagram.getAttribute("id");
         await page.evaluate((css) => {

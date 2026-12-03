@@ -48,7 +48,7 @@ test("served HTML and app pages follow selection, preserving security headers an
     const defaults = await Promise.all(urls.map((url) => fetch(url)));
     const downloadUrl = `${urls[1]}&download=1`;
     const original = await (await fetch(downloadUrl)).text();
-    for (const theme of ["Ocean", "GitHub Light", "system"]) {
+    for (const theme of ["Ocean", "One Light", "system"]) {
       await writeFile(
         app.temp.config.paths.THEMES_FILE,
         JSON.stringify({

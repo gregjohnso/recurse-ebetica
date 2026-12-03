@@ -1150,6 +1150,7 @@ export const liveTests: BrowserTest[] = [
               element.textContent.includes("Queued while working."),
             ) as any;
             const scroll = document.querySelector("#scroll");
+            const scrollStyle = document.defaultView.getComputedStyle(scroll);
             return {
               scrollTop: scroll.scrollTop,
               extraSpace:
@@ -1158,10 +1159,8 @@ export const liveTests: BrowserTest[] = [
                   scroll.clientHeight,
                   document.querySelector("#messages").getBoundingClientRect()
                     .height +
-                    parseFloat(
-                      document.defaultView.getComputedStyle(scroll)
-                        .paddingBottom,
-                    ),
+                    parseFloat(scrollStyle.paddingTop) +
+                    parseFloat(scrollStyle.paddingBottom),
                 ),
               padding: document.querySelector("#send-pin-space") !== null,
               fromBottom:
@@ -1238,13 +1237,16 @@ export const liveTests: BrowserTest[] = [
         expect(grown.bar.top).toBeGreaterThanOrEqual(grown.scroll.bottom);
 
         await page.locator("#input").fill("Queued while working.");
+        await page.waitForFunction(() => {
+          const scroll = document.querySelector("#scroll");
+          return (
+            scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2
+          );
+        });
         await page.locator("#send").click();
         await page
           .locator("#messages .msg.user", { hasText: "Queued while working." })
           .waitFor({ state: "attached" });
-        await waitForLayout(page);
-        expect((await geometry()).scrollTop).toBe(reading.scrollTop);
-        await page.locator("#scroll-btn.visible").click();
         await page.waitForFunction(() => {
           const scroll = document.querySelector("#scroll");
           return (
@@ -1260,10 +1262,12 @@ export const liveTests: BrowserTest[] = [
         await page
           .locator("#messages .msg.user", { hasText: "Queued at the bottom." })
           .waitFor({ state: "attached" });
-        await waitForLayout(page);
-        expect(
-          Math.abs((await geometry()).scrollTop - latest.scrollTop),
-        ).toBeLessThanOrEqual(1);
+        await page.waitForFunction(() => {
+          const scroll = document.querySelector("#scroll");
+          return (
+            scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2
+          );
+        });
 
         await postFixture(base, "scroll-pin-release");
         await page.locator("#live-bar").waitFor({ state: "hidden" });
@@ -1308,7 +1312,6 @@ export const liveTests: BrowserTest[] = [
             ).length >= 2,
         );
         await waitForLayout(page);
-        const queuedHandoffTop = (await geometry()).scrollTop;
         holding = false;
         for (const resolve of waiting) resolve();
         await postFixture(base, "scroll-pin-release");
@@ -1318,7 +1321,7 @@ export const liveTests: BrowserTest[] = [
         await handoff.nth(1).waitFor({ state: "attached" });
         await page.locator("#live-bar").waitFor({ state: "hidden" });
         await waitForLayout(page);
-        expect((await geometry()).scrollTop).toBe(queuedHandoffTop);
+        expect((await geometry()).fromBottom).toBeLessThanOrEqual(2);
         expect(errors).toEqual([]);
       } finally {
         await context.close();

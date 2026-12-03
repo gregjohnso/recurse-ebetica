@@ -1454,7 +1454,7 @@ export const tests: BrowserTest[] = [
       .getAttribute("sandbox");
     const themePath = join(data, "data/config/themes.json");
     try {
-      for (const theme of ["GitHub Light", "Ocean"]) {
+      for (const theme of ["One Light", "Ocean"]) {
         const reloaded = page.waitForResponse((response) =>
           response.url().includes(`/api/artifacts/${app.id}/page`),
         );

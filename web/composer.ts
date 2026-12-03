@@ -25,7 +25,10 @@ import {
 } from "./sidebar.js";
 import { renderDraft } from "./conversation/chrome.js";
 import { poll, waitForInitialAuthoritativeRead } from "./conversation/poll.js";
-import { pinOperatorSend } from "./conversation/thread.js";
+import {
+  pinOperatorSend,
+  scrollThreadToBottom,
+} from "./conversation/thread.js";
 import {
   deliverQueuedOperatorMessage,
   startOperatorSend,
@@ -1073,6 +1076,7 @@ inputEl.addEventListener("input", () => {
   // storage.
   noteComposerInput(activeComposerOwnerId());
   autosize();
+  scrollThreadToBottom();
   refreshAttachmentSendState();
   refreshSkillAutocomplete();
 });
