@@ -9,13 +9,13 @@ import {
   generatePaletteColors,
   generateTheme,
   renderThemeCss,
+  studioPalettes,
   themePalettes,
   themeTokens,
   readTheme,
   readThemeSettings,
   writeTheme,
 } from "../../src/themes";
-import studio from "../../src/themes/studio.json";
 
 test("selection validates real files, preserves extra keys, and renders system CSS", async () => {
   const dir = await mkdtemp(join(tmpdir(), "themes-")),
@@ -212,24 +212,23 @@ test("old selections migrate to one family and preserve its appearance across sa
 test("Studio follows the system appearance, passes custom-token validation and keeps text, controls and focus readable", async () => {
   const dir = await mkdtemp(join(tmpdir(), "themes-studio-"));
   const path = join(dir, "themes.json");
-  const [dark, light] = studio.themes;
+  const [dark, light] = studioPalettes;
   try {
     await writeFile(
       path,
       JSON.stringify({
         theme: "Studio Light",
         custom: [
-          ...studio.themes,
-          ...studio.themes.map((p) => ({ ...p, name: `Copy ${p.name}` })),
+          ...studioPalettes,
+          ...studioPalettes.map((p) => ({ ...p, name: `Copy ${p.name}` })),
         ],
       }),
     );
     const named = await readTheme(path);
     expect(named.problems).toEqual([]);
-    expect(named.custom.map((p) => p.name)).toEqual([
-      "Copy Studio Dark",
-      "Copy Studio Light",
-    ]);
+    expect(named.custom.map((p) => p.name)).toEqual(
+      studioPalettes.map((p) => `Copy ${p.name}`),
+    );
     expect([named.theme, named.appearance]).toEqual(["Studio Dark", "light"]);
     expect(named.css).toBe(renderThemeCss(light!));
     const system = await writeTheme(path, { appearance: "system" });
@@ -238,11 +237,19 @@ test("Studio follows the system appearance, passes custom-token validation and k
     );
     expect(
       system.themes
-        .filter((t) => t.family === "Studio Dark")
+        .filter((t) => t.label.startsWith("Studio"))
         .map((t) => [t.name, t.label, t.appearance]),
     ).toEqual([
       ["Studio Dark", "Studio", "dark"],
       ["Studio Light", "Studio", "light"],
+      ["Studio Steel Dark", "Studio Steel", "dark"],
+      ["Studio Steel Light", "Studio Steel", "light"],
+      ["Studio Teal Dark", "Studio Teal", "dark"],
+      ["Studio Teal Light", "Studio Teal", "light"],
+      ["Studio Terracotta Dark", "Studio Terracotta", "dark"],
+      ["Studio Terracotta Light", "Studio Terracotta", "light"],
+      ["Studio Monochrome Dark", "Studio Monochrome", "dark"],
+      ["Studio Monochrome Light", "Studio Monochrome", "light"],
     ]);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -275,7 +282,7 @@ test("Studio follows the system appearance, passes custom-token validation and k
     "usage-prompt",
     "usage-output",
   ];
-  for (const palette of studio.themes) {
+  for (const palette of studioPalettes) {
     const t = themeTokens(palette);
     for (const role of [
       ...texts,

@@ -45,9 +45,38 @@ const { generateSystemThemeColors, wcagContrast, terminalAppearance } =
       second: ReturnType<typeof colorToRgb>,
     ) => number;
   };
+function studioVariant(
+  base: ThemePalette,
+  name: string,
+  spec: {
+    palette4: string;
+    palette12: string;
+    tokens: Record<string, string>;
+  },
+): ThemePalette {
+  const palette = [...base.palette];
+  palette[4] = spec.palette4;
+  palette[12] = spec.palette12;
+  return {
+    ...base,
+    name,
+    palette,
+    tokens: { ...base.tokens, ...spec.tokens },
+  };
+}
+
+/** Built-in Studio palettes: base indigo plus accent variants. */
+export const studioPalettes: ThemePalette[] = [
+  ...studio.themes,
+  ...studio.variants.flatMap((variant) => [
+    studioVariant(studio.themes[0]!, `${variant.label} Dark`, variant.dark),
+    studioVariant(studio.themes[1]!, `${variant.label} Light`, variant.light),
+  ]),
+];
+
 export const themePalettes: ThemePalette[] = [
   ...builtins.themes,
-  ...studio.themes,
+  ...studioPalettes,
 ];
 
 /** Expose Pi roles; terminal-default text uses the palette foreground. */
@@ -347,6 +376,10 @@ export const themeFamilies = [
   ["Nord", "Nord Light", "Nord"],
   ["Catppuccin Frappé", "Catppuccin Latte", "Catppuccin"],
   ["Studio Dark", "Studio Light", "Studio"],
+  ["Studio Steel Dark", "Studio Steel Light", "Studio Steel"],
+  ["Studio Teal Dark", "Studio Teal Light", "Studio Teal"],
+  ["Studio Terracotta Dark", "Studio Terracotta Light", "Studio Terracotta"],
+  ["Studio Monochrome Dark", "Studio Monochrome Light", "Studio Monochrome"],
 ] as const;
 const familyFor = (name: string) =>
   themeFamilies.find(([dark, light]) => name === dark || name === light);
@@ -398,7 +431,7 @@ function selection(raw: Record<string, unknown>, problems: string[]) {
     ? raw.custom
     : []
   ).entries()) {
-    if (studio.themes.some((palette) => Bun.deepEquals(palette, entry)))
+    if (studioPalettes.some((palette) => Bun.deepEquals(palette, entry)))
       continue;
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
     const label = `Custom theme ${name || `#${index + 1}`}`;

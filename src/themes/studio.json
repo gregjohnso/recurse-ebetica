@@ -178,5 +178,147 @@
         "warn": "#8f5300"
       }
     }
+  ],
+  "variants": [
+    {
+      "label": "Studio Steel",
+      "dark": {
+        "palette4": "#7ea8f8",
+        "palette12": "#9bc0ff",
+        "tokens": {
+          "accent": "#7ea8f8",
+          "accent-deep": "#5f85cc",
+          "accent-dim": "#5f85cc",
+          "accent-hover": "#9bc0ff",
+          "count-bg-active": "#23324d",
+          "count-border-active": "#5f85cc",
+          "row-cursor": "#5f85cc",
+          "row-selected": "#1f2a3e",
+          "text-on-accent": "#0c111a",
+          "user-bubble": "#1e283b"
+        }
+      },
+      "light": {
+        "palette4": "#275ec4",
+        "palette12": "#1e4ca3",
+        "tokens": {
+          "accent": "#275ec4",
+          "accent-deep": "#1c4799",
+          "accent-dim": "#4c78cf",
+          "accent-hover": "#1e4ca3",
+          "count-bg-active": "#dce6f7",
+          "count-border-active": "#4c78cf",
+          "row-cursor": "#4c78cf",
+          "row-selected": "#e1eaf8",
+          "text-on-accent": "#fbfaf8",
+          "user-bubble": "#e7eef9"
+        }
+      }
+    },
+    {
+      "label": "Studio Teal",
+      "dark": {
+        "palette4": "#4ec4bc",
+        "palette12": "#6cd4cd",
+        "tokens": {
+          "accent": "#4ec4bc",
+          "accent-deep": "#3aa099",
+          "accent-dim": "#3aa099",
+          "accent-hover": "#6cd4cd",
+          "count-bg-active": "#1f3637",
+          "count-border-active": "#3aa099",
+          "row-cursor": "#3aa099",
+          "row-selected": "#1b2c2d",
+          "text-on-accent": "#091313",
+          "user-bubble": "#1b2b2c"
+        }
+      },
+      "light": {
+        "palette4": "#0e6f6b",
+        "palette12": "#0a5855",
+        "tokens": {
+          "accent": "#0e6f6b",
+          "accent-deep": "#0b5754",
+          "accent-dim": "#24827d",
+          "accent-hover": "#0a5855",
+          "count-bg-active": "#d6ecea",
+          "count-border-active": "#24827d",
+          "row-cursor": "#24827d",
+          "row-selected": "#dff0ef",
+          "text-on-accent": "#fbfaf8",
+          "user-bubble": "#e6f3f2"
+        }
+      }
+    },
+    {
+      "label": "Studio Terracotta",
+      "dark": {
+        "palette4": "#e48f6c",
+        "palette12": "#efa688",
+        "tokens": {
+          "accent": "#e48f6c",
+          "accent-deep": "#c47454",
+          "accent-dim": "#c47454",
+          "accent-hover": "#efa688",
+          "count-bg-active": "#3b2924",
+          "count-border-active": "#c47454",
+          "row-cursor": "#c47454",
+          "row-selected": "#2f2320",
+          "text-on-accent": "#140d0b",
+          "user-bubble": "#2d221f"
+        }
+      },
+      "light": {
+        "palette4": "#a6411d",
+        "palette12": "#8c3517",
+        "tokens": {
+          "accent": "#a6411d",
+          "accent-deep": "#873215",
+          "accent-dim": "#bf5b37",
+          "accent-hover": "#8c3517",
+          "count-bg-active": "#f2ddd5",
+          "count-border-active": "#bf5b37",
+          "row-cursor": "#bf5b37",
+          "row-selected": "#f5e5df",
+          "text-on-accent": "#fbfaf8",
+          "user-bubble": "#f7ebe6"
+        }
+      }
+    },
+    {
+      "label": "Studio Monochrome",
+      "dark": {
+        "palette4": "#c5cbd8",
+        "palette12": "#dde2ec",
+        "tokens": {
+          "accent": "#c5cbd8",
+          "accent-deep": "#9aa2b2",
+          "accent-dim": "#8890a0",
+          "accent-hover": "#dde2ec",
+          "count-bg-active": "#2e333e",
+          "count-border-active": "#8890a0",
+          "row-cursor": "#8890a0",
+          "row-selected": "#262a33",
+          "text-on-accent": "#101217",
+          "user-bubble": "#242831"
+        }
+      },
+      "light": {
+        "palette4": "#343942",
+        "palette12": "#1f2329",
+        "tokens": {
+          "accent": "#343942",
+          "accent-deep": "#242830",
+          "accent-dim": "#666c78",
+          "accent-hover": "#1f2329",
+          "count-bg-active": "#dfded8",
+          "count-border-active": "#666c78",
+          "row-cursor": "#666c78",
+          "row-selected": "#e6e5e0",
+          "text-on-accent": "#fbfaf8",
+          "user-bubble": "#ecebe6"
+        }
+      }
+    }
   ]
 }
