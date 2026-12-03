@@ -578,7 +578,7 @@ mark.report-cmark:hover { background: color-mix(in srgb, var(--highlight) 42%, t
     padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - var(--space-3))); }
   #panes.overlay .artifact-view { min-height: 0; }
   #panes.overlay .artifact-shell { display: contents; }
-  body.pane-chrome-hidden #topbar { transform: translateY(-100%); }
+  body.pane-chrome-hidden:has(#panes.on.overlay) #topbar { transform: translateY(-100%); }
   body.pane-chrome-hidden #panes.overlay .pane-powerbar {
     transform: translateY(calc(-100% - var(--mobile-shell-height))); }
   #panes.overlay .pane-col:not(.mobile-active) { display: none; }

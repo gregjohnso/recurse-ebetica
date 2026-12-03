@@ -151,8 +151,8 @@
   #agent-list .agent { min-height: 32px; padding: var(--space-1) var(--space-3);
     display: flex; flex-direction: column; justify-content: center; }
   #agent-list .agent .title { font-size: 0.9375rem; line-height: 24px; }
-  #agent-list .agent.selected:not(.dismiss-armed, .armed, .drop-ok, .drop-bad, .drag-source) { border-color: transparent;
-    background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+  #agent-list .agent.selected:not(.dismiss-armed, .armed, .drop-ok, .drop-bad, .drag-source) { border-color: var(--row-cursor);
+    background: var(--row-selected); }
   #agent-list .agent.cursor:not(.dismiss-armed, .armed, .drop-ok, .drop-bad, .drag-source) { border-color: var(--row-cursor); }
   #new-side { display: none; }
   .backend-heading strong { font-size: 0.9375rem; }
