@@ -17,7 +17,7 @@ export async function copyFrontendAssets(
 ): Promise<void> {
   const webDir = join(codeDir, "web");
   await mkdir(outputDir, { recursive: true });
-  for (const dir of ["brand", "inter"])
+  for (const dir of ["brand", "inter", "mono"])
     await cp(join(webDir, dir), join(outputDir, dir), { recursive: true });
   for (const name of await readdir(webDir))
     if (name.endsWith(".css"))
@@ -34,7 +34,8 @@ export async function copyFrontendAssets(
       (await readFile(join(webDir, "panes/powerbar.css"), "utf8")) +
       (await readFile(join(webDir, "app.css"), "utf8")) +
       (await readFile(join(webDir, "explorer/style.css"), "utf8")) +
-      (await readFile(join(webDir, "dock/style.css"), "utf8")),
+      (await readFile(join(webDir, "dock/style.css"), "utf8")) +
+      (await readFile(join(webDir, "tui.css"), "utf8")),
   );
   await copyFile(
     join(codeDir, "node_modules", "dockview", "dist", "styles", "dockview.css"),

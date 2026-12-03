@@ -17,6 +17,21 @@
   font-display: swap;
   src: url("inter/InterVariable-Italic.woff2") format("woff2");
 }
+/* JetBrains Mono (OFL, web/mono/LICENSE.txt) for TUI themes that name it. */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("mono/JetBrainsMono.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: italic;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("mono/JetBrainsMono-Italic.woff2") format("woff2");
+}
 :root {
   --context-system: #a575e8;
   --context-prompt: #3794d6;
