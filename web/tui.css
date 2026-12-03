@@ -1,16 +1,16 @@
-/* Jobwatch TUI skin (html[data-tui]): iTerm2 + Monaco terminal aesthetic with
-   pure-black canvas, steel-blue #0284c7 bars, solid teal #0b4648 row highlight,
-   sky-300 #7dd3fc inset boxes, and ASCII/Unicode terminal chrome (no SVGs). */
+/* Jobwatch TUI skin (html[data-tui]): refined iTerm2 + Monaco terminal UI.
+   Pure-black canvas, calm hairline dividers, crisp Unicode glyphs (no SVGs),
+   focused sky-300 #7dd3fc box frames, and jobwatch emerald/amber/rose states. */
 html[data-tui] * {
   transition-duration: 0ms !important;
 }
 html[data-tui] body {
   font-size: 0.8125rem;
-  line-height: 1.38;
+  line-height: 1.5;
   font-feature-settings: "liga" 0;
 }
 
-/* ---------- sidebar: jobwatch table ---------- */
+/* ---------- sidebar: clean tabular terminal list ---------- */
 html[data-tui] #sidebar {
   background: var(--bg);
   border-right: 1px solid var(--border);
@@ -19,44 +19,50 @@ html[data-tui] #sidebar {
 }
 html[data-tui] #sidebar::before {
   content: "recurse";
-  display: block;
-  text-align: center;
-  background: var(--accent-deep);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  background: color-mix(in srgb, var(--accent-deep) 82%, var(--bg));
   color: var(--on-media);
   font-size: 0.8125rem;
-  line-height: 1.35;
-  padding: var(--space-1) var(--space-3);
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border);
 }
 html[data-tui] #agent-list {
-  padding: 0;
+  padding: var(--space-2) 0;
   scrollbar-color: var(--scrollbar) var(--bg);
 }
 html[data-tui] .tree-section-header {
-  background: var(--panel);
+  background: transparent;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.71875rem;
   font-weight: 400;
-  letter-spacing: 0;
-  padding: var(--space-1) var(--space-3);
-  margin: 0;
+  letter-spacing: 0.06em;
+  padding: var(--space-2) var(--space-4) var(--space-1);
+  margin: var(--space-1) 0 0;
   border: 0;
   border-radius: 0;
 }
+html[data-tui] .tree-section:first-child .tree-section-header {
+  margin-top: 0;
+}
 html[data-tui] .agent {
-  min-height: 22px;
-  padding: var(--space-1) var(--space-3);
+  min-height: 26px;
+  padding: var(--space-1) var(--space-4);
   margin: 0;
   border: 0;
+  border-left: 2px solid transparent;
   border-radius: 0;
 }
 @media (hover: hover) {
   html[data-tui] .agent:hover {
-    background: var(--panel-2);
+    background: var(--panel);
   }
 }
 html[data-tui] .agent .agent-state {
   width: auto;
-  min-width: 18px;
+  min-width: 16px;
   height: auto;
   font-size: 0.8125rem;
   line-height: 1.2;
@@ -66,7 +72,7 @@ html[data-tui] .agent .agent-state .state-mark {
 }
 html[data-tui] .agent .agent-state::before {
   content: "▸";
-  color: var(--text);
+  color: var(--muted);
 }
 html[data-tui] .agent.selected .agent-state::before,
 html[data-tui] .agent.cursor .agent-state::before {
@@ -76,7 +82,7 @@ html[data-tui] .agent.cursor .agent-state::before {
 html[data-tui] .agent .agent-state.running::before {
   content: "R";
   color: var(--running);
-  background: color-mix(in srgb, var(--running) 22%, var(--bg));
+  background: color-mix(in srgb, var(--running) 18%, var(--bg));
   padding: 0 var(--space-1);
   font-weight: 700;
 }
@@ -111,33 +117,25 @@ html[data-tui] .agent .agent-state.interrupting::before {
 html[data-tui] .agent .title {
   font-size: 0.8125rem;
   font-weight: 400;
-  line-height: 1.35;
+  line-height: 1.4;
   color: var(--text);
 }
 html[data-tui] .agent .time {
-  font-size: 0.8125rem;
+  font-size: 0.71875rem;
   color: var(--muted);
 }
 html[data-tui] .agent .kids {
   background: transparent;
   border: 0;
   color: var(--accent);
-  padding: 0;
+  padding: 0 var(--space-1);
   height: auto;
-  font-size: 0.8125rem;
-}
-html[data-tui] .agent .kids::before {
-  content: "[";
-  color: var(--muted);
-}
-html[data-tui] .agent .kids::after {
-  content: "]";
-  color: var(--muted);
+  font-size: 0.71875rem;
 }
 html[data-tui] .agent.selected,
 html[data-tui] .agent.cursor {
-  background: var(--row-selected);
-  border-color: transparent;
+  background: color-mix(in srgb, var(--row-selected) 68%, var(--bg));
+  border-left-color: var(--accent);
 }
 html[data-tui] .agent.selected .title,
 html[data-tui] .agent.cursor .title {
@@ -148,10 +146,10 @@ html[data-tui] .agent.cursor .time {
   color: var(--text);
 }
 html[data-tui] #agent-list-foot {
-  background: var(--panel);
+  background: var(--bg);
   border-top: 1px solid var(--border);
-  padding: var(--space-1) var(--space-2);
-  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  gap: var(--space-4);
 }
 html[data-tui] #new-side svg,
 html[data-tui] #settings-btn svg,
@@ -168,22 +166,22 @@ html[data-tui] #settings-btn {
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--accent-dim);
-  font-size: 0.8125rem;
+  color: var(--muted);
+  font-size: 0.78125rem;
 }
 html[data-tui] #new-side::before {
-  content: "[+] new";
+  content: "+ new";
 }
 html[data-tui] #settings-btn::before {
-  content: "[*] cfg";
+  content: "· settings";
 }
 html[data-tui] #new-side:hover,
 html[data-tui] #settings-btn:hover {
-  background: var(--row-selected);
+  background: var(--panel);
   color: var(--accent);
 }
 
-/* ---------- dock tabs & steel-blue header bar ---------- */
+/* ---------- dock tabs & slim aligned header strip ---------- */
 html[data-tui] #dock .dv-groupview {
   background: var(--bg);
   box-shadow: none;
@@ -191,21 +189,22 @@ html[data-tui] #dock .dv-groupview {
 }
 html[data-tui] #dock .dv-tabs-and-actions-container {
   background: var(--panel);
-  border-bottom: 0;
+  border-bottom: 1px solid var(--border);
   padding: 0;
   gap: 0;
-  min-height: 24px;
+  min-height: 28px;
 }
 html[data-tui] #dock .dv-tab {
   border-radius: 0;
   border: 0;
-  background: var(--panel);
+  border-bottom: 2px solid transparent;
+  background: transparent;
   color: var(--muted);
   font-size: 0.8125rem;
   font-weight: 400;
   margin: 0;
   padding: var(--space-1) var(--space-4);
-  min-height: 24px;
+  min-height: 28px;
 }
 html[data-tui] #dock .dv-tab svg {
   display: none;
@@ -215,32 +214,34 @@ html[data-tui] #dock .dv-default-tab-action::before {
   font-size: 0.8125rem;
 }
 html[data-tui] #dock .dv-tab.dv-active-tab {
-  background: var(--accent-deep);
-  color: var(--on-media);
+  background: color-mix(in srgb, var(--accent-deep) 24%, var(--bg));
+  border-bottom-color: var(--accent);
+  color: var(--accent);
   font-weight: 400;
 }
 html[data-tui] #topbar {
-  background: var(--panel);
+  background: var(--bg);
   color: var(--text);
   border-bottom: 1px solid var(--border);
-  padding: var(--space-1) var(--space-4);
-  min-height: 24px;
+  padding: var(--space-1) var(--space-5);
+  min-height: 28px;
 }
 html[data-tui] #topbar :is(#conv-title, #up-top) {
-  color: var(--accent);
+  color: var(--text);
   font-size: 0.8125rem;
   font-weight: 400;
 }
 html[data-tui] #topbar :is(#conv-cwd, #key-mode) {
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
   font-weight: 400;
 }
 html[data-tui] #up-top svg {
   display: none;
 }
 html[data-tui] #up-top::before {
-  content: "[^]";
+  content: "←";
+  color: var(--accent);
 }
 html[data-tui] #topbar #key-mode {
   background: transparent;
@@ -252,23 +253,27 @@ html[data-tui] #composer-wrap::before {
   display: none;
 }
 
-/* ---------- transcript: terminal buffer & sky-300 inset boxes ---------- */
+/* ---------- transcript: readable terminal column & crisp inset boxes ---------- */
 html[data-tui] #messages {
-  padding: var(--space-4) var(--space-5);
-  gap: var(--space-3);
-  max-width: none;
+  padding: var(--space-5) var(--space-6);
+  gap: var(--space-4);
+  max-width: 820px;
 }
-html[data-tui] .prompt-details {
+html[data-tui] .prompt-details,
+html[data-tui] .prompt-banner-row {
   border-radius: 0;
   border: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
-  padding: var(--space-1) var(--space-3);
+  background: transparent;
+  padding: var(--space-1) 0;
 }
 html[data-tui] .prompt-details > summary {
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
   font-weight: 400;
   color: var(--muted);
+  padding: var(--space-1) 0;
+}
+html[data-tui] .prompt-details > summary:hover {
+  color: var(--accent);
 }
 html[data-tui] .msg.user {
   align-self: stretch;
@@ -276,13 +281,13 @@ html[data-tui] .msg.user {
 }
 html[data-tui] .msg.user .bubble {
   border-radius: var(--radius-lg);
-  border: 1px solid var(--accent-dim);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
   background: var(--bg);
   color: var(--on-media);
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
 }
 html[data-tui] .msg.user .bubble::before {
-  content: "> ";
+  content: "❯ ";
   color: var(--accent);
   font-weight: 700;
 }
@@ -294,15 +299,15 @@ html[data-tui] .content h2,
 html[data-tui] .content h3,
 html[data-tui] .content h4 {
   font-size: 0.8125rem;
-  line-height: 1.4;
+  line-height: 1.55;
 }
 html[data-tui] .content h1,
 html[data-tui] .content h2,
 html[data-tui] .content h3,
 html[data-tui] .content h4 {
-  color: var(--accent-dim);
+  color: var(--accent);
   font-weight: 700;
-  margin: var(--space-3) 0 var(--space-1);
+  margin: var(--space-4) 0 var(--space-2);
 }
 html[data-tui] .content strong,
 html[data-tui] .content b {
@@ -319,45 +324,52 @@ html[data-tui] .content a:hover {
 html[data-tui] .content code {
   border: 0;
   border-radius: 0;
-  background: var(--panel);
-  color: var(--accent-dim);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  color: var(--accent);
   font-size: 0.8125rem;
-  padding: 0 var(--space-1);
+  padding: 0 var(--space-2);
 }
 html[data-tui] .content pre,
 html[data-tui] .disclosure-body {
   border-radius: var(--radius-lg);
-  border: 1px solid var(--accent-dim);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border));
   background: var(--bg);
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4);
 }
 html[data-tui] .turn-foot-actions svg {
   display: none;
 }
 html[data-tui] .turn-tokens::before {
-  content: "[≡]";
+  content: "···";
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
 }
 html[data-tui] .turn-expand::before {
-  content: "[+]";
+  content: "+";
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
+}
+html[data-tui] .turn-tokens:hover::before,
+html[data-tui] .turn-expand:hover::before {
+  color: var(--accent);
 }
 
-/* ---------- composer: Textual sky-300 box & terminal controls ---------- */
+/* ---------- composer: focused sky-300 box & refined inline controls ---------- */
 html[data-tui] #composer-wrap {
-  padding: var(--space-2) var(--space-4) var(--space-3);
+  padding: var(--space-2) var(--space-5) var(--space-4);
 }
 html[data-tui] #composer-shell {
-  max-width: none;
+  max-width: 820px;
 }
 html[data-tui]:not([data-embed]) #composer {
   background: var(--input-bg);
-  border: 1px solid var(--accent-dim);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
   border-radius: var(--radius-lg);
-  padding: var(--space-2) var(--space-3);
-  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  gap: var(--space-3);
+}
+html[data-tui]:not([data-embed]) #composer:focus-within {
+  border-color: var(--accent);
 }
 html[data-tui] #attach svg,
 html[data-tui] #send svg,
@@ -374,55 +386,68 @@ html[data-tui] #send {
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--accent-dim);
+  color: var(--muted);
   font-size: 0.8125rem;
 }
 html[data-tui] #attach::before {
-  content: "[+]";
+  content: "+";
 }
 html[data-tui] #send::before {
-  content: "[↵]";
+  content: "↵";
+}
+html[data-tui] #attach:hover {
+  color: var(--accent);
 }
 html[data-tui] #send:not(:disabled) {
-  background: var(--accent-deep);
+  color: var(--accent);
+  font-weight: 700;
+}
+html[data-tui] #send:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent-deep) 30%, var(--bg));
   color: var(--on-media);
 }
 html[data-tui] #send.stop::before {
-  content: "[■]";
+  content: "■";
   color: var(--danger);
 }
 html[data-tui] #safety-btn {
   gap: var(--space-2);
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
+  color: var(--muted);
 }
 html[data-tui] #safety-btn::before {
   content: "ON";
   color: var(--running);
-  background: color-mix(in srgb, var(--running) 22%, var(--bg));
-  padding: 0 var(--space-1);
+  background: color-mix(in srgb, var(--running) 16%, var(--bg));
+  padding: 0 var(--space-2);
   font-weight: 700;
 }
 html[data-tui] #safety-btn[aria-checked="false"]::before {
   content: "OFF";
   color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 20%, var(--bg));
+  background: color-mix(in srgb, var(--danger) 16%, var(--bg));
 }
 html[data-tui] #model-trigger,
 html[data-tui] #context-indicator {
-  font-size: 0.8125rem;
-  color: var(--accent-dim);
+  font-size: 0.78125rem;
+  color: var(--muted);
+}
+html[data-tui] #model-trigger:hover,
+html[data-tui] #context-indicator:hover {
+  color: var(--accent);
 }
 html[data-tui] #model-trigger::after {
   content: " ▾";
   color: var(--muted);
 }
 
-/* ---------- right rail & pane toolbars: ASCII key-tags (no SVGs) ---------- */
+/* ---------- right rail: quiet lowercase terminal strip ---------- */
 html[data-tui] #pane-rail {
-  width: 48px;
+  width: 52px;
   background: var(--bg);
   border-left: 1px solid var(--border);
-  padding: var(--space-2) var(--space-1);
+  padding: var(--space-2) 0;
+  gap: var(--space-1);
 }
 html[data-tui] #pane-rail button svg {
   display: none;
@@ -430,53 +455,55 @@ html[data-tui] #pane-rail button svg {
 html[data-tui] #pane-rail .rail-btn,
 html[data-tui] #pane-rail > button {
   width: 100%;
-  height: 24px;
+  height: 26px;
   border: 0;
+  border-left: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: 0.71875rem;
   padding: 0;
 }
 html[data-tui] #pane-rail .rail-btn:hover,
 html[data-tui] #pane-rail > button:hover {
-  background: var(--panel-2);
+  background: var(--panel);
   color: var(--text);
 }
 html[data-tui] #pane-rail .rail-btn.active {
-  background: var(--row-selected);
+  background: color-mix(in srgb, var(--row-selected) 55%, var(--bg));
+  border-left-color: var(--accent);
   color: var(--accent);
 }
 html[data-tui] #takeover-btn::before {
-  content: "LCK";
+  content: "lock";
 }
 html[data-tui] #takeover-btn[aria-pressed="true"]::before {
-  content: "OWN";
+  content: "held";
   color: var(--warn);
 }
 html[data-tui] #share-link-btn::before {
-  content: "LNK";
+  content: "link";
 }
 html[data-tui] #chat-btn::before {
-  content: "CHT";
+  content: "chat";
 }
 html[data-tui] .rail-btn[data-pane="explorer"]::before {
-  content: "EXP";
+  content: "tree";
 }
 html[data-tui] .rail-btn[data-pane="diff"]::before {
-  content: "DIF";
+  content: "diff";
 }
 html[data-tui] .rail-btn[data-pane="files"]::before {
-  content: "FIL";
+  content: "file";
 }
 html[data-tui] .rail-btn[data-pane="report"]::before {
-  content: "ART";
+  content: "art";
 }
 html[data-tui] .rail-btn[data-pane="side"]::before {
-  content: "SID";
+  content: "side";
 }
 html[data-tui] #trash-btn::before {
-  content: "DEL";
+  content: "del";
   color: var(--danger);
 }
 html[data-tui] .pane-head svg,
@@ -484,14 +511,14 @@ html[data-tui] .pane-powerbar svg {
   display: none;
 }
 html[data-tui] .pane-head .fs::before {
-  content: "[ ]";
+  content: "⤢";
 }
 html[data-tui] .pane-head .x::before {
-  content: "[×]";
+  content: "×";
 }
 html[data-tui] .pane-more::before,
 html[data-tui] .diff-menu-btn::before {
-  content: "[…]";
+  content: "···";
 }
 html[data-tui] .badge,
 html[data-tui] .chip,
@@ -504,7 +531,7 @@ html[data-tui] .badge {
   border: 0;
   background: var(--panel);
   color: var(--accent);
-  font-size: 0.8125rem;
+  font-size: 0.71875rem;
   font-weight: 400;
   padding: 0 var(--space-2);
 }
