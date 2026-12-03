@@ -3,7 +3,7 @@
     {
       "name": "Studio Dark",
       "background": "#171a20",
-      "foreground": "#e4e7ee",
+      "foreground": "#cfd4df",
       "palette": [
         "#1c1f26",
         "#ff8b8b",
@@ -39,7 +39,7 @@
         "count-border": "#3b404c",
         "count-border-active": "#6c78e0",
         "count-text": "#a6adbb",
-        "count-text-active": "#e4e7ee",
+        "count-text-active": "#eef0f6",
         "danger": "#ff8b8b",
         "draft": "#e5b45c",
         "error-text": "#ff8b8b",
@@ -63,7 +63,7 @@
         "radius-xl": "12px",
         "rail-btn-bg": "#00000000",
         "rail-btn-border": "#00000000",
-        "row-cursor": "#8b97ff",
+        "row-cursor": "#6c78e0",
         "row-selected": "#232842",
         "row-selected-border": "#00000000",
         "running": "#4fc58a",
@@ -92,7 +92,7 @@
     {
       "name": "Studio Light",
       "background": "#fbfaf8",
-      "foreground": "#1c1e23",
+      "foreground": "#2a2d35",
       "palette": [
         "#1c1e23",
         "#b52a34",
@@ -128,7 +128,7 @@
         "count-border": "#cbc8bf",
         "count-border-active": "#6872d8",
         "count-text": "#585c65",
-        "count-text-active": "#1c1e23",
+        "count-text-active": "#111318",
         "danger": "#b52a34",
         "draft": "#8f5300",
         "error-text": "#b52a34",
@@ -152,7 +152,7 @@
         "radius-xl": "12px",
         "rail-btn-bg": "#00000000",
         "rail-btn-border": "#00000000",
-        "row-cursor": "#4450c8",
+        "row-cursor": "#6872d8",
         "row-selected": "#e2e4f5",
         "row-selected-border": "#00000000",
         "running": "#186f41",

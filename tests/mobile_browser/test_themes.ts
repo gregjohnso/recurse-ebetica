@@ -750,6 +750,32 @@ export const tests: BrowserTest[] = [
         "border-top-color",
         (await themeColors(desktop, dark!["accent-dim"]!))[0]!,
       );
+      expect(
+        await style(
+          desktop,
+          ".agent.cursor",
+          "borderTopWidth",
+          "borderTopColor",
+          "outlineStyle",
+        ),
+      ).toEqual([
+        "1px",
+        (await themeColors(desktop, dark!["accent-dim"]!))[0],
+        "none",
+      ]);
+      const [bodyColor] = await style(
+        desktop,
+        ".msg.assistant .content p",
+        "color",
+      );
+      const [strongWeight, strongColor] = await style(
+        desktop,
+        ".msg.assistant .content strong",
+        "fontWeight",
+        "color",
+      );
+      expect(strongWeight).toBe("700");
+      expect(strongColor).not.toBe(bodyColor);
       await desktop.keyboard.press("Tab");
       const rail = desktop.locator(".rail-btn[data-pane]").first();
       await rail.focus();
