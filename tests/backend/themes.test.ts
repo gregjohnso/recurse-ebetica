@@ -311,10 +311,12 @@ test("Studio follows the system appearance, passes custom-token validation and k
       ).toBeGreaterThanOrEqual(minimum);
     expect(t).toMatchObject({
       "content-inset": "8px",
-      "content-radius": "12px",
+      "content-radius": palette.name === "Jobwatch TUI" ? "6px" : "12px",
       "focus-width": "2px",
     });
-    expect(t["font-sans"]).toStartWith('"Inter", ');
+    expect(t["font-sans"]).toStartWith(
+      palette.name === "Jobwatch TUI" ? "ui-monospace, " : '"Inter", ',
+    );
   }
 });
 
