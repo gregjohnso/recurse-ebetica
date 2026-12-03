@@ -3,7 +3,7 @@
 // entries use the transport directly, without starting another viewport jump.
 import { backendFor } from "../backends/backend.js";
 import { state } from "../state.js";
-import { holdQueuedSend, pinOperatorSend } from "./thread.js";
+import { pinOperatorSend, scrollThreadToBottom } from "./thread.js";
 
 type DeliveryOptions = Parameters<ReturnType<typeof backendFor>["jpost"]>[2];
 interface OperatorMessage {
@@ -20,7 +20,7 @@ export function startOperatorSend<T>(
   const conv = state.currentConv;
   if (recipient && conv?.id === recipient) {
     if (["running", "interrupting"].includes(conv.status))
-      holdQueuedSend(recipient);
+      scrollThreadToBottom();
     else pinOperatorSend(recipient);
   }
   return enqueue();

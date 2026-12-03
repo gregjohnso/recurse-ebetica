@@ -875,7 +875,7 @@ export const tests: BrowserTest[] = [
     });
     const page = await context.newPage();
     const errors = captureErrors(page);
-    const light = themePalettes.find((p) => p.name === "GitHub Light")!;
+    const light = themePalettes.find((p) => p.name === "One Light")!;
     const tokens = generateTheme(light);
     const rgb = (hex: string) =>
       `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
@@ -909,7 +909,7 @@ export const tests: BrowserTest[] = [
         await page.locator('input[name="password"]').waitFor();
         expect(await page.locator("form button").textContent()).toBe("Sign in");
       }
-      await writeFile(themesFile, JSON.stringify({ theme: "GitHub Light" }));
+      await writeFile(themesFile, JSON.stringify({ theme: "One Light" }));
       const response = await page.goto(server.base);
       expect(response?.status()).toBe(401);
       expect(await colors()).toEqual(themed);
