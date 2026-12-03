@@ -66,6 +66,7 @@ import { beginPaneVisit, syncPanes } from "./panes.js";
 import { openArtifactLink } from "./artifacts/pane.js";
 import { guardLeaveComments } from "./comments.js";
 import {
+  openPhoneAgentList,
   phoneNavigation,
   phoneListEntry,
   syncPhoneSelection,
@@ -1402,7 +1403,7 @@ export function mobileSidebarOpen(): boolean {
 }
 menuBtn.onclick = () => {
   if (phoneNavigation()) {
-    if (!phoneListEntry() && guardLeaveComments()) history.back();
+    if (!phoneListEntry() && guardLeaveComments()) openPhoneAgentList();
     return;
   }
   const hidden = sidebar.classList.toggle("desktop-hidden");

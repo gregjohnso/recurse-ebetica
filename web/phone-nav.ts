@@ -23,10 +23,14 @@ const menu = $("#menu-btn")!;
 const listActions = $("#agent-list-actions")!;
 let pendingSelection: { view: HistoryView; url: string } | null = null;
 let syncPaneSelection = () => {};
+let hasListBackStep = false;
 
 function sync(): void {
   const active = phoneNavigation();
   const list = phoneListEntry();
+  if (list) hasListBackStep = false;
+  if (list || !$("#panes")?.classList.contains("on"))
+    document.body.classList.remove("pane-chrome-hidden");
   const leavingList =
     active && !list && sidebar.contains(document.activeElement);
   document.documentElement.classList.toggle("phone-list", list);
@@ -72,8 +76,35 @@ function seed(): void {
     readAgentLink(hash).present ||
     readArtifactLink(hash) ||
     base.recurseView?.draft
-  )
+  ) {
     history.pushState({ ...base, phoneScreen: "conversation" }, "", href);
+    hasListBackStep = true;
+  }
+}
+
+/** Step back from a phone overlay/conversation, or show the agent list if no
+ * seeded list entry exists beneath a restored single-entry session. */
+export function openPhoneAgentList(): void {
+  if (!phoneNavigation() || phoneListEntry()) return;
+  if (history.state?.phonePane || history.state?.settings) {
+    history.back();
+    return;
+  }
+  if (hasListBackStep && history.length > 1) {
+    history.back();
+    return;
+  }
+  const {
+    settings: _settings,
+    phonePane: _pane,
+    ...base
+  } = history.state ?? {};
+  history.replaceState(
+    { ...base, phoneScreen: "list" },
+    "",
+    agentLinkUrl(location.href, "", false),
+  );
+  sync();
 }
 /** Return true when phone navigation owns this selection's history. */
 export function syncPhoneSelection(
@@ -101,8 +132,10 @@ export function syncPhoneSelection(
     phoneScreen: "conversation",
     recurseView: view,
   };
-  if (phoneListEntry()) history.pushState(next, "", url);
-  else history.replaceState(next, "", url);
+  if (phoneListEntry()) {
+    history.pushState(next, "", url);
+    hasListBackStep = true;
+  } else history.replaceState(next, "", url);
   sync();
   return true;
 }

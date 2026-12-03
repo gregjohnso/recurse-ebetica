@@ -1,4 +1,6 @@
 import { expect } from "bun:test";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   PNG_1X1,
   assertArtifactVersionMenuEscape,
@@ -1355,6 +1357,70 @@ export const tests: BrowserTest[] = [
           `${base}api/conversations/${agent}/view`,
         );
         await context.close();
+      }
+    }
+  },
+  // Regression: #0 mobile agent selector opens from unseeded conversation state and keeps its 1px border
+  async function test_mobile_agent_selector_reachable_and_bordered(
+    browser,
+    base,
+    data,
+  ) {
+    const themesPath = join(data, "data/config/themes.json");
+    await mkdir(join(data, "data/config"), { recursive: true });
+    const { cid } = await postFixture(base, "seed-explorer");
+    for (const theme of ["Studio Steel Dark", "Jobwatch TUI"]) {
+      await writeFile(
+        themesPath,
+        JSON.stringify({ theme, appearance: "dark" }),
+      );
+      const context = await browser.newContext({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        colorScheme: "dark",
+      });
+      try {
+        await context.addInitScript(() => {
+          (globalThis as any).history.replaceState(
+            { phoneScreen: "conversation" },
+            "",
+          );
+        });
+        const page = await context.newPage();
+        await page.goto(`${base}#agent=${cid}`, {
+          waitUntil: "domcontentloaded",
+        });
+        await page
+          .locator("#conv-title", { hasText: "Explorer demo" })
+          .waitFor();
+        await page.locator("#menu-btn").tap();
+        await page.locator("#sidebar.open").waitFor();
+        expect(page.url().startsWith(base)).toBe(true);
+        const metrics = await page.evaluate(() => {
+          const doc = (globalThis as any).document;
+          const sel = doc.querySelector("#agent-list .agent.selected");
+          sel.classList.remove("cursor");
+          const cs = (globalThis as any).getComputedStyle(sel);
+          return {
+            borderWidth: cs.borderTopWidth,
+            borderColor: cs.borderTopColor,
+            newRight: doc.getElementById("new-list").getBoundingClientRect()
+              .right,
+            settingsRight: doc
+              .getElementById("settings-btn")
+              .getBoundingClientRect().right,
+            pageWidth: doc.documentElement.scrollWidth,
+          };
+        });
+        expect(metrics.borderWidth).toBe("1px");
+        expect(metrics.borderColor).not.toBe("rgba(0, 0, 0, 0)");
+        expect(metrics.newRight).toBeLessThanOrEqual(390);
+        expect(metrics.settingsRight).toBeLessThanOrEqual(390);
+        expect(metrics.pageWidth).toBe(390);
+      } finally {
+        await context.close();
+        await rm(themesPath, { force: true });
       }
     }
   },
