@@ -370,16 +370,16 @@ width: min(300px, calc(100vw - 16px)); }
 }
 @media (width > 700px) {
   html:not([data-embed]) #composer {
-    --composer-controls-row-gap: var(--space-5);
-    display: flex; flex-wrap: wrap; align-items: center;
-    row-gap: var(--composer-controls-row-gap); padding-bottom: var(--space-3);
-    /* Only wrapped controls need the full row gap. */
-    & #input { flex: 0 0 100%; padding-inline: var(--space-3);
-      padding-block-end: 0;
-      margin-block-end: calc(var(--space-4) - var(--composer-controls-row-gap)); }
-    & > :is(#attach, #send) { margin: 0; }
-    & > #send { margin-inline-start: auto; }
-    & #conv-controls { flex: 1 1 auto; max-width: 100%; flex-wrap: wrap; }
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-2) var(--space-3) var(--space-2);
+    & #input { grid-area: 1 / 2; padding: var(--space-2) var(--space-1) 0; align-self: start; }
+    & > :is(#attach, #send) { grid-row: 1; margin: 0; align-self: start; }
+    & > #attach { grid-column: 1; }
+    & > #send { grid-column: 3; }
+    & #conv-controls { grid-area: 2 / 1 / auto / -1; min-width: 0; max-width: none; flex-wrap: wrap; }
     & #model-controls { flex-wrap: wrap; }
   }
 }

@@ -5,9 +5,21 @@
   z-index: var(--z-raised);
   --dock-tab-radius: 8px;
   --dock-tab-gap: 4px;
+  --dock-gutter: var(--content-inset);
+}
+#dock .dv-split-view-container.dv-horizontal > .dv-view-container > .dv-view:not(:first-child)::before {
+  width: max(0px, 1px - var(--content-inset));
+}
+#dock .dv-split-view-container.dv-vertical > .dv-view-container > .dv-view:not(:first-child)::before {
+  height: max(0px, 1px - var(--content-inset));
 }
 body #panes.docked.on {
   display: flex;
+  margin: calc(var(--content-inset) / 2) 0 calc(var(--content-inset) / 2) calc(var(--content-inset) / 2);
+}
+#dock .dv-view:has(> .dv-groupview) {
+  box-sizing: border-box;
+  padding: calc(var(--dock-gutter) / 2);
 }
 #panes.docked > .resize-grip {
   display: none;
@@ -94,30 +106,32 @@ body #panes.docked.on {
   background-color: transparent;
   color-scheme: inherit;
   font-family: var(--font-sans);
-  --dv-border-radius: 0px;
+  --dv-border-radius: var(--content-radius);
   --dv-spacing-padding: 0px;
   --dv-group-view-background-color: var(--bg);
   --dock-strip: light-dark(
-    color-mix(in srgb, var(--bg) 93%, var(--text)),
+    var(--panel),
     color-mix(in srgb, var(--bg) 80%, var(--shadow))
   );
-  --dv-tabs-and-actions-container-background-color: var(--dock-strip);
-  --dv-tabs-and-actions-container-height: 36px;
-  --dv-tabs-and-actions-container-font-size: 13.5px;
-  --dv-tab-font-size: 13.5px;
+  --dv-tabs-and-actions-container-background-color: var(--bg);
+  --dv-tabs-and-actions-container-height: calc(var(--row-height) + 2 * var(--space-2));
+  --dv-tabs-and-actions-container-font-size: 0.84375rem;
+  --dv-tab-font-size: 0.84375rem;
   --dv-tab-margin: 0;
   --dv-tab-border-radius: 0px;
   --dv-scrollbar-background-color: var(--scrollbar);
-  --dv-activegroup-visiblepanel-tab-background-color: var(--bg);
-  --dv-activegroup-hiddenpanel-tab-background-color: var(--dock-strip);
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg);
-  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--dock-strip);
+  --dock-tab: color-mix(in srgb, var(--text) 5%, transparent);
+  --dock-tab-shown: var(--row-selected-inactive);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--dock-tab-shown);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--dock-tab);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--dock-tab);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--dock-tab);
   --dv-activegroup-visiblepanel-tab-color: var(--text);
   --dv-activegroup-hiddenpanel-tab-color: var(--muted);
-  --dv-inactivegroup-visiblepanel-tab-color: var(--text);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--muted);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--muted);
   --dv-tab-divider-color: transparent;
-  --dv-separator-border: var(--border);
+  --dv-separator-border: var(--pane-border);
   --dv-paneview-header-border-color: transparent;
   --dv-paneview-active-outline-color: transparent;
   --dv-drag-over-background-color: color-mix(
@@ -184,15 +198,15 @@ body #panes.docked.on {
   overflow-y: hidden;
   scrollbar-color: var(--border) transparent;
   box-sizing: border-box;
-  /* Tabs fill the strip below this gap, shrinking above a native scrollbar;
-     the side padding keeps the active tab's curved feet inside the strip. */
-  padding: var(--dock-tab-gap) var(--dock-tab-radius) 0;
+  padding: var(--space-2);
+  align-items: center;
+  gap: var(--space-1);
 }
 #dock .dock-window-actions {
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  padding: var(--dock-tab-gap) var(--space-2) 0;
+  padding: 0 var(--space-2);
 }
 #dock .dock-window-actions:not(:has(> :not([hidden]))) {
   display: none;
@@ -218,52 +232,39 @@ body #panes.docked.on {
 }
 #dock .dv-tab {
   position: relative;
-  height: auto;
+  height: var(--row-height);
   box-sizing: border-box;
+  border: 1px solid transparent;
   padding: 0;
   min-width: 0;
-  max-width: none;
+  max-width: 220px;
   flex-shrink: 0;
   font-weight: 400;
-  border-radius: var(--dock-tab-radius) var(--dock-tab-radius) 0 0;
+  border-radius: var(--radius-md);
   corner-shape: var(--corner-shape);
 }
-#dock .dv-inactive-group .dv-tab.dv-active-tab,
-body:has(#sidebar:focus-within) #dock .dv-tab.dv-active-tab {
+#dock .dv-tab.dv-inactive-tab:hover,
+#dock .dv-groupview.dv-inactive-group .dv-tab:hover {
+  background-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+body:has(#sidebar:focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-active-tab {
+  background-color: var(--dock-tab);
   color: var(--muted);
 }
 #dock .dv-tab.dv-active-tab {
   z-index: var(--z-raised);
 }
-#dock .dv-tab.dv-active-tab .dv-default-tab::before,
-#dock .dv-tab.dv-active-tab .dv-default-tab::after {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  width: var(--dock-tab-radius);
-  height: var(--dock-tab-radius);
-  pointer-events: none;
-}
-#dock .dv-tab.dv-active-tab .dv-default-tab::before {
-  left: calc(-1 * var(--dock-tab-radius));
-  background: radial-gradient(
-    circle at 0 0,
-    transparent calc(var(--dock-tab-radius) - 0.5px),
-    var(--bg) var(--dock-tab-radius)
-  );
-}
-#dock .dv-tab.dv-active-tab .dv-default-tab::after {
-  right: calc(-1 * var(--dock-tab-radius));
-  background: radial-gradient(
-    circle at 100% 0,
-    transparent calc(var(--dock-tab-radius) - 0.5px),
-    var(--bg) var(--dock-tab-radius)
-  );
-}
 #dock .dv-default-tab {
-  gap: calc(var(--space-2) + var(--space-1));
+  gap: var(--space-2);
   min-width: 0;
-  padding: 0 var(--space-2) 0 var(--space-4);
+  justify-content: center;
+  padding: 0 var(--space-4);
+}
+#dock #main {
+  margin: 0;
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
 }
 #dock .dv-default-tab-content {
   flex: none;

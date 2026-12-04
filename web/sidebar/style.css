@@ -260,15 +260,23 @@
    Its right margin keeps the scrollbar clear of the sidebar resize grip.
    Times form a fixed right-aligned column so subagent counts line up. */
 @media (min-width: 701px) {
-  html:not([data-embed]) #sidebar { border-right: 0; }
-  #agent-list { padding-inline: var(--space-2); margin-right: var(--space-3);
+  html:not([data-embed]) #sidebar {
+    margin: var(--content-inset) 0 var(--content-inset) var(--content-inset);
+    border-radius: var(--content-radius);
+    corner-shape: var(--corner-shape);
+    border-right: 0;
+    box-shadow: var(--content-ring);
+  }
+  #sidebar #brand:has(#brand-name[hidden]),
+  #sidebar-foot { display: none; }
+  #agent-list { padding-inline: var(--space-2); margin-right: 0;
     scrollbar-gutter: stable both-edges; }
   #agent-list .agent { padding-right: var(--space-2); }
   .agent .time { min-width: 4.5ch; text-align: right; font-variant-numeric: tabular-nums; }
 }
 
 #agent-list-foot { flex: none; display: flex; align-items: center; gap: var(--space-1);
-  padding: var(--space-1) var(--space-3); border-top: 1px solid var(--border); }
+  padding: var(--space-1) var(--space-3); border-top: 1px solid var(--frame-border); }
 #agent-list-foot:not(:has(> button)) { display: none; }
 #agent-list-foot > #settings-btn { width: 44px; height: 44px; min-height: 44px;
   padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted);
