@@ -52,6 +52,7 @@ body {
 }
 
 @keyframes pulse { 50% { opacity: .6; } }
+@keyframes state-spin { to { transform: rotate(360deg); } }
 /* the person glyph marking a subagent count ("3 👤") */
 .pico { width: 9px; height: 9px; flex: none; }
 .message-icon { width: 10px; height: 10px; flex: none; }

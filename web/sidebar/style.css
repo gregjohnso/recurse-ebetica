@@ -129,8 +129,9 @@
 .agent .agent-state.running, .agent .agent-state.working {
   color: var(--running-strong); }
 .agent .agent-state.running .state-mark, .agent .agent-state.working .state-mark {
-  animation: pulse 1.2s infinite; }
-.agent .agent-state.working .state-mark { background: transparent; border-width: 2px; }
+  background: transparent; border-width: 2px; border-top-color: transparent;
+  animation: state-spin .8s linear infinite; will-change: transform; }
+.agent .agent-state.working .state-mark { border-width: 1px; opacity: .75; }
 /* Waiting: the agent's own turn settled but background work continues —
    a hollow green ring with a centered dot, deliberately static while the
    live-turn states pulse, so a parked branch never reads as active. */

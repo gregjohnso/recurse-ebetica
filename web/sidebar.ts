@@ -62,6 +62,7 @@ import {
 } from "./deep-link.js";
 import { requestUiStatus } from "./ui-events.js";
 import { preloadSkills } from "./skills.js";
+import "./spin-sync.js";
 import {
   promoteComposerOwner,
   snapshotComposerOwner,
