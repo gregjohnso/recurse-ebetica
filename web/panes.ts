@@ -1027,6 +1027,8 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
     "|" +
     !!dock?.visible(CHAT) +
     "|" +
+    (dock?.active() ?? "") +
+    "|" +
     [...phoneTabs.keys()].join(",") +
     "|" +
     phoneTab;
@@ -1047,12 +1049,15 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
   const railPanels = $("#pane-rail-panels")!;
   railPanels.innerHTML = "";
   if (dock && !mobile) railPanels.appendChild(chatButton());
+  const activeDockId = dock?.active() ?? null;
   for (const p of avail) {
     const b = document.createElement("button");
     const attention = artifactsAttention && p.id === ARTIFACTS_PANE_ID;
+    const focused = dock ? activeDockId === p.id : open.has(p.id);
     b.className =
       "rail-btn" +
       (open.has(p.id) ? " active" : "") +
+      (focused ? " focused" : "") +
       (attention ? " attention" : "");
     b.dataset.pane = p.id;
     const badge = badges.get(p.id) || "";
@@ -1291,8 +1296,10 @@ addEventListener("recurse:show-chat", (event) => {
 /** The rail's Chat button: opens or brings forward the chat panel. */
 function chatButton(): HTMLButtonElement {
   const shown = !!dock?.visible(CHAT);
+  const focused = dock?.active() === CHAT;
   const b = document.createElement("button");
-  b.className = "rail-btn" + (shown ? " active" : "");
+  b.className =
+    "rail-btn" + (shown ? " active" : "") + (focused ? " focused" : "");
   b.id = "chat-btn";
   b.title = "Chat";
   b.setAttribute("aria-label", "Chat");

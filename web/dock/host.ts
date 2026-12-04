@@ -57,6 +57,7 @@ export interface DockHost {
   remove(id: string): void;
   has(id: string): boolean;
   visible(id: string): boolean;
+  active(): string | null;
   ids(): string[];
   /** The most recently active panel that passes `test`. */
   lastActive(test: (id: string) => boolean): string | undefined;
@@ -328,6 +329,15 @@ export function createDockHost(
   api.onDidMovePanel(refocus);
   container.addEventListener("dragend", refocus);
   container.addEventListener(
+    "focusin",
+    (event) => {
+      const target = event.target as Element | null;
+      const group = api.groups.find((item) => item.element.contains(target));
+      if (group && !group.isActive) group.activePanel?.api.setActive();
+    },
+    true,
+  );
+  container.addEventListener(
     "mousedown",
     (event) => {
       if (event.button === 1 && (event.target as Element).closest?.(".dv-tab"))
@@ -514,6 +524,7 @@ export function createDockHost(
       const panel = api.getPanel(id);
       return !!panel?.api.isVisible && panel.group.activePanel === panel;
     },
+    active: () => api.activePanel?.id ?? null,
     ids: () => api.panels.map((panel) => panel.id),
     lastActive: (test) => recent.filter(test).at(-1),
     rightmost() {
