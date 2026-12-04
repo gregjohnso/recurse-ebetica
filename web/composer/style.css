@@ -403,7 +403,7 @@ width: min(300px, calc(100vw - 16px)); }
     align-items: end;
     gap: 0 var(--space-2);
     padding: var(--space-2);
-    & > :is(#attach, #send) { --composer-button-size: 30px; border-radius: 8px; margin: 0; }
+    & > :is(#attach, #send) { --composer-button-size: 28px; border-radius: var(--radius-md); margin: 0; }
   }
   #conv-controls { flex-wrap: wrap; }
   #model-controls { flex-wrap: wrap; }
@@ -440,15 +440,24 @@ width: min(300px, calc(100vw - 16px)); }
     &::after { content: ""; position: absolute; inset: -8px 0; } }
   #context-indicator::after { content: ""; position: absolute; inset: -8px 0; }
 }
-/* Status bar sits as its own floating section above the composer card. */
+/* Status bar sits as its own quiet section above the composer card, matching
+   the chat background with no fill or outline. */
 #composer-card { position: relative; max-width: 780px; margin-inline: auto; }
 #composer-card > #status-bar:not([hidden], .stale) {
   margin-bottom: var(--space-2);
   & .status-bar-box {
-    --status-bar-head-height: 28px;
-    height: calc(var(--status-bar-head-height) + 2px);
-    border-radius: 12px;
+    --status-bar-head-height: 24px;
+    height: var(--status-bar-head-height);
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
     box-shadow: none;
   }
-  & .status-bar-box:has(.status-bar-thinking-summary) { height: auto; }
+  & .status-bar-box:has(.status-bar-thinking-summary) {
+    height: auto;
+    padding-bottom: var(--space-2);
+    background: transparent;
+    border-color: transparent;
+  }
 }

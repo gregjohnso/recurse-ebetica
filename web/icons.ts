@@ -1,6 +1,8 @@
 // SVG markup for Lit unsafeHTML and server-filled <svg data-icon> slots.
 const outline = (body: string): string =>
   `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
+const PADLOCK_BODY =
+  '<rect x="5" y="10.5" width="14" height="10" rx="2"/><circle cx="12" cy="14.6" r=".65" fill="currentColor" stroke="none"/><path d="M12 15v2.6"/>';
 
 export const PEN_ICON = outline(
   '<path d="m16 3 5 5-12 12-6 1 1-6Z M14 5l5 5"/>',
@@ -16,7 +18,7 @@ export const SHARE_ICON = outline(
   '<path d="M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11.2 4.7M14 11a5 5 0 0 0-7.1 0l-2.8 2.8a5 5 0 0 0 7.1 7.1l1.6-1.6"/>',
 );
 export const TAKE_CONTROL_ICON = outline(
-  '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/>',
+  `<path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5"/>${PADLOCK_BODY}`,
 );
 export const UP_ICON = outline('<path d="m15 18-6-6 6-6"/>');
 export const ALERT_ICON =
@@ -40,7 +42,7 @@ export const FILES_ICON = outline(
   '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
 );
 export const EXPLORER_ICON = outline(
-  '<path d="M10 19H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v1"/><circle cx="16" cy="16" r="4"/><path d="m19 19 3 3"/>',
+  '<path d="M15 2H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7zM15 2v5h5M3 7v13a2 2 0 0 0 2 2h10"/>',
 );
 export const CHANGES_ICON = outline(
   '<path d="M6 3v12M18 9a9 9 0 0 1-9 9"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>',
