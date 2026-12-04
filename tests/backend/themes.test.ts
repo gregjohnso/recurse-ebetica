@@ -269,6 +269,7 @@ test("Studio follows the system appearance, passes custom-token validation and k
   const texts = [
     "text",
     "muted",
+    "code-text",
     "text-faint",
     "text-placeholder",
     "accent",
@@ -434,6 +435,7 @@ describe("terminal palette themes", () => {
       for (const [role, backgrounds] of Object.entries({
         text: surfaces,
         muted: surfaces,
+        "code-text": surfaces,
         "count-text": ["count-bg", "count-bg-active"],
         "count-text-active": ["count-bg-active"],
       }))

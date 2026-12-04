@@ -435,7 +435,7 @@ html[data-embed] #main { margin: 0; height: 100%; border-radius: 0; box-shadow: 
 .artifact-notice.error { color: var(--danger); }
 .artifact-view, .artifact-doc { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .artifact-doc .content { min-width: 0; max-width: 100%; }
-.artifact-doc .content pre, .artifact-doc .content table, .artifact-plain { display: block;
+.artifact-doc .content pre, .artifact-plain { display: block;
   max-width: 100%; overflow-x: auto; }
 .artifact-doc .content table { border-collapse: collapse; }
 /* Documents use GitHub's README heading scale; chat replies stay compact. */
@@ -620,7 +620,7 @@ mark.report-cmark:hover { background: color-mix(in srgb, var(--highlight) 42%, t
 @media (max-width: 320px) {
   .pane-body { padding-left: var(--space-4); padding-right: var(--space-4); }
   .artifact-header { min-width: 0; }
-  .artifact-doc .content pre, .artifact-doc .content table, .artifact-plain {
+  .artifact-doc .content pre, .artifact-plain {
     width: 100%; box-sizing: border-box;
   }
 }
