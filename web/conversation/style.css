@@ -89,9 +89,11 @@
 #conv-status { width: 8px; height: 8px; border-radius: 50%; flex: none;
   background: var(--running); display: none; }
 #conv-status.running { display: inline-block; animation: pulse 1.2s infinite; }
-/* subagent count "N 👤" pill, mirroring the sidebar .kids badge */
+/* subagent count pill, mirroring the sidebar .kids badge */
 #chip-kids:not(.on), #chip-queued:not(.on), #chip-state:not(.on) { display: none; }
 #chip-kids.on, #chip-queued.on, #chip-state.on { display: inline-flex; }
+#chip-kids { border: 0; min-width: 18px; padding: 0 var(--space-2); }
+#chip-kids .pico { display: none; }
 /* the last-turn state: a round warn badge holding one alert icon */
 #chip-state { width: 18px; padding: 0; }
 /* Refresh dots occupy a fixed slot below the title, never a gap between

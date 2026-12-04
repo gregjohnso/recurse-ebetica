@@ -174,7 +174,8 @@
   border-radius: 6px; padding: 1px var(--space-2);
   margin: calc(-1 * var(--space-1)) 0; outline: none; }
 .agent .kids, .agent .queue-badge { max-width: 100%; overflow: hidden; }
-.agent .kids { border: 0; }
+.agent .kids { border: 0; min-width: 18px; padding: 0 var(--space-2); }
+.agent .kids .pico { display: none; }
 .agent .time { flex: none; font-size: 0.6875rem; color: var(--text-faint); }
 .agent .takeover-tag { flex: none; display: inline-flex; align-items: center;
   color: var(--warn); }
