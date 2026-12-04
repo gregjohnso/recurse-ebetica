@@ -47,16 +47,16 @@ html:not([data-embed]) #composer { display: grid;
   gap: var(--space-3); padding: var(--space-2) var(--space-3) var(--space-3);
   border-radius: var(--radius-xl); border-color: var(--composer-border); background: var(--input-bg); }
 html:not([data-embed]) #composer.dragover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
-html:not([data-embed]) #input { grid-area: 1 / 1 / auto / -1; width: 100%; min-width: 0;
+html:not([data-embed]) #input { grid-area: 1 / 2; width: 100%; min-width: 0;
   padding: var(--space-2) var(--space-2) 0; }
-html:not([data-embed]) #composer > :is(#attach, #send) { grid-row: 2; margin: 0;
+html:not([data-embed]) #composer > :is(#attach, #send) { grid-row: 1; margin: 0;
   border-radius: var(--radius-md); }
 html:not([data-embed]) #composer > #attach { grid-column: 1; }
 html:not([data-embed]) #composer > #send { grid-column: 3; }
 #composer > #conv-controls { grid-area: 2 / 1 / auto / -1; min-width: 0; max-width: none; margin: 0; padding: 0; }
 @media (min-width: 701px) {
-  html:not([data-embed]) #input { grid-area: 1 / 2; align-self: start; }
-  html:not([data-embed]) #composer > :is(#attach, #send) { grid-row: 1; align-self: start; }
+  html:not([data-embed]) #input { align-self: start; }
+  html:not([data-embed]) #composer > :is(#attach, #send) { align-self: start; }
 }
 @container composer (max-width: 540px) {
   #composer > #conv-controls:has(#downgrade-chip:not([hidden])),
@@ -70,9 +70,11 @@ html:not([data-embed]) #live-bar .live-panel-box {
 html:not([data-embed]) #live-bar:not([hidden], .stale):has(.live-panel-box) ~ #composer {
   border-top-width: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
 @media (max-width: 700px) {
+  html:not([data-embed]) #composer { padding: var(--space-2); gap: var(--space-2);
+    align-items: end; }
+  html:not([data-embed]) #input { align-self: center; padding: var(--space-2) var(--space-1); }
   html:not([data-embed]) #composer > :is(#attach, #send) { width: 36px; height: 36px;
     border-radius: var(--radius-lg); }
-  html:not([data-embed]) #composer > #send { width: 40px; height: 40px; }
 }
 
 /* Attachment admission failures stay above the composer until retry. */
