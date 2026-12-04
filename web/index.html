@@ -179,35 +179,6 @@
           <button id="attach" class="btn quiet" type="button" title="Attach file" aria-label="Attach file">
             <svg data-icon="ATTACH_ICON"></svg>
           </button>
-          <div id="conv-controls">
-            <button id="safety-warning" type="button" popovertarget="model-menu" aria-haspopup="dialog" hidden>
-              <svg data-icon="SAFETY_OFF_ICON"></svg>
-            </button>
-            <button id="downgrade-chip" type="button" popovertarget="downgrade-popover" aria-label="Model downgraded — details" title="Model downgraded — details" hidden><span aria-hidden="true">!</span></button>
-            <div id="downgrade-popover" class="menu form" popover="auto" tabindex="-1" role="dialog" aria-label="Provider model downgrade"></div>
-            <div id="model-controls">
-              <div id="context-control">
-                <span id="context-mini" role="meter" aria-valuemin="0"></span>
-                <button id="context-indicator" type="button" aria-haspopup="dialog"
-                  aria-controls="context-surface" aria-expanded="false" aria-keyshortcuts="Shift+C" disabled></button>
-              </div>
-              <div id="model-row">
-                <button id="model-trigger" type="button" popovertarget="model-menu" aria-keyshortcuts="e Shift+M"
-                  aria-expanded="false" title="Choose effort level (e or Shift+M)" aria-label="Choose effort level"><span class="model-name"></span></button>
-                <div id="model-menu" class="menu" popover="auto" tabindex="-1" role="dialog" aria-label="Effort level">
-                  <div id="effort-slider"><input id="effort-range" type="range" step="1" aria-label="Effort level"></div>
-                  <p id="effort-model" role="status" aria-live="polite"></p>
-                  <div id="safety-row">
-                    <button id="safety-btn" type="button" role="switch" aria-checked="true" aria-label="Safety review, on">
-                      <span class="track"><span class="knob"></span></span>
-                      <span class="lbl">Safety review</span>
-                    </button>
-                    <p id="safety-reason" hidden></p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
           <button id="send" class="btn primary composer-send" type="button" title="Send" aria-controls="send-menu" disabled>
             <svg data-icon="SEND_ICON"></svg>
           </button>
@@ -216,6 +187,35 @@
               <span id="send-btw-label">Ask in side chat</span>
               <span id="send-btw-description" hidden></span>
             </button>
+          </div>
+        </div>
+      </div>
+      <div id="conv-controls">
+        <button id="safety-warning" type="button" popovertarget="model-menu" aria-haspopup="dialog" hidden>
+          <svg data-icon="SAFETY_OFF_ICON"></svg>
+        </button>
+        <button id="downgrade-chip" type="button" popovertarget="downgrade-popover" aria-label="Model downgraded — details" title="Model downgraded — details" hidden><span aria-hidden="true">!</span></button>
+        <div id="downgrade-popover" class="menu form" popover="auto" tabindex="-1" role="dialog" aria-label="Provider model downgrade"></div>
+        <div id="model-controls">
+          <div id="context-control">
+            <span id="context-mini" role="meter" aria-valuemin="0"></span>
+            <button id="context-indicator" type="button" aria-haspopup="dialog"
+              aria-controls="context-surface" aria-expanded="false" aria-keyshortcuts="Shift+C" disabled></button>
+          </div>
+          <div id="model-row">
+            <button id="model-trigger" type="button" popovertarget="model-menu" aria-keyshortcuts="e Shift+M"
+              aria-expanded="false" title="Choose effort level (e or Shift+M)" aria-label="Choose effort level"><span class="model-name"></span></button>
+            <div id="model-menu" class="menu" popover="auto" tabindex="-1" role="dialog" aria-label="Effort level">
+              <div id="effort-slider"><input id="effort-range" type="range" step="1" aria-label="Effort level"></div>
+              <p id="effort-model" role="status" aria-live="polite"></p>
+              <div id="safety-row">
+                <button id="safety-btn" type="button" role="switch" aria-checked="true" aria-label="Safety review, on">
+                  <span class="track"><span class="knob"></span></span>
+                  <span class="lbl">Safety review</span>
+                </button>
+                <p id="safety-reason" hidden></p>
+              </div>
+            </div>
           </div>
         </div>
       </div>
