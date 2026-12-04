@@ -132,17 +132,27 @@ html[data-tui] .agent .kids {
   height: auto;
   font-size: 0.71875rem;
 }
-html[data-tui] .agent.selected,
-html[data-tui] .agent.cursor {
-  background: color-mix(in srgb, var(--row-selected) 68%, var(--bg));
+@media (hover: hover) {
+  html[data-tui] .agent:not(.selected):hover {
+    background: var(--row-hover);
+  }
+}
+html[data-tui] .agent.selected {
+  background: var(--row-selected-inactive);
+}
+html[data-tui] :where(#agent-list:focus-within) .agent.selected {
+  background: var(--row-selected);
   border-left-color: var(--accent);
 }
-html[data-tui] .agent.selected .title,
-html[data-tui] .agent.cursor .title {
+html[data-tui] :where(#agent-list:focus-within) .agent.cursor {
+  border-color: var(--row-cursor);
+}
+html[data-tui] :where(#agent-list:focus-within) .agent.selected .title,
+html[data-tui] :where(#agent-list:focus-within) .agent.cursor .title {
   color: var(--accent);
 }
-html[data-tui] .agent.selected .time,
-html[data-tui] .agent.cursor .time {
+html[data-tui] :where(#agent-list:focus-within) .agent.selected .time,
+html[data-tui] :where(#agent-list:focus-within) .agent.cursor .time {
   color: var(--text);
 }
 html[data-tui] #agent-list-foot {

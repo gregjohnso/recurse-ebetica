@@ -263,9 +263,9 @@ test("Studio follows the system appearance, passes custom-token validation and k
     "shell-bg",
     "frame-bg",
     "input-bg",
-    "row-selected",
     "count-bg",
   ];
+  const rowSurfaces = ["row-hover", "row-selected", "row-selected-inactive"];
   const texts = [
     "text",
     "muted",
@@ -290,6 +290,19 @@ test("Studio follows the system appearance, passes custom-token validation and k
       ...Object.keys(t).filter((k) => k.startsWith("syntax-")),
     ])
       for (const surface of surfaces)
+        expect(
+          contrast(t[role]!, t[surface]!),
+          `${palette.name}: ${role} on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+    for (const role of [
+      "text",
+      "muted",
+      "accent",
+      "running-strong",
+      "warn",
+      "danger",
+    ])
+      for (const surface of rowSurfaces)
         expect(
           contrast(t[role]!, t[surface]!),
           `${palette.name}: ${role} on ${surface}`,

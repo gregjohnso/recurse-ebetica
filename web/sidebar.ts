@@ -437,6 +437,7 @@ function rowT(
   const onDbl = () => {
     if (n.id !== state.selectedId && !guardLeaveComments()) return;
     selectAgent(n.id);
+    if (!phoneNavigation()) focusComposerAtEnd();
   };
   // Invariant: data-id lets inline rename, swipe, and drag find this row. The
   // title is an interpolated text child (never innerHTML), so lit escapes it.
@@ -724,7 +725,9 @@ function showOpenConversation(id: string): void {
     renderSidebar();
   }
   if (phoneNavigation()) syncHistoryToSelection();
-  else focusComposerAtEnd();
+  else if (!inputEl.checkVisibility({ visibilityProperty: true }))
+    focusComposerAtEnd();
+  else focusAgentTree();
 }
 
 // Climbs the live routing parent via goUp; browser Back remains a separate
