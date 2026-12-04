@@ -14,7 +14,8 @@ const DRAFT = "__draft__";
 const row = $("#safety-row")!;
 const btn = $<HTMLButtonElement>("#safety-btn")!;
 const label = btn.querySelector(".lbl") as HTMLElement;
-const unavailable = $("#safety-unavailable")!;
+const warning = $<HTMLButtonElement>("#safety-warning")!;
+const reasonEl = $("#safety-reason")!;
 // Serializes absolute-state POSTs so slow replies cannot reverse the choice.
 let busy = false;
 
@@ -41,20 +42,32 @@ function activeOff(conv: Conversation): boolean | undefined {
 export function showConversationSafety(conv: Conversation | null): void {
   const eligible = !!conv && conv.id !== DRAFT;
   row.classList.toggle("on", eligible);
-  unavailable.hidden = true;
   if (!conv || !eligible) {
+    warning.hidden = true;
+    reasonEl.hidden = true;
     showModelResponse(null, []);
     btn.disabled = true;
     return;
   }
   const {
     desired,
+    effective,
     pending,
     label: text,
   } = deriveSafetyView(desiredOff(conv), activeOff(conv));
   row.classList.toggle("off", desired);
   row.classList.toggle("pending", pending);
   const reason = !desired ? conv.safety_unavailable : null;
+  const status = reason
+    ? `Safety review unavailable: ${reason}`
+    : "Safety review off" +
+      (pending ? (desired ? " · next turn" : " · this turn") : "");
+  warning.classList.toggle("unavailable", Boolean(reason));
+  warning.title = status;
+  warning.setAttribute("aria-label", status);
+  warning.hidden = !(desired || effective || reason);
+  reasonEl.hidden = !reason;
+  reasonEl.textContent = reason ? status : "";
   btn.setAttribute("aria-checked", String(!desired));
   btn.setAttribute(
     "aria-label",
@@ -64,22 +77,23 @@ export function showConversationSafety(conv: Conversation | null): void {
   );
   btn.disabled = busy;
   label.textContent = text;
-  unavailable.hidden = !reason;
-  unavailable.title = reason ? `Safety review unavailable: ${reason}` : "";
   btn.classList.toggle("unavailable", Boolean(reason));
-  btn.title = pending
-    ? desired
-      ? "This turn is still reviewed; review turns off from the next turn"
-      : "This turn still skips review; review turns back on from the next turn"
-    : desired
-      ? "Turn per-action safety review back on"
-      : "Skip per-action safety review for this conversation";
+  btn.title =
+    (reason ? `Safety review unavailable: ${reason}. ` : "") +
+    (pending
+      ? desired
+        ? "This turn is still reviewed; review turns off from the next turn"
+        : "This turn still skips review; review turns back on from the next turn"
+      : desired
+        ? "Turn per-action safety review back on"
+        : "Skip per-action safety review for this conversation");
 }
 
 export function hideSafety(): void {
   showModelResponse(null, []);
   row.classList.remove("on", "off", "pending");
-  unavailable.hidden = true;
+  warning.hidden = true;
+  reasonEl.hidden = true;
   btn.disabled = true;
 }
 
@@ -87,6 +101,9 @@ btn.onclick = async () => {
   const conv = state.currentConv;
   const id = conv?.id;
   if (busy || !conv || !id || id === DRAFT) return;
+  const popover = row.closest<HTMLElement>(":popover-open");
+  const hadFocus = document.activeElement === btn;
+  if (hadFocus && popover) popover.focus({ preventScroll: true });
   const previous = desiredOff(conv);
   const desired = !previous;
   busy = true;
@@ -122,6 +139,12 @@ btn.onclick = async () => {
     busy = false;
     delete state.pendingSafety[id];
     showConversationSafety(state.currentConv);
+    if (
+      hadFocus &&
+      popover?.matches(":popover-open") &&
+      document.activeElement === popover
+    )
+      btn.focus({ preventScroll: true });
     renderSidebar();
   }
 };

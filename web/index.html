@@ -82,7 +82,7 @@
   .backend-new-agent:disabled { cursor: default; opacity: .45; }
   .backend-heading a, .backend-settings { color: var(--accent); }
   .backend-settings { background: none; border: 0; font: inherit; cursor: pointer; text-align: start; }
-  .remote-read-only :is(#safety-row, #model-row, #trash-btn, #takeover-btn) {
+  .remote-read-only :is(#safety-row, #safety-warning, #model-row, #trash-btn, #takeover-btn) {
     opacity: .45; cursor: not-allowed; }
   #agent-list::-webkit-scrollbar { width: 10px; }
   #agent-list::-webkit-scrollbar-track { background: transparent; }
@@ -826,7 +826,7 @@
   #thread-loading.on { display: block; }
   .msg.user { align-self: flex-end; max-width: 82%; }
   .msg.user .bubble { background: var(--user-bubble); border: 1px solid var(--border);
-    padding: var(--space-3) var(--space-5); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
+    padding: var(--space-3) var(--space-5); border-radius: var(--radius-xl);
     corner-shape: var(--corner-shape);
     white-space: pre-wrap; word-wrap: break-word; }
   .agent-message { align-self: flex-end; max-width: 82%; }
@@ -1155,7 +1155,6 @@
   /* five legend items never fit beside the bar on a phone; give them their own
      row so labels wrap instead of overflowing */
   #context-body .turn-usage-legend { flex: 1 1 100%; }
-  #context-mini.empty { display: none; }
   .context-loading, .context-error { margin: 0 var(--space-1);
     color: var(--muted); font-size: 0.71875rem; line-height: 1.5; }
   .context-error { color: var(--danger); }
@@ -1276,10 +1275,13 @@
      first and last items are never covered at rest. Fades never take clicks,
      taps or selection. */
   #composer-wrap::before, #topbar::after { content: ""; position: absolute; left: 0; right: 0;
-    height: 32px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast); }
-  #composer-wrap::before { bottom: 100%; background: linear-gradient(transparent, var(--bg)); }
-  #topbar::after { top: 100%; height: 24px; z-index: var(--z-chrome);
-    background: linear-gradient(var(--bg), transparent); }
+    height: 34px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast); }
+  /* Overlap the adjacent bar by 2px so fractional dock heights never open a
+     1px subpixel seam between the bar and its fade. */
+  #composer-wrap::before { bottom: calc(100% - 2px);
+    background: linear-gradient(transparent, var(--bg) calc(100% - 4px), var(--bg)); }
+  #topbar::after { top: calc(100% - 2px); height: 28px; z-index: var(--z-chrome);
+    background: linear-gradient(var(--bg) 0 4px, transparent); }
   #scroll.content-below + #composer-wrap::before,
   #topbar:has(~ #scroll.content-above)::after { opacity: 1; }
   /* An open phone pane covers the thread: the title bar meets its bar at a
@@ -1396,33 +1398,27 @@
   #send.stop:focus-visible { outline: var(--focus-width) solid var(--text); outline-offset: 2px; }
   #attach { background: none; color: var(--muted); }
   @media (hover: hover) { #attach:hover { color: var(--accent); background: var(--panel); } }
-  /* The model picker stays compact at the inline end. Its context button sits
-     immediately to the left with a reserved numeric label and optional mini bar,
-     so changing totals does not move the picker's baseline. The "Model" label
-     and draft/fixed hint remain available to screen readers. */
-  /* Always-flex is intentional mixed-generation compatibility: old bundles
-     toggle only #model-row, while newer shells wrap it in #model-controls.
-     With both children off this wrapper has zero content and occupies no width. */
+  /* The context meter reserves its width while the reading changes. The
+     details button is a sibling so it does not hide the meter from AT. */
   #model-controls { display: flex; flex: 0 1 auto; align-items: center;
     justify-content: flex-end; gap: var(--space-1); margin-inline-start: auto;
     min-width: 0; max-width: 100%; color: var(--muted); font-size: 0.78125rem;
     line-height: 1.4; }
   #model-controls.on { flex: 0 1 auto; }
-  #context-indicator { display: none; flex: none; align-items: center; gap: var(--space-2);
-    min-height: 32px; padding: var(--space-2) var(--space-1); border: 0; border-radius: var(--radius-sm);
-    background: transparent; color: var(--muted); font: inherit; cursor: pointer;
-    white-space: nowrap; transition: color var(--motion-fast), background-color var(--motion-fast); }
-  #context-indicator.on { display: inline-flex; }
-  #context-indicator:hover, #context-indicator:focus-visible {
-    color: var(--text); background: var(--panel); }
+  #context-control { display: none; position: relative; flex: none; align-items: center;
+    justify-content: center; width: 56px; height: 28px; border-radius: var(--radius-sm); }
+  #context-control:has(#context-indicator.on) { display: flex; }
+  #context-control:focus-within { background: var(--panel); }
+  @media (hover: hover) { #context-control:hover { background: var(--panel); } }
+  #context-indicator { position: absolute; inset: 0; width: 100%; padding: 0;
+    border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
   #context-indicator:focus-visible { outline: var(--focus-width) solid var(--accent-dim);
     outline-offset: 1px; }
-  #context-mini { display: flex; width: 48px; height: 5px; overflow: hidden;
-    border-radius: 999px; background: var(--border); }
-  #context-indicator.mini-hidden #context-mini { display: none; }
-  #context-token-label { width: 11ch; flex: none; text-align: right; overflow: hidden;
-    font-size: 0.78125rem; color: var(--muted); font-weight: normal;
-    text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+  #context-mini { --context-fill: 0%; display: block; width: calc(100% - 8px); height: 6px;
+    overflow: hidden; border-radius: 999px; background: var(--border); }
+  #context-mini[aria-valuenow]::before { content: ""; display: block;
+    width: var(--context-fill); height: 100%; border-radius: inherit; background: var(--accent); }
+  #context-mini:not([aria-valuenow]) { background: none; border: 1px dashed var(--muted); }
   #model-row { display: none; min-width: 0; }
   #model-row.on { display: flex; }
   #model-trigger { display: inline-flex; align-items: center; gap: var(--space-3);
@@ -1525,22 +1521,26 @@
   #safety-btn:focus-visible {
     outline: var(--focus-width) solid var(--accent-dim); outline-offset: 1px; }
 
-  /* Per-conversation safety toggle: review each action before it runs, or skip.
-     Sits at the inline start of the model row and only shows for a saved chat
-     (not a draft). Off = "Yolo mode", the label turns red. */
-  #safety-row { display: none; justify-content: flex-start; align-items: center;
-    min-width: 0; font-size: 0.78125rem; line-height: 1.4; }
-  #safety-row.on { display: flex; flex: 0 0 auto; }
+  /* The composer warns outside the popup; the switch lives below the slider. */
+  #safety-warning { flex: none; width: 28px; height: 28px; padding: 0; border: 0;
+    border-radius: var(--radius-sm); background: transparent; color: var(--danger);
+    cursor: pointer; }
+  #safety-warning[hidden] { display: none; }
+  #safety-warning.unavailable { color: var(--warn); }
+  #safety-warning:is(:focus-visible, :active) { background: var(--panel); }
+  @media (hover: hover) { #safety-warning:hover { background: var(--panel); } }
+  #safety-warning:focus-visible { outline: var(--focus-width) solid var(--accent-dim); }
+  #safety-warning > svg { display: block; margin: auto; width: 18px; height: 18px; }
+  #safety-row { display: none; margin-top: var(--space-3);
+    border-top: 1px solid var(--border); padding-top: var(--space-2);
+    font-size: 0.78125rem; line-height: 1.4; }
+  #safety-row.on { display: block; }
+  #safety-reason { margin: 0; color: var(--warn); overflow-wrap: anywhere; }
   #safety-btn { display: inline-flex; align-items: center; gap: var(--space-2);
     min-height: 32px; background: none; border: 0; padding: var(--space-2) var(--space-1);
     color: var(--muted); font: inherit; font-size: 0.78125rem; cursor: pointer;
     border-radius: var(--radius-sm); white-space: nowrap; transition: color var(--motion-fast); }
-  #safety-btn:hover:not(:disabled) { color: var(--text); }
-#safety-btn { position: relative; }
-#safety-btn.unavailable .lbl { transform: translateY(-5px); }
-#safety-unavailable { position: absolute; left: 34px; bottom: 2px;
-color: var(--warn); font-size: 0.65625rem; line-height: 1; }
-#safety-unavailable[hidden] { display: none; }
+  @media (hover: hover) { #safety-btn:hover:not(:disabled) { color: var(--text); } }
   #safety-btn:disabled { cursor: default; opacity: .5; }
   #safety-btn .track { position: relative; width: 26px; height: 15px;
     border-radius: 999px; background: var(--switch-track);
@@ -1689,11 +1689,9 @@ color: var(--warn); font-size: 0.65625rem; line-height: 1; }
     #main > #conv-controls.away { transform: translateY(-100%); }
     #scroll { padding-top: var(--conv-controls-height, 0px); }
     #main > #conv-controls #model-trigger svg { transform: rotate(180deg); }
-    #conv-controls #safety-row { margin: 0; padding: 0; min-width: 0; }
     #conv-controls #model-controls { margin-block: 0; margin-inline-start: auto;
       margin-inline-end: 0; padding: 0; max-width: 100%; }
     #conv-controls #model-row { width: 100%; min-width: 0; max-width: none; }
-    #context-mini { display: none; }
     #model-menu { width: min(300px, calc(100vw - 24px)); }
     #model-trigger { max-width: min(240px, calc(100vw - 120px)); }
     #context-overlay { align-items: flex-end; padding: 0; }
@@ -1764,7 +1762,8 @@ color: var(--warn); font-size: 0.65625rem; line-height: 1; }
     .activity-group-body .agent-message-row,
     .activity-group-body .turn-series-toggle { min-height: 0; }
     .pending-agent-toggle { min-width: 44px; min-height: 44px; }
-    #context-indicator { min-height: 44px; }
+    #safety-warning { width: 44px; height: 44px; }
+    #context-control { height: 44px; }
     #menu-btn { min-width: 44px; min-height: 44px; }
     #agent-list { scrollbar-width: auto; }
     #agent-list::-webkit-scrollbar { width: 14px; }
@@ -1921,23 +1920,17 @@ color: var(--warn); font-size: 0.65625rem; line-height: 1; }
         <!-- Safety and model choice share one aligned row when space permits. On a
              very narrow screen they wrap in this same accessible reading order. -->
         <div id="conv-controls">
-          <div id="safety-row">
-            <button id="safety-btn" type="button" role="switch" aria-checked="true"
-              title="Review each action for safety before it runs"
-              aria-label="Safety review, on">
-              <span class="track"><span class="knob"></span></span>
-              <span class="lbl">Safety review</span>
-              <span id="safety-unavailable" role="status" hidden>Unavailable</span>
-            </button>
-          </div>
+          <button id="safety-warning" type="button" popovertarget="model-menu" aria-haspopup="dialog" hidden>
+            <svg data-icon="SAFETY_OFF_ICON"></svg>
+          </button>
           <button id="downgrade-chip" type="button" popovertarget="downgrade-popover" hidden><svg data-icon="DOWNGRADE_ICON"></svg>Downgraded</button>
           <div id="downgrade-popover" class="menu form" popover="auto" role="dialog" aria-label="Provider model downgrade"></div>
           <div id="model-controls">
-            <button id="context-indicator" type="button" aria-haspopup="dialog"
-              aria-controls="context-surface" aria-expanded="false" disabled>
-              <span id="context-mini" aria-hidden="true"></span>
-              <span id="context-token-label"></span>
-            </button>
+            <div id="context-control">
+              <span id="context-mini" role="meter" aria-valuemin="0"></span>
+              <button id="context-indicator" type="button" aria-haspopup="dialog"
+                aria-controls="context-surface" aria-expanded="false" disabled></button>
+            </div>
             <div id="model-row">
               <button id="model-trigger" type="button" popovertarget="model-menu" aria-keyshortcuts="e Shift+M"
                 aria-expanded="false" title="Choose effort level (e or Shift+M)" aria-label="Choose effort level"><span class="model-name"></span><svg data-icon="CHEVRON_UP_ICON"></svg></button>
@@ -1948,6 +1941,15 @@ color: var(--warn); font-size: 0.65625rem; line-height: 1; }
                 </div>
                 <p id="effort-model" role="status" aria-live="polite"></p>
                 <p id="effort-current" hidden></p>
+                <div id="safety-row">
+                  <button id="safety-btn" type="button" role="switch" aria-checked="true"
+                    title="Review each action for safety before it runs"
+                    aria-label="Safety review, on">
+                    <span class="track"><span class="knob"></span></span>
+                    <span class="lbl">Safety review</span>
+                  </button>
+                  <p id="safety-reason" role="status" hidden></p>
+                </div>
               </div>
             </div>
           </div>

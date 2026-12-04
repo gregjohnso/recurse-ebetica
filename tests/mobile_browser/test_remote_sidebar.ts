@@ -589,6 +589,7 @@ export const tests: BrowserTest[] = [
         .filter({ hasText: "RECORDED_READ_OK" })
         .waitFor();
       await browserExpect(page.locator("#input")).toBeEnabled();
+      await page.locator("#model-trigger").click();
       for (const off of [true, false]) {
         const toggled = page.waitForResponse((response) =>
           response
@@ -607,6 +608,7 @@ export const tests: BrowserTest[] = [
           ).safety_off,
         ).toBe(off);
       }
+      await page.keyboard.press("Escape");
       expect(new URL(page.url()).hash).toContain(
         encodeURIComponent(`Laptop/${agent}`),
       );

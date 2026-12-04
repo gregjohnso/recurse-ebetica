@@ -42,7 +42,7 @@ const threadEdges: BrowserTest = async (browser, base) => {
       );
       await mockConversation(page, base, "main", () => conv);
       await gotoRoot(page, base);
-      await page.locator("#safety-row.on").waitFor();
+      await page.locator("#model-row.on").waitFor();
       if (running) await page.locator(".working .live-label").waitFor();
       else await page.getByText("Message 23:", { exact: false }).waitFor();
       await page.waitForFunction(
@@ -50,7 +50,7 @@ const threadEdges: BrowserTest = async (browser, base) => {
       );
       const gap = await page.evaluate(`(() => {
         const items = [...document.querySelector("#messages").children].filter((e) => e.getBoundingClientRect().height > 0);
-        const below = document.querySelector("#live-bar:not([hidden])") ?? document.querySelector("#safety-row");
+        const below = document.querySelector("#live-bar:not([hidden])") ?? document.querySelector("#composer");
         return Math.round(below.getBoundingClientRect().top - items[items.length - 1].getBoundingClientRect().bottom);
       })()`);
       expect(gap as number).toBeGreaterThanOrEqual(12);

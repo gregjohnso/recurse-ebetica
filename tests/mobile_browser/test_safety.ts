@@ -22,7 +22,12 @@ export const tests: BrowserTest[] = [
         await browserExpect(page.locator("#safety-btn .lbl")).toHaveText(
           "Safety review",
         );
+        await page.locator("#safety-row.on").waitFor({ state: "attached" });
+        await browserExpect(page.locator("#safety-warning")).toBeHidden();
+        await browserExpect(page.locator("#safety-btn")).toBeHidden();
+        await page.locator("#model-trigger").click();
         await browserExpect(page.locator("#safety-btn")).toBeVisible();
+        await page.keyboard.press("Escape");
       }
       const page = pages[0]!;
       const before = await page.locator("#input").boundingBox();
@@ -32,12 +37,15 @@ export const tests: BrowserTest[] = [
       };
       await send();
       await page.getByText("SAFETY_TURN_DONE", { exact: true }).waitFor();
+      const reasonText = "Safety review unavailable: provider error";
       for (const view of pages) {
-        const warning = view.locator("#safety-unavailable");
-        await browserExpect(warning).toHaveText("Unavailable");
-        await browserExpect(warning).toHaveAttribute(
-          "title",
-          "Safety review unavailable: provider error",
+        const warning = view.locator("#safety-warning");
+        await browserExpect(warning).toBeVisible();
+        await browserExpect(warning).toHaveAttribute("title", reasonText);
+        await browserExpect(warning).toHaveAttribute("aria-label", reasonText);
+        await warning.click();
+        await browserExpect(view.locator("#safety-reason")).toHaveText(
+          reasonText,
         );
         expect(await view.locator("#safety-btn .lbl").innerText()).toBe(
           "Safety review",
@@ -51,8 +59,8 @@ export const tests: BrowserTest[] = [
         expect(await view.locator("#safety-row").innerText()).not.toContain(
           "Yolo mode",
         );
+        await view.keyboard.press("Escape");
         await view.reload();
-        await browserExpect(warning).toHaveText("Unavailable");
         await browserExpect(warning).toBeVisible();
         const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
         if (shots)
@@ -68,12 +76,10 @@ export const tests: BrowserTest[] = [
         page.getByText("SAFETY_TURN_DONE", { exact: true }),
       ).toHaveCount(2);
       for (const view of pages) {
-        await browserExpect(view.locator("#safety-unavailable")).toBeHidden();
-        expect(await view.locator("#safety-btn .lbl").innerText()).toBe(
+        await browserExpect(view.locator("#safety-warning")).toBeHidden();
+        await browserExpect(view.locator("#safety-reason")).toBeHidden();
+        expect(await view.locator("#safety-btn .lbl").textContent()).toBe(
           "Safety review",
-        );
-        expect(await view.locator("#safety-row").innerText()).not.toContain(
-          "Unavailable",
         );
         expect(
           await view.locator("#safety-btn").getAttribute("aria-label"),

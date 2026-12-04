@@ -721,6 +721,15 @@ export function openEffortMenu(): void {
   menu.focus();
 }
 
+let pickerInvoker = trigger;
+
+for (const invoker of [trigger, $<HTMLButtonElement>("#safety-warning")]) {
+  invoker?.addEventListener("click", () => {
+    if (pickerOpen()) return;
+    pickerInvoker = invoker;
+  });
+}
+
 trigger.addEventListener("click", (event) => {
   if (!draftInline()) return;
   event.preventDefault();
@@ -736,6 +745,7 @@ menu.addEventListener("toggle", () => {
   const open = menu.matches(":popover-open");
   trigger.setAttribute("aria-expanded", String(open));
   if (!open) {
+    pickerInvoker = trigger;
     if (mode === "draft" || conv) render();
     return;
   }
@@ -755,9 +765,10 @@ menu.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
+    const target = pickerInvoker.hidden ? trigger : pickerInvoker;
     if (draftInline()) closeDraftMenu();
     else menu.hidePopover();
-    trigger.focus();
+    target.focus();
     return;
   }
   if (

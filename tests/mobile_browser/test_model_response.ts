@@ -87,7 +87,7 @@ export const tests: BrowserTest[] = [
         .waitFor();
       const chip = page.locator("#downgrade-chip");
       expect(await chip.isVisible()).toBeFalse();
-      expect(await page.locator("#safety-btn .lbl").innerText()).toBe(
+      expect(await page.locator("#safety-btn .lbl").textContent()).toBe(
         "Safety review",
       );
       expect(await page.locator("#safety-btn").getAttribute("aria-label")).toBe(
@@ -241,6 +241,7 @@ export const tests: BrowserTest[] = [
       if (shots)
         await page.screenshot({ path: `${shots}/turn-usage-after-412.png` });
       await page.locator("#prompt-close").click();
+      await page.locator("#model-trigger").click();
       await page.locator("#safety-btn").click();
       await page
         .locator("#safety-btn .lbl")
@@ -249,6 +250,8 @@ export const tests: BrowserTest[] = [
       expect(await page.locator("#safety-btn").getAttribute("aria-label")).toBe(
         "Safety review off (Yolo mode)",
       );
+      await page.keyboard.press("Escape");
+      await browserExpect(page.locator("#safety-warning")).toBeVisible();
       expect(errors).toEqual([]);
     } finally {
       await page.close();

@@ -141,9 +141,8 @@ export const tests: BrowserTest[] = [
     expect(executions).toEqual([]);
     for (const width of [1280, 800, 1280, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      await page.waitForFunction(
-        "(() => { const width = document.querySelector('#conv-controls').clientWidth; return document.querySelector('#context-indicator').classList.contains('mini-hidden') === (width < 620); })()",
-      );
+      await page.waitForFunction(`(w) => window.innerWidth === w`, width);
+      await browserExpect(page.locator("#context-mini")).toBeVisible();
     }
     await browserExpect(content.locator(".image-filename")).toHaveText(
       "browser-image.png",

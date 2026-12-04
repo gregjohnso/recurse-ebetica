@@ -445,6 +445,10 @@ html[data-tui] #safety-btn[aria-checked="false"]::before {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 16%, var(--bg));
 }
+html[data-tui] #context-control,
+html[data-tui] #context-mini {
+  border-radius: 0;
+}
 html[data-tui] #model-trigger,
 html[data-tui] #context-indicator {
   font-size: 0.78125rem;
