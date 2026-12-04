@@ -134,10 +134,6 @@ export function contextOverviewLabel(detail: ContextUsageDetail): string {
     : measured;
 }
 
-export function contextMiniBarCollapsed(containerWidth: number): boolean {
-  return !Number.isFinite(containerWidth) || containerWidth < 620;
-}
-
 export type ContextDetailFetcher = (
   id: string,
   signal: AbortSignal,

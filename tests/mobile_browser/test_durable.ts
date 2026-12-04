@@ -1,4 +1,5 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 declare const document: any;
 declare const window: any;
 declare const MutationObserver: any;
@@ -574,9 +575,11 @@ export const tests: BrowserTest[] = [
     await deliver("before-clear");
     await page.getByText("Before Durable clear.", { exact: true }).waitFor();
     await page.locator("#conv-status.running").waitFor({ state: "detached" });
-    const tokens = page.locator("#context-token-label");
-    await tokens.waitFor();
-    expect(await tokens.innerText()).toMatch(/tokens$/);
+    const contextMini = page.locator("#context-mini");
+    await browserExpect(contextMini).toHaveAttribute(
+      "aria-label",
+      /tokens used/,
+    );
     let releaseContext!: () => void;
     const heldContext = new Promise<void>((resolve) => {
       releaseContext = resolve;
@@ -601,10 +604,10 @@ export const tests: BrowserTest[] = [
     await page
       .getByText("Before Durable clear.", { exact: true })
       .waitFor({ state: "detached" });
-    const afterClear = await tokens.innerText();
+    const afterClear = await contextMini.getAttribute("aria-label");
     releaseContext();
     await page.unrouteAll({ behavior: "wait" });
-    expect(afterClear).toBe("");
+    expect(afterClear).toBeNull();
     await deliver("after-clear");
     await page
       .getByText("After Durable clear.", { exact: true })
@@ -737,7 +740,8 @@ export const tests: BrowserTest[] = [
       waitUntil: "domcontentloaded",
     });
     await page.locator("#composer, textarea").first().waitFor();
-    const token = page.locator("#context-token-label");
+    const contextControl = page.locator("#context-control");
+    const contextMini = page.locator("#context-mini");
     await page.route(`${base}api/tree`, async (route) => {
       const response = await route.fetch();
       const nodes = (await response.json()) as {
@@ -749,7 +753,7 @@ export const tests: BrowserTest[] = [
       await route.fulfill({ response, json: nodes });
     });
     let previous!: string;
-    let tokenWidth!: number;
+    let controlWidth!: number;
     let releaseRefresh!: () => void;
     const refreshGate = new Promise<void>((resolve) => {
       releaseRefresh = resolve;
@@ -758,14 +762,14 @@ export const tests: BrowserTest[] = [
     await page.route(
       `${base}api/conversations/${agent}/context-usage`,
       async (route) => {
-        const label = await token.innerText();
+        const label = (await contextMini.getAttribute("aria-label")) ?? "";
         if (!label || refreshCaptured) {
           await route.continue();
           return;
         }
         refreshCaptured = true;
         previous = label;
-        tokenWidth = await token.evaluate(
+        controlWidth = await contextControl.evaluate(
           (node) => node.getBoundingClientRect().width,
         );
         const response = await route.fetch();
@@ -819,7 +823,10 @@ export const tests: BrowserTest[] = [
     await page.locator(".turn-series-toggle").first().click();
     await page.locator(".turn-tool").first().click();
     await page.getByText("tick 1").first().waitFor({ timeout: 10_000 });
-    await token.waitFor();
+    await browserExpect(contextMini).toHaveAttribute(
+      "aria-label",
+      /tokens used/,
+    );
     if (shots)
       await page.screenshot({ path: `${shots}/durable-tool-running.png` });
     await page.getByText("tick 2").first().waitFor({ timeout: 10_000 });
@@ -829,14 +836,14 @@ export const tests: BrowserTest[] = [
           .contextRefreshHeld,
     );
     if (shots) await page.screenshot({ path: `${shots}/context-refresh.png` });
-    const duringRefresh = await token.innerText();
-    const duringWidth = await token.evaluate(
+    const duringRefresh = (await contextMini.getAttribute("aria-label")) ?? "";
+    const duringWidth = await contextControl.evaluate(
       (node) => node.getBoundingClientRect().width,
     );
     releaseRefresh();
-    expect(previous).toMatch(/tokens$/);
+    expect(previous).toMatch(/tokens used/);
     expect(duringRefresh).toBe(previous);
-    expect(duringWidth).toBe(tokenWidth);
+    expect(duringWidth).toBe(controlWidth);
     await page.unrouteAll({ behavior: "wait" });
     const samples = await page.evaluate(() => {
       const captured = window as unknown as {
