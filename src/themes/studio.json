@@ -50,7 +50,7 @@
         "frame-border": "#00000000",
         "highlight": "#e5b45c",
         "info": "#6cb6ff",
-        "input-bg": "#1c1f26",
+        "input-bg": "#23283d",
         "input-border": "#666d7c",
         "kbd-edge": "#3b404c",
         "muted": "#a6adbb",
@@ -88,7 +88,7 @@
         "text-placeholder": "#8f96a4",
         "usage-output": "#5fd0c6",
         "usage-prompt": "#6cb6ff",
-        "user-bubble": "#222639",
+        "user-bubble": "#1d2132",
         "warn": "#e5b45c"
       }
     },
@@ -142,7 +142,7 @@
         "frame-border": "#00000000",
         "highlight": "#b86e00",
         "info": "#1f62bd",
-        "input-bg": "#ffffff",
+        "input-bg": "#eaecfa",
         "input-border": "#86837c",
         "kbd-edge": "#cbc8bf",
         "muted": "#585c65",
@@ -180,7 +180,7 @@
         "text-placeholder": "#5f636b",
         "usage-output": "#0e716c",
         "usage-prompt": "#1f62bd",
-        "user-bubble": "#eceefb",
+        "user-bubble": "#f2f3fb",
         "warn": "#8f5300"
       }
     }
@@ -198,10 +198,11 @@
           "accent-hover": "#9bc0ff",
           "count-bg-active": "#23324d",
           "count-border-active": "#5f85cc",
+          "input-bg": "#202b40",
           "row-cursor": "#5f85cc",
           "row-selected": "#182d4d",
           "text-on-accent": "#0c111a",
-          "user-bubble": "#1e283b"
+          "user-bubble": "#1b2333"
         }
       },
       "light": {
@@ -214,10 +215,11 @@
           "accent-hover": "#1e4ca3",
           "count-bg-active": "#dce6f7",
           "count-border-active": "#4c78cf",
+          "input-bg": "#e5edf9",
           "row-cursor": "#4c78cf",
           "row-selected": "#dbe7f9",
           "text-on-accent": "#fbfaf8",
-          "user-bubble": "#e7eef9"
+          "user-bubble": "#eff3fb"
         }
       }
     },
@@ -233,10 +235,11 @@
           "accent-hover": "#6cd4cd",
           "count-bg-active": "#1f3637",
           "count-border-active": "#3aa099",
+          "input-bg": "#1c2d2f",
           "row-cursor": "#3aa099",
           "row-selected": "#0d3638",
           "text-on-accent": "#091313",
-          "user-bubble": "#1b2b2c"
+          "user-bubble": "#192628"
         }
       },
       "light": {
@@ -249,10 +252,11 @@
           "accent-hover": "#0a5855",
           "count-bg-active": "#d6ecea",
           "count-border-active": "#24827d",
+          "input-bg": "#e3f2f0",
           "row-cursor": "#24827d",
           "row-selected": "#d8eeec",
           "text-on-accent": "#fbfaf8",
-          "user-bubble": "#e6f3f2"
+          "user-bubble": "#eef7f6"
         }
       }
     },
@@ -269,10 +273,11 @@
           "code-text": "#5fd0c6",
           "count-bg-active": "#3b2924",
           "count-border-active": "#c47454",
+          "input-bg": "#312623",
           "row-cursor": "#c47454",
           "row-selected": "#3d231b",
           "text-on-accent": "#140d0b",
-          "user-bubble": "#2d221f"
+          "user-bubble": "#27201e"
         }
       },
       "light": {
@@ -286,10 +291,11 @@
           "code-text": "#0d6965",
           "count-bg-active": "#f2ddd5",
           "count-border-active": "#bf5b37",
+          "input-bg": "#f5e8e2",
           "row-cursor": "#bf5b37",
           "row-selected": "#f6e2da",
           "text-on-accent": "#fbfaf8",
-          "user-bubble": "#f7ebe6"
+          "user-bubble": "#f9f1ee"
         }
       }
     },
@@ -305,10 +311,11 @@
           "accent-hover": "#dde2ec",
           "count-bg-active": "#2e333e",
           "count-border-active": "#8890a0",
+          "input-bg": "#262b35",
           "row-cursor": "#8890a0",
           "row-selected": "#2b313f",
           "text-on-accent": "#101217",
-          "user-bubble": "#242831"
+          "user-bubble": "#1f232b"
         }
       },
       "light": {
@@ -321,10 +328,11 @@
           "accent-hover": "#1f2329",
           "count-bg-active": "#dfded8",
           "count-border-active": "#666c78",
+          "input-bg": "#ecebe6",
           "row-cursor": "#666c78",
           "row-selected": "#e4e3de",
           "text-on-accent": "#fbfaf8",
-          "user-bubble": "#ecebe6"
+          "user-bubble": "#f3f2ee"
         }
       }
     }
