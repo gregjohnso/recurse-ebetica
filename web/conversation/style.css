@@ -330,19 +330,18 @@ button.agent { display: block; width: 100%; background: transparent;
   #conv-titlebar #chip-kids { display: none; }
   .phone-list #main { visibility: hidden; }
   /* A crowded status bar shrinks the chip font on phones. */
-  .status-bar-box .shell-chip, .status-bar-box .agent-chip { font-size: 0.6875rem; }
+  :is(.status-bar-box, #live-chips) :is(.shell-chip, .agent-chip) { font-size: 0.6875rem; }
 }
 @media (pointer: coarse) {
   /* The chips keep their 18 px badge height. Their transparent
-     pseudo-elements provide 44 px targets without changing the status bar's
+     pseudo-elements provide 44 px targets without changing the bar's
      layout; each target stays in its chip's horizontal slot, so the
      adjacent shell and agent targets do not overlap. */
   .status-bar-box { --status-bar-head-height: 44px; overflow-x: clip; overflow-y: visible; }
-  .status-bar-box .shell-chip, .status-bar-box .agent-chip {
+  :is(.status-bar-box, #live-chips) :is(.shell-chip, .agent-chip) {
     position: relative; z-index: var(--z-raised);
   }
-  .status-bar-box .shell-chip::before,
-  .status-bar-box .agent-chip::before {
+  :is(.status-bar-box, #live-chips) :is(.shell-chip, .agent-chip)::before {
     content: ""; position: absolute; z-index: 0;
     top: 50%; left: 50%; width: max(100%, 44px); height: 44px;
     transform: translate(-50%, -50%);

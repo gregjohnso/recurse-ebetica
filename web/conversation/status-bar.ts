@@ -2,7 +2,7 @@
 // Only readable prose expands the thought; the end of the turn clears it.
 import { html, nothing, render, type TemplateResult } from "lit";
 import { activeAgentSummary, activeDescendantCount } from "../active-agents.js";
-import { statusBarEl } from "../dom.js";
+import { liveChipsEl, statusBarEl } from "../dom.js";
 import { rowThreads } from "../row-thread-state/index.js";
 import { state } from "../state.js";
 import { thinkingStore } from "./thinking.js";
@@ -30,8 +30,6 @@ function statusBarBoxT(
   stopping = false,
   summary: TemplateResult | typeof nothing = nothing,
 ): TemplateResult {
-  const { shellCount } = activeShells(conv);
-  const shellLabel = shellSummary(shellCount);
   const agentLabel = activeAgentSummary(
     activeDescendantCount(state.nodes, conv.id),
   );
@@ -43,22 +41,39 @@ function statusBarBoxT(
       aria-label=${groupLabel}
     >
       <div class="status-bar-box ${mood}" role="group">
-        <div class="status-bar-head">
-          ${label}
-          ${shellLabel || agentLabel
-            ? html`<div class="status-bar-actions">
-                ${shellChipT(conv, shellLabel, paint)}${agentChipT(
-                  conv,
-                  agentLabel,
-                  paint,
-                )}
-              </div>`
-            : nothing}
-        </div>
+        <div class="status-bar-head">${label}</div>
         ${summary}
       </div>
     </div>
   </div>`;
+}
+
+/** Render live shell and active subagent chips below the composer box. */
+export function renderLiveChips(conv: Conversation | null): void {
+  if (!conv) {
+    render(nothing, liveChipsEl);
+    liveChipsEl.hidden = true;
+    return;
+  }
+  const { shellCount } = activeShells(conv);
+  const shellLabel = shellSummary(shellCount);
+  const agentLabel = activeAgentSummary(
+    activeDescendantCount(state.nodes, conv.id),
+  );
+  if (!shellLabel && !agentLabel) {
+    render(nothing, liveChipsEl);
+    liveChipsEl.hidden = true;
+    return;
+  }
+  render(
+    html`${shellChipT(conv, shellLabel, paint)}${agentChipT(
+      conv,
+      agentLabel,
+      paint,
+    )}`,
+    liveChipsEl,
+  );
+  liveChipsEl.hidden = false;
 }
 
 const titleStates = new Map<string, StatusBarTitleState>();

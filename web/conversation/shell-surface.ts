@@ -5,6 +5,7 @@ import { html, render, nothing, type TemplateResult } from "lit";
 import { state } from "../state.js";
 import {
   inputEl,
+  liveChipsEl,
   statusBarEl,
   msgsEl,
   phoneComposerFocused,
@@ -45,7 +46,9 @@ function liveChipKeepsFocus(event: MouseEvent): boolean {
   return (
     event.detail !== 0 &&
     phoneComposerFocused() &&
-    (event.currentTarget as HTMLElement).closest("#status-bar") !== null
+    (event.currentTarget as HTMLElement).closest(
+      "#status-bar, #conv-controls",
+    ) !== null
   );
 }
 
@@ -138,10 +141,11 @@ function positionSurface(): void {
   const button = activeSurfaceButton();
   if (!panel || !button) return;
 
-  const anchor = button.closest<HTMLElement>(".status-bar-box") || button;
+  const anchor =
+    button.closest<HTMLElement>(".status-bar-box, #composer-card") || button;
   const anchorRect = anchor.getBoundingClientRect();
   const scrollRect = scrollEl.getBoundingClientRect();
-  // Invariant: The status bar sits above the composer, below the thread; its
+  // Invariant: The live chips sit below the composer, below the thread; their
   // surface opens upward from the thread's bottom edge.
   const anchorTop = Math.min(anchorRect.top, scrollRect.bottom);
   const viewportWidth =
@@ -161,8 +165,11 @@ function positionSurface(): void {
     phone ? viewportWidth - 2 * SURFACE_MARGIN_PX : 540,
     viewportWidth - 2 * margin,
   );
+  const preferredLeft = button.closest("#live-chips")
+    ? anchorRect.left
+    : anchorRect.right - width;
   const left = clamp(
-    anchorRect.right - width,
+    preferredLeft,
     margin,
     Math.max(margin, viewportWidth - margin - width),
   );
@@ -207,6 +214,7 @@ export function agentSurfaceOpen(): boolean {
 function agentSurfaceButton(cid: string): HTMLButtonElement | null {
   const chip = `[data-agent-chip][data-agent-id="${CSS.escape(cid)}"]`;
   return (
+    liveChipsEl.querySelector<HTMLButtonElement>(chip) ??
     statusBarEl.querySelector<HTMLButtonElement>(chip) ??
     msgsEl.querySelector<HTMLButtonElement>(chip)
   );
@@ -263,6 +271,7 @@ export function shellSurfaceOpen(): boolean {
 function shellSurfaceButton(cid: string): HTMLButtonElement | null {
   const chip = `[data-shell-chip][data-agent-id="${CSS.escape(cid)}"]`;
   return (
+    liveChipsEl.querySelector<HTMLButtonElement>(chip) ??
     statusBarEl.querySelector<HTMLButtonElement>(chip) ??
     msgsEl.querySelector<HTMLButtonElement>(chip)
   );

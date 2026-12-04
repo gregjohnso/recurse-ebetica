@@ -41,6 +41,7 @@ export const scrollEl: Omit<HTMLElement, "scrollTop"> & {
   scrollIntoView: never;
 } = req("#scroll");
 export const statusBarEl = req("#status-bar");
+export const liveChipsEl = req("#live-chips");
 export const inputEl = req<HTMLTextAreaElement>("#input");
 export const sendEl = req<HTMLButtonElement>("#send");
 export const titleEl = req("#conv-title");

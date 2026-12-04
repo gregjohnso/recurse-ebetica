@@ -65,7 +65,6 @@ import {
 } from "../row-thread-state.js";
 import { prepareLiveReveal, rowThreads } from "../row-thread-state/index.js";
 import {
-  activeShells,
   agentSurfaceAgent,
   closeAgentSurface,
   closeShellSurface,
@@ -86,9 +85,9 @@ import {
 import {
   clearStatusBar,
   queuedStatusBarT,
+  renderLiveChips,
   renderStatusBar,
   shellUnavailableT,
-  waitingStatusBarT,
   runningStatusBarT,
 } from "./status-bar.js";
 import { promptBanner } from "../prompt/banner.js";
@@ -746,10 +745,7 @@ function threadTemplate(
       ? runningStatusBar
       : queued
         ? queuedStatusBarT(conv)
-        : activeShells(conv).shellCount > 0 ||
-            activeDescendantCount(state.nodes, conv.id) > 0
-          ? waitingStatusBarT(conv)
-          : null;
+        : null;
   const thread = html` ${promptBanner(conv, paint)} ${piHistoryNotice}
   ${repeat(
     blocks,
@@ -857,6 +853,7 @@ export function paint(conv: Conversation): void {
   const [threadT, statusBar] = threadTemplate(conv);
   render(threadT, msgsEl);
   renderStatusBar(statusBar);
+  renderLiveChips(conv);
   for (const image of msgsEl.querySelectorAll<HTMLImageElement>("img")) {
     const paused = pausedImages.get(image);
     if (!paused) continue;
@@ -971,5 +968,6 @@ export function takeToolDetailConversation(): string | null {
   toolDetailConversation = null;
   clearStatusBar();
   renderStatusBar(null);
+  renderLiveChips(null);
   return current;
 }
