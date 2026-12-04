@@ -247,6 +247,7 @@ body #panes.docked.on {
   padding: 0;
   min-width: 0;
   max-width: 220px;
+  overflow: hidden;
   flex-shrink: 0;
   font-weight: 400;
   border-radius: var(--radius-md);
@@ -284,7 +285,10 @@ body:has(#sidebar:focus-within)
   box-shadow: none;
 }
 #dock .dv-default-tab-content {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   line-height: 1;
   padding: 0;
