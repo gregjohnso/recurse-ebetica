@@ -38,9 +38,9 @@
   --dv-group-view-background-color: var(--bg);
   --dock-strip: light-dark(var(--panel), color-mix(in srgb, var(--bg) 80%, var(--shadow)));
   --dv-tabs-and-actions-container-background-color: var(--bg);
-  --dv-tabs-and-actions-container-height: var(--row-height);
-  --dv-tabs-and-actions-container-font-size: 13px;
-  --dv-tab-font-size: 13px;
+  --dv-tabs-and-actions-container-height: calc(var(--row-height) + 2 * var(--space-2));
+  --dv-tabs-and-actions-container-font-size: 0.84375rem;
+  --dv-tab-font-size: 0.84375rem;
   --dv-tab-margin: 0;
   --dv-tab-border-radius: 0px;
   --dv-scrollbar-background-color: var(--scrollbar);
@@ -86,11 +86,10 @@ body.pointer-held #dock .dv-sash:not(.disabled):hover::after { background: trans
    brighter. Too many tabs scroll sideways. */
 #dock .dv-tabs-and-actions-container { padding: 0; }
 #dock .dv-tabs-overflow-dropdown-default, #dock .dv-tabs-overflow-dropdown-root { display: none; }
-#dock .dv-tabs-container { padding: 0 var(--space-2); }
-/* Spec: A transparent border insets each pill inside its full-height tab. */
+#dock .dv-tabs-container { padding: var(--space-2); align-items: center; gap: var(--space-1); }
+/* Spec: Each tab matches the sidebar row's height and 6px pill shape. */
 #dock .dv-tab { position: relative; height: var(--row-height); box-sizing: border-box;
-  border: solid transparent; border-width: var(--space-2) var(--space-1);
-  background-clip: padding-box; border-radius: var(--radius-lg);
+  border: 1px solid transparent; border-radius: var(--radius-sm);
   padding: 0 var(--space-2) 0 var(--space-3); min-width: 80px; max-width: 220px;
   font-weight: 400; transition: background-color var(--motion-fast); }
 #dock .dv-tab.dv-inactive-tab:hover {
