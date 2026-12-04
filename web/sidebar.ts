@@ -24,6 +24,7 @@ import {
 import { $, listEl, titleEl, inputEl } from "./dom.js";
 import {
   MESSAGE_ICON,
+  NEEDS_INPUT_ICON,
   NEW_ICON,
   SAFETY_OFF_ICON,
   TAKEN_OVER_ICON,
@@ -417,9 +418,16 @@ function rowT(
     takenOver,
     state.pendingStops[n.id] === true,
   );
-  // Invariant: Idle take-over already owns the yellow status ring. Other states
-  // keep their activity marker and get this independent tag instead.
-  const showTakeoverTag = takenOver && agentState.key !== "taken-over";
+  const needsInput = Boolean(n.unread && agentState.key === "idle");
+  const stateKey = needsInput ? "needs-input" : agentState.key;
+  const stateDescription = needsInput
+    ? "Finished a turn you have not looked at yet"
+    : agentState.description;
+  // Invariant: Taken-over state colors the primary mark orange for idle and
+  // live-turn states; keep the independent tag only for other states.
+  const showTakeoverTag =
+    takenOver &&
+    !["taken-over", "running", "working", "waiting"].includes(stateKey);
   const cls =
     "agent" +
     (n.id === state.selectedId ? " selected" : "") +
@@ -461,12 +469,16 @@ function rowT(
   >
     <div class="row1">
       <span
-        class="agent-state ${agentState.key}"
+        class="agent-state ${stateKey}${takenOver ? " held" : ""}"
         role="img"
-        aria-label=${agentState.description}
-        title=${agentState.description}
+        aria-label=${stateDescription}
+        title=${stateDescription}
       >
-        <span class="state-mark" aria-hidden="true"></span>
+        <span class="state-mark" aria-hidden="true"
+          >${
+            stateKey === "needs-input" ? unsafeHTML(NEEDS_INPUT_ICON) : nothing
+          }</span
+        >
       </span>
       ${n.safety_off ? SAFETY_OFF_TAG : nothing}
       <span class="title">${n.title}</span>

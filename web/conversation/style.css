@@ -91,6 +91,7 @@
   border-top-color: transparent; background: transparent; display: none; }
 #conv-status.running { display: inline-block;
   animation: state-spin .8s linear infinite; will-change: transform; }
+html[data-studio] #conv-status { display: none; }
 @media (prefers-reduced-motion: reduce) {
   #conv-status.running { animation: none; }
 }

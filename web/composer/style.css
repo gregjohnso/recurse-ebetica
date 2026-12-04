@@ -419,26 +419,3 @@ width: min(300px, calc(100vw - 16px)); }
   &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--border-strong);
     border-bottom-color: var(--border); }
 }
-@property --composer-shimmer-angle {
-  syntax: "<angle>"; inherits: false; initial-value: 0turn;
-}
-@keyframes composer-border-shimmer {
-  from { --composer-shimmer-angle: 0turn; }
-  to { --composer-shimmer-angle: 1turn; }
-}
-@supports (mask-composite: exclude) {
-  #composer-card[data-turn-running]::after {
-    content: ""; position: absolute; inset: 0; border-radius: 14px;
-    padding: 1px; pointer-events: none;
-    mask: linear-gradient(currentColor 0 0) content-box, linear-gradient(currentColor 0 0);
-    mask-composite: exclude;
-    background: conic-gradient(from var(--composer-shimmer-angle), transparent 280deg,
-      color-mix(in srgb, var(--running) 62%, transparent) 320deg, transparent 360deg);
-    animation: composer-border-shimmer 8s linear infinite;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    #composer-card[data-turn-running]::after {
-      background: color-mix(in srgb, var(--running) 45%, transparent); animation: none;
-    }
-  }
-}

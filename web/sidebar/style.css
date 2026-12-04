@@ -132,22 +132,29 @@
   background: transparent; border-width: 2px; border-top-color: transparent;
   animation: state-spin .8s linear infinite; will-change: transform; }
 .agent .agent-state.working .state-mark { border-width: 1px; opacity: .75; }
+/* Needs input: a finished turn the operator has not seen, a yellow
+   asterisk (NEEDS_INPUT_ICON). */
+.agent .agent-state.needs-input { color: var(--warn); }
+.agent .agent-state.needs-input .state-mark { display: inline-flex;
+  width: 10px; height: 10px; border: 0; background: none; }
+.agent .agent-state.needs-input .state-mark svg { width: 100%; height: 100%; }
 /* Waiting: the agent's own turn settled but background work continues —
    a hollow green ring with a centered dot, deliberately static while the
-   live-turn states pulse, so a parked branch never reads as active. */
+   live-turn states spin, so a parked branch never reads as active. */
 .agent .agent-state.waiting { color: var(--running-strong); }
 .agent .agent-state.waiting .state-mark { background:
   radial-gradient(circle, currentColor 1.5px, transparent 1.7px);
   border-width: 1.5px; }
 .agent .agent-state.idle .state-mark { width: 8px; height: 8px;
   border-width: 1.5px; background: transparent; }
-/* Taken over: the operator holds this agent. A yellow open ring; dashed
-   so it never reads as the solid yellow interrupted ring, and slightly
-   larger so the dashes resolve at a glance. */
-.agent .agent-state.taken-over { color: var(--warn); }
-.agent .agent-state.taken-over .state-mark { background: transparent;
-  border-width: 2px; border-style: dashed; width: 10px; height: 10px; }
-.agent .agent-state.stopping { color: var(--warn); }
+/* Taken over: the operator holds this agent. Its marks are the usual ones
+   (idle ring, spinner, waiting ring) in orange instead of green. */
+.agent .agent-state.taken-over .state-mark { width: 8px; height: 8px;
+  border-width: 1.5px; background: transparent; }
+.agent .agent-state.held:is(.taken-over, .running, .working, .waiting) {
+  color: color-mix(in oklch, var(--warn) 65%, var(--danger)); }
+.agent .agent-state.interrupting, .agent .agent-state.stopping { color: var(--warn); }
+.agent .agent-state.interrupting .state-mark,
 .agent .agent-state.stopping .state-mark { border-radius: 1px; } /* radius-check: allow a status mark */
 .agent .agent-state.interrupted { color: var(--warn); }
 .agent .agent-state.interrupted .state-mark { background: transparent; border-width: 2px; }
@@ -312,6 +319,8 @@
 .time:has(.agent-unread) .time-label { visibility: hidden; }
 .agent-unread { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
   width: 6px; height: 6px; border-radius: 50%; background: var(--accent); pointer-events: none; }
+html[data-studio] .time:has(.agent-unread) .time-label { visibility: visible; }
+html[data-studio] .agent-unread { display: none; }
 .section-actions, .row-actions { display: none; position: absolute; inset-block: 0; right: 0;
   z-index: var(--z-raised); align-items: center; gap: var(--space-1);
   padding-inline: var(--space-5) var(--space-3); border-radius: inherit;
