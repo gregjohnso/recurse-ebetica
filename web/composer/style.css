@@ -381,14 +381,14 @@ width: min(300px, calc(100vw - 16px)); }
 @media (max-width: 700px) {
   #composer-wrap { padding: 0 var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
   html:not([data-embed]) #composer {
-    padding: var(--space-3) var(--space-2);
+    padding: var(--space-3);
     gap: 0 var(--space-2);
     align-items: end;
     & #input { line-height: 1.35; }
   }
   @media (width >= 360px) {
     html:not([data-embed]) #composer {
-      & > :is(#attach, #send) { --composer-button-size: 32px; border-radius: 8px; }
+      & > :is(#attach, #send) { --composer-button-size: 32px; border-radius: var(--radius-sm); }
       & > :is(#attach, #send) > svg { width: 18px; height: 18px; }
     }
   }
@@ -399,8 +399,8 @@ width: min(300px, calc(100vw - 16px)); }
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: end;
     gap: 0 var(--space-2);
-    padding: var(--space-3) var(--space-2);
-    & > :is(#attach, #send) { --composer-button-size: 28px; border-radius: var(--radius-md); margin: 0; }
+    padding: var(--space-3);
+    & > :is(#attach, #send) { --composer-button-size: 28px; border-radius: var(--radius-sm); margin: 0; }
   }
   #conv-controls { flex-wrap: wrap; }
   #model-controls { flex-wrap: wrap; }
