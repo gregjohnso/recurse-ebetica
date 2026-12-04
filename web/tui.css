@@ -1,6 +1,9 @@
 /* Jobwatch TUI skin (html[data-tui]): refined iTerm2 + Monaco terminal UI.
    Pure-black canvas, calm hairline dividers, crisp Unicode glyphs (no SVGs),
    focused sky-300 #7dd3fc box frames, and jobwatch emerald/amber/rose states. */
+html[data-tui] {
+  --corner-shape: round;
+}
 html[data-tui] * {
   transition-duration: 0ms !important;
 }

@@ -89,7 +89,8 @@
   #agent-list::-webkit-scrollbar-thumb { background: var(--muted);
     border-radius: var(--radius-sm); border: 2px solid var(--panel); }
   #agent-list::-webkit-scrollbar-thumb:hover { background: var(--accent-dim); }
-  .agent { min-height: var(--row-height); padding: var(--space-2) var(--space-3); margin: 1px 0; border-radius: var(--radius-sm); cursor: pointer;
+  .agent { min-height: var(--row-height); padding: var(--space-2) var(--space-3); margin: 1px 0;
+    border-radius: var(--radius-md); corner-shape: var(--corner-shape); cursor: pointer;
     border: 1px solid transparent;
     /* keep vertical list scrolling native, but hand horizontal swipes to JS
        (swipe-to-dismiss) so preventDefault there doesn't fight the scroll */
@@ -336,7 +337,7 @@
        rows are padded 4px on both sides, scrollbar track included. */
     #sidebar { margin: var(--content-inset)
         calc(var(--space-1) - var(--content-inset)) var(--content-inset) var(--space-1);
-      border-radius: var(--content-radius); border-right: 0; }
+      border-radius: var(--content-radius); corner-shape: var(--corner-shape); border-right: 0; }
     #agent-list { scrollbar-gutter: stable both-edges; padding-inline: var(--space-2); }
     #agent-list .agent { padding-right: var(--space-2); }
   }
@@ -826,6 +827,7 @@
   .msg.user { align-self: flex-end; max-width: 82%; }
   .msg.user .bubble { background: var(--user-bubble); border: 1px solid var(--border-strong);
     padding: var(--space-3) var(--space-5); border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
+    corner-shape: var(--corner-shape);
     white-space: pre-wrap; word-wrap: break-word; }
   .agent-message { align-self: flex-end; max-width: 82%; }
   .agent-message-row, .agent-message-inline-head { display: flex; align-items: baseline;
@@ -1231,7 +1233,7 @@
     font: 0.78125rem/1.5 var(--font-mono); }
   .content a code { color: inherit; }
   .content pre { background: var(--code-bg); border: 1px solid var(--border);
-    border-radius: var(--radius-lg); padding: var(--space-4) var(--space-5); overflow-x: auto;
+    border-radius: var(--radius-lg); corner-shape: var(--corner-shape); padding: var(--space-4) var(--space-5); overflow-x: auto;
     margin: .6em 0 1em; }
   .content pre code { background: none; border: 0; padding: 0; color: inherit; }
   /* An assistant image whose source isn't an allowed same-origin attachment is
@@ -1309,6 +1311,7 @@
     overflow-y: auto; -webkit-user-select: text; user-select: text; }
     #composer, .composer-box { width: 100%; margin: 0; background: var(--input-bg);
     border: 1px solid var(--input-border); border-radius: var(--radius-xl);
+    corner-shape: var(--corner-shape);
     padding: var(--space-2);
     display: flex; align-items: flex-end; gap: var(--space-3); position: relative;
     transition: border-color var(--motion-fast); }
