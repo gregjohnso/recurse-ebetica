@@ -1045,11 +1045,6 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
   fabEl.setAttribute("aria-label", fabLabel);
 
   const railPanels = $("#pane-rail-panels")!;
-  const activeRail = railPanels.contains(document.activeElement)
-    ? (document.activeElement as HTMLElement)
-    : null;
-  const refocusId = activeRail?.id || null;
-  const refocusPane = activeRail?.dataset.pane || null;
   railPanels.innerHTML = "";
   if (dock && !mobile) railPanels.appendChild(chatButton());
   for (const p of avail) {
@@ -1078,16 +1073,6 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
     b.onclick = () => togglePane(p.id);
     railPanels.appendChild(b);
   }
-  if (refocusId)
-    railPanels
-      .querySelector<HTMLElement>(`#${CSS.escape(refocusId)}`)
-      ?.focus({ preventScroll: true });
-  else if (refocusPane)
-    railPanels
-      .querySelector<HTMLElement>(
-        `.rail-btn[data-pane="${CSS.escape(refocusPane)}"]`,
-      )
-      ?.focus({ preventScroll: true });
 
   const panelItems = $("#pane-menu-panels")!;
   panelItems.innerHTML = "";

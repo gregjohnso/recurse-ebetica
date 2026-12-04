@@ -317,9 +317,7 @@ body.resizing { cursor: col-resize; user-select: none; }
   background: var(--count-bg); color: var(--count-text); box-shadow: 0 0 0 2px var(--panel); }
 .rail-btn:not(.active):hover { color: var(--text); background: var(--row-hover); }
 .rail-btn.active { color: var(--text); background: var(--row-selected-inactive); border-color: transparent; }
-#pane-rail .rail-btn:focus { color: var(--accent); border-color: var(--row-cursor);
-  background: var(--row-selected); }
-#pane-rail .rail-btn:focus .rail-count {
+.rail-btn.active .rail-count, .rail-btn:focus-visible .rail-count {
   background: var(--count-bg-active); border-color: var(--count-border-active); color: var(--count-text-active); }
 .rail-btn.attention { position: relative; border-color: var(--accent); }
 .rail-btn.attention::after, #pane-fab.attention::after, .pane-menu-item.attention::after {
