@@ -308,18 +308,23 @@ body.resizing { cursor: col-resize; user-select: none; }
 #pane-rail > button svg { width: 16px; height: 16px; }
 #pane-rail > button > span { position: absolute; width: 1px; height: 1px;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.rail-btn { width: 38px; height: 38px; border-radius: var(--icon-radius, var(--radius-lg)); position: relative;
+.rail-btn { width: 38px; height: 38px; border-radius: var(--icon-radius, var(--radius-sm)); position: relative;
   border: 1px solid var(--rail-btn-border); background: var(--rail-btn-bg); color: var(--muted);
   cursor: pointer; display: flex; align-items: center; justify-content: center;
   font: 600 0.84375rem/1 var(--font-sans); }
 .rail-btn .rail-count { position: absolute; inset-inline-end: -4px; bottom: -4px;
   min-width: 15px; height: 14px; padding: 0 var(--space-2); border-color: var(--count-border);
   background: var(--count-bg); color: var(--count-text); box-shadow: 0 0 0 2px var(--panel); }
-.rail-btn:hover { color: var(--accent); border-color: var(--accent-dim); }
-.rail-btn:hover .rail-count, .rail-btn:focus-visible .rail-count,
-.rail-btn.active .rail-count { background: var(--count-bg-active); border-color: var(--count-border-active); color: var(--count-text-active); }
-.rail-btn.active { color: var(--accent); border-color: var(--accent-dim);
-  background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.rail-btn:not(.active):not(.focused):hover { color: var(--text); background: var(--row-hover); }
+.rail-btn.active { color: var(--text); background: var(--row-selected-inactive); border-color: transparent; }
+.rail-btn.focused { color: var(--accent); border-color: var(--row-cursor);
+  background: var(--row-selected); }
+.rail-btn.focused .rail-count, .rail-btn:focus-visible .rail-count {
+  background: var(--count-bg-active); border-color: var(--count-border-active); color: var(--count-text-active); }
+body:has(#sidebar:focus-within) .rail-btn.focused { color: var(--text);
+  background: var(--row-selected-inactive); border-color: transparent; }
+body:has(#sidebar:focus-within) .rail-btn.focused .rail-count {
+  background: var(--count-bg); border-color: var(--count-border); color: var(--count-text); }
 .rail-btn.attention { position: relative; border-color: var(--accent); }
 .rail-btn.attention::after, #pane-fab.attention::after, .pane-menu-item.attention::after {
   content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
