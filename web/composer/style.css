@@ -177,7 +177,7 @@
 #model-menu { position: fixed; inset: auto; margin: 0;
   width: min(340px, calc(100vw - 24px)); max-height: calc(100dvh - 24px);
   padding: var(--space-4); overflow: auto; font-size: 0.78125rem; }
-#model-menu:focus:not(:focus-visible) { outline: none; }
+#model-menu:focus { outline: none; }
 #model-menu:popover-open { display: flex; flex-direction: column; gap: var(--space-2); }
 #effort-model { order: -1; margin: 0; color: var(--text); text-align: center;
   font-size: 1.0625rem; font-weight: 600; overflow-wrap: anywhere; }
