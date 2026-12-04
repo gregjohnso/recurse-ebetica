@@ -122,7 +122,7 @@ body #panes.docked.on {
   );
   --dv-tabs-and-actions-container-background-color: var(--bg);
   --dv-tabs-and-actions-container-height: calc(
-    var(--row-height) + 2 * var(--space-2)
+    var(--row-height) + var(--space-2)
   );
   --dv-tabs-and-actions-container-font-size: 0.84375rem;
   --dv-tab-font-size: 0.84375rem;
@@ -207,7 +207,7 @@ body #panes.docked.on {
   overflow-y: hidden;
   scrollbar-color: var(--border) transparent;
   box-sizing: border-box;
-  padding: var(--space-2);
+  padding: var(--space-2) var(--space-2) 0;
   align-items: center;
   gap: var(--space-1);
 }
@@ -483,6 +483,14 @@ body:has(#dock .pane-col.fullscreen, #dock #main.fullscreen) #panes.docked {
 #dock .pane-powerbar {
   border-radius: 0;
   background: var(--bg);
+}
+@media (min-width: 701px) and (pointer: fine) {
+  #dock .pane-col {
+    --pane-powerbar-height: 34px;
+  }
+  #dock .pane-head {
+    height: 34px;
+  }
 }
 #dock
   .pane-col:not(.fullscreen)

@@ -293,7 +293,7 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
 /* Spec: keep 12px message padding plus scroll-end room for hanging footer
    targets; spacing between turns is unchanged. Edge fades reserve no room. */
 #messages { width: 100%; max-width: 780px; min-width: 0; margin: 0 auto;
-  padding: var(--space-6) var(--space-6) var(--space-4);
+  padding: var(--space-3) var(--space-6) var(--space-4);
   display: flex; flex-direction: column; gap: var(--space-5); }
 /* Opening an agent with no thread read yet: the previous agent's messages are
    left as dimmed context only. `inert` (set alongside this class) is what

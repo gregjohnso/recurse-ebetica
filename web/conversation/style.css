@@ -27,6 +27,11 @@
 #conv-titlebar { position: relative; display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0; }
 #conv-title { flex: 1; min-height: 44px; line-height: 44px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@media (min-width: 701px) and (pointer: fine) {
+  #topbar { height: 30px; }
+  #up-top { width: 28px; height: 28px; }
+  #conv-title { min-height: 28px; line-height: 28px; }
+}
 #key-mode { display: inline-flex; align-items: center; min-height: 22px;
   color: var(--muted); border: 1px solid var(--border); border-radius: 999px;
   padding: 1px var(--space-3); font: 600 0.6875rem/1.2 var(--font-mono);
@@ -204,9 +209,9 @@ button.agent { display: block; width: 100%; background: transparent;
 /* The title-bar fade shows only while content continues under the bar.
    Overlap by 2px so fractional dock heights never open a 1px subpixel seam. */
 #topbar::after { content: ""; position: absolute; left: 0; right: 0;
-  height: 36px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
+  height: 20px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
   top: calc(100% - 2px); z-index: var(--z-chrome);
-  background: linear-gradient(var(--bg) 0 8px, color-mix(in srgb, var(--bg) 72%, transparent) 18px, transparent); }
+  background: linear-gradient(var(--bg) 0 4px, color-mix(in srgb, var(--bg) 68%, transparent) 10px, transparent); }
 #topbar:has(~ #scroll.content-above)::after { opacity: 1; }
 /* An open phone pane covers the thread: the title bar meets its bar at a
    hard line, never the thread's fade. */
