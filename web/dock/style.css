@@ -135,7 +135,7 @@ body #panes.docked.on {
   --dv-activegroup-hiddenpanel-tab-background-color: var(--dock-tab);
   --dv-inactivegroup-visiblepanel-tab-background-color: var(--dock-tab);
   --dv-inactivegroup-hiddenpanel-tab-background-color: var(--dock-tab);
-  --dv-activegroup-visiblepanel-tab-color: var(--text);
+  --dv-activegroup-visiblepanel-tab-color: var(--text-strong);
   --dv-activegroup-hiddenpanel-tab-color: var(--muted);
   --dv-inactivegroup-visiblepanel-tab-color: var(--muted);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--muted);
@@ -274,7 +274,7 @@ body:has(#sidebar:focus-within)
   min-width: 0;
   align-items: center;
   justify-content: center;
-  padding: 0 var(--space-4) 0 calc(var(--space-4) - var(--space-1));
+  padding: 0 var(--space-4);
 }
 #dock #main {
   margin: 0;
@@ -286,7 +286,7 @@ body:has(#sidebar:focus-within)
   flex: none;
   white-space: nowrap;
   line-height: 1;
-  padding: 1px 0 0;
+  padding: 0;
   margin: 0;
 }
 /* Squeezed strips show inactive tabs as their icon plus room for the close
@@ -325,8 +325,8 @@ body:has(#sidebar:focus-within)
   display: none;
 }
 #dock .dock-tab-icon svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 #dock .dv-default-tab-action {
   flex: none;
@@ -372,7 +372,7 @@ body:has(#sidebar:focus-within)
   #dock :not(.dock-compact) > .dv-tab .dv-default-tab-action,
   #dock .dock-compact > .dv-tab.dv-active-tab .dv-default-tab-action {
     position: absolute;
-    left: calc(var(--space-4) - var(--space-1));
+    left: var(--space-4);
     top: 50%;
     z-index: var(--z-raised);
     margin-left: 0;

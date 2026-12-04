@@ -101,6 +101,15 @@
   --on-media: #fff;
   --page: #fff;
   --media-backdrop: #000;
+  --text-strong: var(--text);
+}
+@supports (color: light-dark(white, black)) {
+  :root {
+    --text-strong: light-dark(
+      color-mix(in srgb, var(--text) 35%, var(--media-backdrop)),
+      color-mix(in srgb, var(--text) 30%, var(--on-media))
+    );
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root {

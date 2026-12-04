@@ -26,6 +26,7 @@ body {
   --text-size: 0.9375rem; --text-line-height: 1.6;
   --text-line-pitch: calc(var(--text-size) * var(--text-line-height));
   font: var(--text-size)/var(--text-line-height) var(--font-sans);
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   display: flex; overscroll-behavior: none;
   padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
 }

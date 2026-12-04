@@ -45,6 +45,7 @@
 @media (hover: hover) { .agent:hover { --row-bg: var(--row-hover); background: var(--row-bg); } }
 .agent.selected { --row-bg: var(--row-selected-inactive); background: var(--row-bg); border-color: transparent; }
 #sidebar:focus-within .agent.selected { --row-bg: var(--row-selected); background: var(--row-bg); border-color: var(--row-cursor); }
+#sidebar:focus-within .agent.selected .title { color: var(--text-strong); }
 .agent.cursor { border-color: transparent; }
 #sidebar:focus-within .agent.cursor { border-color: var(--row-cursor); outline: 1px solid var(--row-cursor); outline-offset: -1px; }
 /* Spec: compact sidebar overrides apply only on phones. */

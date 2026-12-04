@@ -553,12 +553,15 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
    block (or list/quote) doesn't leave a stray gap before the footer or the
    "working…" indicator — matching how a trailing paragraph already collapses. */
 .content > *:last-child { margin-bottom: 0; }
-.content h1, .content h2, .content h3 { margin: 1em 0 .5em; line-height: 1.3; }
+.content h1, .content h2, .content h3, .content h4 { margin: 1em 0 .5em; line-height: 1.3;
+  font-weight: 700; color: var(--text-strong); }
 .content h1 { font-size: 1.25em; } .content h2 { font-size: 1.1em; } .content h3 { font-size: 1.02em; }
+.content strong, .content b { font-weight: 700; color: var(--text-strong); }
 .content ul, .content ol { margin: .4em 0 .8em; padding-left: 1.4em; }
 .content li { margin: .2em 0; }
-.content code { background: var(--code-bg); color: var(--code-text);
-  border: 1px solid var(--border);
+.content code { background: color-mix(in oklab, var(--panel-2) 55%, var(--code-bg));
+  color: var(--code-text);
+  border: 1px solid color-mix(in oklab, var(--border-strong) 75%, var(--border));
   padding: var(--space-1) var(--space-2); border-radius: 6px;
   font: 0.78125rem/1.5 var(--font-mono); }
 .content pre { background: var(--code-bg); border: 1px solid var(--border);
