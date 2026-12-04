@@ -243,7 +243,7 @@ body #panes.docked.on {
   position: relative;
   height: var(--row-height);
   box-sizing: border-box;
-  border: 1px solid transparent;
+  border: 0;
   padding: 0;
   min-width: 0;
   max-width: 220px;
@@ -423,45 +423,6 @@ body:has(#sidebar:focus-within)
     left: 50%;
     top: 50%;
   }
-}
-#dock .dock-focused .dv-active-tab::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: auto;
-  height: auto;
-  background: none;
-  border-top: 2px solid var(--accent);
-  border-radius: inherit;
-  pointer-events: none;
-}
-/* Windows touch, so the flash rings the inside of the window, above its
-   content. */
-#dock .dock-flash::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: var(--z-chrome);
-  pointer-events: none;
-  animation: dock-focus-flash calc(var(--motion-enter) * 2) ease-out forwards;
-}
-@keyframes dock-focus-flash {
-  from {
-    box-shadow: inset 0 0 0 2px var(--accent);
-  }
-  to {
-    box-shadow: inset 0 0 0 2px transparent;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  #dock .dock-flash {
-    animation: none;
-  }
-}
-html[data-studio] #dock .dock-focused .dv-active-tab::before,
-html[data-studio] #dock .dock-flash::after {
-  display: none;
-  animation: none;
 }
 #dock #main {
   margin: 0;

@@ -28,6 +28,7 @@ function syncThemeColor(): void {
   );
 }
 syncThemeColor();
+window.addEventListener("load", syncThemeColor, { once: true });
 matchMedia("(prefers-color-scheme: light)").addEventListener(
   "change",
   syncThemeColor,
