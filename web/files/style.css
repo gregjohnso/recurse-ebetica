@@ -78,6 +78,7 @@
     scroll-padding-top: calc(var(--files-detail-bar-height) + var(--space-1)); }
   .file-tab .files-detail-bar { position: sticky; top: 0; z-index: var(--z-raised);
     box-sizing: border-box; height: var(--files-detail-bar-height); background: var(--panel); }
+  #dock .file-tab .files-detail-bar { background: var(--bg); }
   .pane-body.files-view:has(> .files-detail > .image-zoom-viewport) {
     display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
   .files-view > .files-detail:has(> .image-zoom-viewport) {

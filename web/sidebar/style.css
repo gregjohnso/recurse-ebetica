@@ -270,12 +270,16 @@
    Times form a fixed right-aligned column so subagent counts line up. */
 @media (min-width: 701px) {
   html:not([data-embed]) #sidebar {
+    --row-bg: var(--frame-bg);
     background: var(--frame-bg);
     margin: var(--content-inset) 0 var(--content-inset) var(--space-2);
     border-radius: var(--content-radius);
     corner-shape: var(--corner-shape);
     border-right: 0;
     box-shadow: none;
+  }
+  html:not([data-embed]) #agent-list::-webkit-scrollbar-thumb {
+    border-color: var(--frame-bg);
   }
   #sidebar #brand:has(#brand-name[hidden]),
   #sidebar-foot { display: none; }

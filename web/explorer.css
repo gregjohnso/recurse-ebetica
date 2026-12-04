@@ -149,7 +149,7 @@
   text-overflow: ellipsis;
 }
 .explorer-result[aria-selected="true"] {
-  background: var(--panel-2);
+  background: var(--row-selected);
 }
 .explorer-result mark {
   background: none;
@@ -176,6 +176,9 @@
   padding: var(--space-3);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
+}
+#dock .explorer-filebar {
+  background: var(--bg);
 }
 .explorer-filebar svg {
   width: 16px;

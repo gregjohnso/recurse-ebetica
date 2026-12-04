@@ -83,6 +83,8 @@ button.diff-base-btn:focus-visible { color: var(--text); border-color: var(--tex
 .diff-pr-body.clamped.overflowing::after { content: ""; position: absolute; left: 0; right: 0;
   bottom: 0; height: 1.5em; pointer-events: none;
   background: linear-gradient(transparent, var(--panel)); }
+#dock .diff-pr-body.clamped.overflowing::after {
+  background: linear-gradient(transparent, var(--bg)); }
 .diff-pr-body > :first-child { margin-top: 0; }
 .btn.diff-pr-more { min-height: 44px; padding-left: 0; }
 .diff-pr-more svg { flex: none; width: 16px; height: 16px; transform: rotate(90deg); }

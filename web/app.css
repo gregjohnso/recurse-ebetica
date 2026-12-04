@@ -262,6 +262,7 @@ body.resizing { cursor: col-resize; user-select: none; }
    clear which side j/k/z drive. The ring is a shape cue (not color alone) and
    panes.ts clears it the moment focus returns to the tree or composer. */
 .pane-col.kb-focused .pane-powerbar { background: var(--panel); }
+#dock .pane-col.kb-focused .pane-powerbar { background: var(--bg); }
 .pane-head { height: 48px; flex: none; display: flex; align-items: center; gap: var(--space-3);
   padding: 0 var(--space-5);
   font-weight: 600; font-size: 0.84375rem; }
@@ -368,7 +369,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .rail-btn.attention::after, #pane-fab.attention::after, .pane-menu-item.attention::after {
   content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
   box-shadow: 0 0 0 2px var(--panel), 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent); }
-.rail-btn.attention::after { position: absolute; top: 4px; inset-inline-end: 4px; }
+.rail-btn.attention::after { position: absolute; top: 4px; inset-inline-end: 4px;
+  box-shadow: 0 0 0 2px var(--frame-bg), 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent); }
 #pane-fab.attention::before { border-color: var(--accent); }
 #pane-fab.attention::after { position: absolute; top: 7px; inset-inline-end: 7px; }
 

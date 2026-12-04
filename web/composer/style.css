@@ -135,7 +135,7 @@
 #send.stop.error { outline: 1px solid var(--danger); }
 #send.stop:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 #attach { background: none; color: var(--muted); }
-@media (hover: hover) { #attach:hover { color: var(--accent); background: var(--panel); } }
+@media (hover: hover) { #attach:hover { color: var(--accent); background: color-mix(in srgb, var(--text) 8%, transparent); } }
 /* The context meter reserves its width while the reading changes. The
    details button is a sibling so it does not hide the meter from AT. */
 #model-controls { display: flex; flex: 0 1 auto; align-items: center;
@@ -145,13 +145,13 @@
 #context-control { display: none; position: relative; flex: none; align-items: center;
   justify-content: center; width: 56px; height: 28px; border-radius: 6px; }
 #context-control:has(#context-indicator.on) { display: flex; }
-#context-control:focus-within { background: var(--panel); }
-@media (hover: hover) { #context-control:hover { background: var(--panel); } }
+#context-control:focus-within { background: color-mix(in srgb, var(--text) 8%, transparent); }
+@media (hover: hover) { #context-control:hover { background: color-mix(in srgb, var(--text) 8%, transparent); } }
 #context-indicator { position: absolute; inset: 0; width: 100%; padding: 0;
   border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
 #context-indicator:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: 1px; }
 #context-mini { --context-fill: 0%; display: block; width: calc(100% - 8px); height: 6px; overflow: hidden;
-  border-radius: 999px; background: var(--border); }
+  border-radius: 999px; background: color-mix(in srgb, var(--text) 16%, transparent); }
 #context-mini[aria-valuenow]::before { content: ""; display: block;
   width: var(--context-fill); height: 100%; border-radius: inherit; background: var(--accent); }
 #context-mini:not([aria-valuenow]) { background: none; border: 1px dashed var(--muted); }
@@ -164,10 +164,10 @@
   background: transparent;
   font: inherit; cursor: pointer; }
 #model-trigger:is(:focus-visible, :active, [aria-expanded="true"]) {
-  background: var(--panel-2); color: var(--text); }
+  background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 #model-trigger:focus-visible { outline: 2px solid var(--accent-dim); }
 @media (hover: hover) {
-  #model-trigger:hover { background: var(--panel-2); color: var(--text); }
+  #model-trigger:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 }
 #model-trigger.pending .model-name { font-weight: 700; }
 #model-trigger .model-name { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; }
@@ -226,8 +226,8 @@
 #safety-warning { flex: none; width: 28px; height: 28px; padding: 0; border: 0;
   border-radius: 6px; background: transparent; color: var(--danger); cursor: pointer; }
 #safety-warning.unavailable { color: var(--warn); }
-#safety-warning:is(:focus-visible, :active) { background: var(--panel); }
-@media (hover: hover) { #safety-warning:hover { background: var(--panel); } }
+#safety-warning:is(:focus-visible, :active) { background: color-mix(in srgb, var(--text) 8%, transparent); }
+@media (hover: hover) { #safety-warning:hover { background: color-mix(in srgb, var(--text) 8%, transparent); } }
 #safety-warning:focus-visible { outline: 2px solid var(--accent-dim); }
 #safety-warning > svg { display: block; margin: auto; width: 18px; height: 18px; }
 #safety-row { display: none; margin-top: var(--space-2);
@@ -284,7 +284,8 @@ width: min(300px, calc(100vw - 16px)); }
   gap: var(--space-3); padding: 0 0 var(--space-3); }
 #attachments:empty { display: none; }
 .attach-chip { position: relative; width: 60px; height: 60px; border-radius: 10px;
-  overflow: hidden; border: 1px solid var(--border); background: var(--panel); }
+  corner-shape: var(--corner-shape);
+  overflow: hidden; border: 1px solid var(--border); background: var(--user-bubble); }
 .attach-chip img { width: 100%; height: 100%; object-fit: cover; display: block; }
 /* uploaded image chips wrap their thumbnail in a button that opens the preview */
 .attach-chip .preview { display: block; width: 100%; height: 100%; padding: 0;
