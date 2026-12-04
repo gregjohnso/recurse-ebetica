@@ -64,7 +64,7 @@
         "radius-xl": "12px",
         "rail-btn-bg": "#00000000",
         "rail-btn-border": "#00000000",
-        "row-cursor": "#7c89f5",
+        "row-cursor": "#6c78e0",
         "row-hover": "#242832",
         "row-selected": "#202b54",
         "row-selected-inactive": "#2c313f",
@@ -198,8 +198,8 @@
           "accent-hover": "#9bc0ff",
           "count-bg-active": "#23324d",
           "count-border-active": "#5f85cc",
-          "row-cursor": "#58a6ff",
-          "row-selected": "#0b3155",
+          "row-cursor": "#5f85cc",
+          "row-selected": "#182d4d",
           "text-on-accent": "#0c111a",
           "user-bubble": "#1e283b"
         }
@@ -233,7 +233,7 @@
           "accent-hover": "#6cd4cd",
           "count-bg-active": "#1f3637",
           "count-border-active": "#3aa099",
-          "row-cursor": "#4cc4bc",
+          "row-cursor": "#3aa099",
           "row-selected": "#0d3638",
           "text-on-accent": "#091313",
           "user-bubble": "#1b2b2c"
@@ -269,7 +269,7 @@
           "code-text": "#5fd0c6",
           "count-bg-active": "#3b2924",
           "count-border-active": "#c47454",
-          "row-cursor": "#de8662",
+          "row-cursor": "#c47454",
           "row-selected": "#3d231b",
           "text-on-accent": "#140d0b",
           "user-bubble": "#2d221f"
@@ -305,7 +305,7 @@
           "accent-hover": "#dde2ec",
           "count-bg-active": "#2e333e",
           "count-border-active": "#8890a0",
-          "row-cursor": "#9da6b8",
+          "row-cursor": "#8890a0",
           "row-selected": "#2b313f",
           "text-on-accent": "#101217",
           "user-bubble": "#242831"
