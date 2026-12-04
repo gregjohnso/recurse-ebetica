@@ -377,11 +377,12 @@ width: min(300px, calc(100vw - 16px)); }
   align-items: center; gap: var(--space-2); min-width: 0; }
 #composer #downgrade-chip[hidden] { display: none; }
 @media (max-width: 700px) {
+  #composer-wrap { padding: var(--space-1) var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
   html:not([data-embed]) #composer {
-    padding: var(--space-2);
-    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    gap: var(--space-1) var(--space-2);
     align-items: end;
-    & #input { grid-area: 1 / 2; align-self: center; padding: var(--space-2) var(--space-1); }
+    & #input { grid-area: 1 / 2; align-self: center; padding: var(--space-2) var(--space-1); line-height: 1.35; }
     & > :is(#attach, #send) { grid-row: 1; margin: 0; align-self: end; }
     & > #attach { grid-column: 1; }
     & > #send { grid-column: 3; }
@@ -389,8 +390,8 @@ width: min(300px, calc(100vw - 16px)); }
   }
   @media (width >= 360px) {
     html:not([data-embed]) #composer {
-      & > :is(#attach, #send) { --composer-button-size: 36px; border-radius: 10px; }
-      & > :is(#attach, #send) > svg { width: 20px; height: 20px; }
+      & > :is(#attach, #send) { --composer-button-size: 32px; border-radius: 8px; }
+      & > :is(#attach, #send) > svg { width: 18px; height: 18px; }
     }
   }
 }
@@ -446,18 +447,13 @@ width: min(300px, calc(100vw - 16px)); }
 #composer-card { position: relative; max-width: 780px; margin-inline: auto; }
 #composer-card:has(> #status-bar:not([hidden], .stale)) {
   & #status-bar .status-bar-box { border-radius: 14px 14px 0 0; border-bottom-width: 0;
+    --status-bar-head-height: 24px;
+    height: calc(var(--status-bar-head-height) + var(--space-2) + 1px);
+    padding-top: var(--space-2);
     box-shadow: none; transition: border-color var(--motion-fast); }
-  & #composer { border-top-width: 0; padding-top: var(--space-1);
+  & #status-bar .status-bar-box:has(.status-bar-thinking-summary) { height: auto; }
+  & #composer { border-top-width: 0; padding-top: 0;
     border-top-left-radius: 0; border-top-right-radius: 0; }
+  & #composer #input { padding-top: var(--space-1); }
   &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--border-strong); }
-}
-@media (pointer: fine) {
-  #composer-card:has(> #status-bar:not([hidden], .stale)) {
-    & #status-bar .status-bar-box { --status-bar-head-height: 24px;
-      height: calc(var(--status-bar-head-height) + var(--space-2) + 1px);
-      padding-top: var(--space-2); }
-    & #status-bar .status-bar-box:has(.status-bar-thinking-summary) { height: auto; }
-    & #composer { padding-top: 0; }
-    & #composer #input { padding-top: var(--space-1); }
-  }
 }

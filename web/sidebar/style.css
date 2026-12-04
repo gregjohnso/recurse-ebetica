@@ -238,7 +238,7 @@
 #agent-list-actions { display: none; }
 @media (max-width: 700px) {
   #sidebar { position: fixed; inset: 0; z-index: calc(var(--z-drawer) + 3); width: auto;
-    max-width: none; padding-top: 0; border-right: 0;
+    max-width: none; padding-top: 0; border-right: 0; background: var(--frame-bg);
     padding-left: env(safe-area-inset-left); padding-bottom: env(safe-area-inset-bottom);
     transform: translateX(-102%); }
   #sidebar.open { transform: none; }
@@ -247,17 +247,17 @@
   #shortcut-pane:not([open]) { padding: 0; }
   /* Status, queue, mute/safety, title, and child count outrank relative time
      when the row is narrow; every actual state remains written out. */
-  .agent .time { display: none; }
+  #agent-list .agent .time { display: none; }
   .agent .row1 { gap: var(--space-2); }
   #sidebar.desktop-hidden { display: flex; }
-  #agent-list { padding-bottom: max(var(--space-4), env(safe-area-inset-bottom)); }
+  #agent-list { padding: 0 var(--space-2) max(var(--space-4), env(safe-area-inset-bottom)); }
   /* Phones have a full-screen agent list below one conversation entry. */
-  #sidebar #brand { min-height: calc(48px + env(safe-area-inset-top));
+  #sidebar #brand { min-height: calc(44px + env(safe-area-inset-top));
     box-sizing: border-box; padding: env(safe-area-inset-top) var(--space-3) 0; }
   #brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #agent-list-actions { display: flex; flex: none; margin-left: auto; }
-  #agent-list .agent, .tree-section-toggle { min-height: 44px; }
-  .tree-section-toggle { align-items: center; }
+  #agent-list .agent { min-height: 34px; }
+  .tree-section-toggle { min-height: 32px; align-items: center; }
   #brand #settings-btn { width: 44px; height: 44px; padding: 0; border: 0;
     justify-content: center; color: var(--text); }
   #brand #settings-btn .settings-label, #sidebar-foot { display: none; }

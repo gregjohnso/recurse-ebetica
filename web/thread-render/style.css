@@ -609,6 +609,7 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
 #messages img[src$="/preview"] { cursor: pointer; }
 
 @media (max-width: 700px) {
+  #messages { padding: var(--space-2) var(--space-4) var(--space-4); gap: var(--space-4); }
   /* Keep response footers to two lines on a phone without changing their
      disclosure controls or their touch target size. */
   :is(.msg.assistant, .activity-body):has(> .turn-foot) { --turn-button-size: 22px; --turn-button-gap: var(--space-2); }
