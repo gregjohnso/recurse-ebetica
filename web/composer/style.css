@@ -413,10 +413,9 @@ width: min(300px, calc(100vw - 16px)); }
 /* The status bar and editor share one card, with a divider between them. */
 #composer-card { position: relative; max-width: 780px; margin-inline: auto; }
 #composer-card:has(> #status-bar:not([hidden], .stale)) {
-  & #status-bar .status-bar-box { border-radius: 14px 14px 0 0; box-shadow: none;
-    transition: border-color var(--motion-fast); }
-  & #composer { border-top-width: 0; padding-top: calc(var(--space-2) + 1px);
+  & #status-bar .status-bar-box { border-radius: 14px 14px 0 0; border-bottom-width: 0;
+    box-shadow: none; transition: border-color var(--motion-fast); }
+  & #composer { border-top-width: 0; padding-top: var(--space-2);
     border-top-left-radius: 0; border-top-right-radius: 0; }
-  &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--border-strong);
-    border-bottom-color: var(--border); }
+  &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--border-strong); }
 }
