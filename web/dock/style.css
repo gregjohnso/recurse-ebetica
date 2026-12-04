@@ -14,7 +14,7 @@
 #dock .dv-split-view-container.dv-vertical > .dv-view-container
   > .dv-view:not(:first-child)::before {
   height: max(0px, 1px - var(--content-inset)); }
-#panes.docked.on { margin: calc(var(--content-inset) / 2); }
+#panes.docked.on { margin: calc(var(--content-inset) / 2) 0 calc(var(--content-inset) / 2) calc(var(--content-inset) / 2); }
 /* Each window keeps half a gutter around it, inside its slot, so sizes and
    sashes stay dockview's own. */
 #dock .dv-view:has(> .dv-groupview) { box-sizing: border-box;
@@ -91,16 +91,16 @@ body.pointer-held #dock .dv-sash:not(.disabled):hover::after { background: trans
 #dock .dv-tab { position: relative; height: var(--row-height); box-sizing: border-box;
   border: 1px solid transparent; border-radius: var(--radius-md);
   corner-shape: var(--corner-shape);
-  padding: 0 var(--space-2) 0 var(--space-3); min-width: 80px; max-width: 220px;
+  padding: 0 var(--space-4); min-width: 0; max-width: 220px;
   font-weight: 400; }
 #dock .dv-tab.dv-inactive-tab:hover,
 #dock .dv-groupview.dv-inactive-group .dv-tab:hover {
   background-color: color-mix(in srgb, var(--text) 10%, transparent); }
 body:has(#sidebar:focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-active-tab {
   background-color: var(--dock-tab); color: var(--muted); }
-#dock .dv-default-tab { gap: 0; min-width: 0; }
+#dock .dv-default-tab { gap: var(--space-2); min-width: 0; justify-content: center; }
 #dock .dv-default-tab-content { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; padding: 0; margin: 0 var(--space-2); }
+  white-space: nowrap; padding: 0; margin: 0; }
 /* A tab opened out of sight (an automatic open) shows in the accent until
    it is first shown. */
 #dock .dv-tab.dock-new .dv-default-tab-content { color: var(--accent); font-weight: 600; }
@@ -110,19 +110,21 @@ body:has(#sidebar:focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-a
 #dock .dock-tab-icon:is([data-ext="md"], [data-ext="txt"]) { color: var(--context-prompt); }
 #dock .dock-tab-icon:is([data-ext="ts"], [data-ext="js"], [data-ext="py"], [data-ext="sh"]) { color: var(--context-call); }
 #dock .dock-tab-icon:is([data-ext="png"], [data-ext="jpg"], [data-ext="svg"], [data-ext="gif"]) { color: var(--context-message); }
-/* Close: a slim 9px hairline × in an 18px square, shown on hover or keyboard
-   focus (always on touch). */
-#dock .dv-default-tab-action { flex: none; position: relative; width: 18px; height: 18px;
-  padding: 0; box-sizing: border-box; border-radius: var(--radius-sm); color: var(--muted); }
+/* Close: a slim 9px hairline × in an 18px square, overlaid on hover or focus
+   so the tab keeps symmetric left/right padding at rest. */
+#dock .dv-default-tab-action { position: absolute; right: var(--space-2); top: 50%;
+  transform: translateY(-50%); width: 18px; height: 18px;
+  padding: 0; box-sizing: border-box; border-radius: var(--radius-sm);
+  background: var(--row-selected-inactive); color: var(--muted); }
 #dock .dv-default-tab-action svg { display: none; }
 #dock .dv-default-tab-action::before, #dock .dv-default-tab-action::after { content: "";
   position: absolute; left: 50%; top: 50%; width: 9px; height: 1.25px;
   background: currentColor; transform: translate(-50%, -50%) rotate(45deg); }
 #dock .dv-default-tab-action::after { transform: translate(-50%, -50%) rotate(-45deg); }
 #dock .dv-default-tab-action:hover { color: var(--text);
-  background: var(--dv-icon-hover-background-color); }
+  background: var(--panel-2); }
 @media (hover: hover) {
-  #dock .dv-tab:not(:hover):not(:focus-within) .dv-default-tab-action { opacity: 0; }
+  #dock .dv-tab:not(:hover):not(:focus-within) .dv-default-tab-action { opacity: 0; pointer-events: none; }
 }
 /* The chat fills its panel edge to edge; its frame is the dock's. */
 #dock #main { margin: 0; height: 100%; border-radius: 0; box-shadow: none; }
