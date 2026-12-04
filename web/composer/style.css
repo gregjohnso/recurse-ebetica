@@ -421,8 +421,10 @@ width: min(300px, calc(100vw - 16px)); }
 }
 @media (pointer: fine) {
   #composer-card:has(> #status-bar:not([hidden], .stale)) {
-    & #status-bar .status-bar-box { --status-bar-head-height: 24px; height: auto;
+    & #status-bar .status-bar-box { --status-bar-head-height: 24px;
+      height: calc(var(--status-bar-head-height) + var(--space-2) + 1px);
       padding-top: var(--space-2); }
+    & #status-bar .status-bar-box:has(.status-bar-thinking-summary) { height: auto; }
     & #composer { padding-top: 0; }
     & #composer #input { padding-top: var(--space-1); }
   }

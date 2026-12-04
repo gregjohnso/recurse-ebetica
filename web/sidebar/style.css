@@ -273,19 +273,17 @@
   html:not([data-embed]) #sidebar {
     --row-bg: var(--frame-bg);
     background: var(--frame-bg);
-    margin: var(--content-inset) 0 var(--content-inset) var(--space-2);
+    margin: var(--content-inset) 0;
     border-radius: var(--content-radius);
     corner-shape: var(--corner-shape);
     border-right: 0;
     box-shadow: none;
   }
-  html:not([data-embed]) #agent-list::-webkit-scrollbar-thumb {
-    border-color: var(--frame-bg);
-  }
+  html:not([data-embed]) #agent-list::-webkit-scrollbar { width: 0; }
   #sidebar #brand:has(#brand-name[hidden]),
   #sidebar-foot { display: none; }
-  #agent-list { padding-inline: var(--space-2); margin-right: 0;
-    scrollbar-gutter: stable both-edges; }
+  #agent-list { padding-inline: var(--content-inset) 0; margin-right: 0;
+    scrollbar-gutter: auto; scrollbar-width: none; }
   #agent-list .agent { padding-right: var(--space-2); }
   .agent .time { min-width: 4.5ch; text-align: right; font-variant-numeric: tabular-nums; }
 }

@@ -325,9 +325,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 #pane-menu .pane-menu-item[data-pane="tips"] { display: none; }
 #pane-rail > :is(#takeover-btn, #share-link-btn, #trash-btn) { display: none; }
 #pane-rail > :is(#takeover-btn, #trash-btn).on, #pane-rail > #share-link-btn:not([hidden]) { display: flex; }
-/* Delete stays at the rail's foot in the danger colour, away from routine
-   actions. */
-#pane-rail > #trash-btn { margin-top: auto; color: var(--danger); }
+/* Delete stays at the rail's foot, matching the muted rail icons at rest
+   and turning danger red on hover or when armed. */
+#pane-rail > #trash-btn { margin-top: auto; color: var(--muted); }
+#pane-rail > #trash-btn.armed { color: var(--danger); }
+@media (hover: hover) {
+  #pane-rail > #trash-btn:hover { color: var(--danger); }
+}
 #pane-rail:has(> #trash-btn.on) > #pane-rail-panels { margin-bottom: var(--space-5); }
 #pane-rail > #trash-btn::before { display: none; }
 #pane-rail > #trash-btn:is(:focus-visible, :active, .armed) { color: var(--danger);
