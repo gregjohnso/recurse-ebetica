@@ -415,7 +415,15 @@ width: min(300px, calc(100vw - 16px)); }
 #composer-card:has(> #status-bar:not([hidden], .stale)) {
   & #status-bar .status-bar-box { border-radius: 14px 14px 0 0; border-bottom-width: 0;
     box-shadow: none; transition: border-color var(--motion-fast); }
-  & #composer { border-top-width: 0; padding-top: var(--space-2);
+  & #composer { border-top-width: 0; padding-top: var(--space-1);
     border-top-left-radius: 0; border-top-right-radius: 0; }
   &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--border-strong); }
+}
+@media (pointer: fine) {
+  #composer-card:has(> #status-bar:not([hidden], .stale)) {
+    & #status-bar .status-bar-box { --status-bar-head-height: 24px; height: auto;
+      padding-top: var(--space-2); }
+    & #composer { padding-top: 0; }
+    & #composer #input { padding-top: var(--space-1); }
+  }
 }
