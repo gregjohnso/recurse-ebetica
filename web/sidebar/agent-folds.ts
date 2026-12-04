@@ -45,6 +45,7 @@ const saved = load();
 export const keptOpen: ReadonlySet<string> = new Set(saved.open);
 const kept = keptOpen as Set<string>;
 let collapsed = saved.collapsed;
+const manualCollapsed = new Set<string>(collapsed ? [collapsed] : []);
 let restoring = true;
 
 function save(): void {
@@ -65,30 +66,42 @@ save();
 /** The open agent folded with h/Left, if any. */
 export const collapsedAgent = (): string | null => collapsed;
 
-/** The folded open agent as a projection set. */
+/** All manually folded agents as a projection set. */
 export function foldedAgents(): Set<string> | undefined {
-  return collapsed ? new Set([collapsed]) : undefined;
+  return manualCollapsed.size ? new Set(manualCollapsed) : undefined;
 }
 
-export function keepSubagentsOpen(id: string): void {
+export function keepSubagentsOpen(id: string, force = false): void {
   if (
-    id !== state.selectedId ||
+    (!force && id !== state.selectedId) ||
     !Object.values(state.nodes).some((node) => node.parent === id)
   )
     return;
+  manualCollapsed.delete(id);
+  if (collapsed === id) collapsed = null;
   kept.delete(id);
   kept.add(id);
   save();
 }
 
 export function foldAgent(id: string): void {
-  collapsed = id;
+  manualCollapsed.add(id);
+  if (id === state.selectedId) collapsed = id;
   kept.delete(id);
   save();
 }
 
-export function unfoldAgent(): void {
+export function unfoldAgent(id?: string): void {
+  if (id !== undefined) {
+    manualCollapsed.delete(id);
+    if (collapsed === id) {
+      collapsed = null;
+      save();
+    }
+    return;
+  }
   if (collapsed === null) return;
+  manualCollapsed.delete(collapsed);
   collapsed = null;
   save();
 }
@@ -97,7 +110,10 @@ export function unfoldAgent(): void {
 export function noteSelection(id: string): void {
   const keep = restoring && collapsed === id;
   restoring = false;
-  if (!keep) unfoldAgent();
+  if (!keep && collapsed !== null && collapsed !== id) {
+    collapsed = null;
+    save();
+  }
 }
 
 addEventListener("recurse:tree-authoritative", () => {
@@ -107,6 +123,7 @@ addEventListener("recurse:tree-authoritative", () => {
     !parseConversationId(id).label && !state.nodes[id];
   const before = kept.size + (collapsed ? 1 : 0);
   for (const id of kept) if (gone(id)) kept.delete(id);
+  for (const id of manualCollapsed) if (gone(id)) manualCollapsed.delete(id);
   if (collapsed && gone(collapsed)) collapsed = null;
   if (kept.size + (collapsed ? 1 : 0) !== before) save();
 });

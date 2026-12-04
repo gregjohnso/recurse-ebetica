@@ -985,10 +985,10 @@ document.addEventListener(
       return;
     }
 
-    // Invariant: Native activation and image arrows keep their local actions.
+    // Invariant: Native activation, image arrows, and sidebar section folds keep their local actions.
     if (
       isNativeActivationKey(event.key, event.target) ||
-      (eventElement?.closest("dialog.image-popout") &&
+      (eventElement?.closest("dialog.image-popout, .tree-section-toggle") &&
         ["ArrowLeft", "ArrowRight"].includes(event.key))
     ) {
       cancelKeyPrefix();

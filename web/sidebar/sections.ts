@@ -173,6 +173,18 @@ export function sectionHeader(
           toggleFold(section);
           onToggle();
         }}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key === "ArrowLeft" && !isFolded(section)) {
+            e.preventDefault();
+            toggleFold(section);
+            onToggle();
+          } else if (e.key === "ArrowRight" && isFolded(section)) {
+            e.preventDefault();
+            toggleFold(section);
+            onToggle();
+          }
+        }}
       >
         <span class="fold-mark" aria-hidden="true">${folded ? "▸" : "▾"}</span>
         <span class="tree-section-title" title=${section.title}

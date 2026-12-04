@@ -891,6 +891,15 @@ window.addEventListener("popstate", () => openHistoryEntry(true));
 window.addEventListener("hashchange", () => openHistoryEntry(false));
 
 export function treeAscendOrCollapse(): void {
+  const target = state.cursorId || anchorId();
+  const entry = visibleTree().find((e) => e.n?.id === target);
+  if (entry?.hasChildren && !entry.collapsed) {
+    foldAgent(target);
+    renderSidebar();
+    if (state.nodes[target])
+      announceNode(state.nodes[target], "Collapsed subagents");
+    return;
+  }
   const anchor = anchorId();
   const action = resolveHAction(
     state.cursorId,
@@ -909,14 +918,24 @@ export function treeAscendOrCollapse(): void {
 }
 
 export function treeExpandIfCollapsed(): boolean {
+  const target = state.cursorId || anchorId();
+  const entry = visibleTree().find((e) => e.n?.id === target);
+  if (entry?.hasChildren && entry.collapsed) {
+    unfoldAgent(target);
+    keepSubagentsOpen(target, true);
+    renderSidebar();
+    if (state.nodes[target])
+      announceNode(state.nodes[target], "Expanded subagents");
+    return true;
+  }
   const anchor = anchorId();
   if (
     resolveLAction(state.cursorId, anchor, collapsedAgent() === anchor) !==
     "expand"
   )
     return false;
-  unfoldAgent();
-  keepSubagentsOpen(anchor);
+  unfoldAgent(anchor);
+  keepSubagentsOpen(anchor, true);
   renderSidebar();
   if (state.nodes[anchor])
     announceNode(state.nodes[anchor], "Expanded subagents");
