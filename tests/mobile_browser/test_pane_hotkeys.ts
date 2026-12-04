@@ -197,7 +197,7 @@ export const tests: BrowserTest[] = [
     });
     let releaseDock!: () => void;
     const dockStyle = new Promise<void>((resolve) => (releaseDock = resolve));
-    await page.route("**/static/dockview.css", async (route) => {
+    await page.route("**/static/dockview.css*", async (route) => {
       await dockStyle;
       await route.continue();
     });

@@ -392,7 +392,7 @@ export const turnGroupTests: BrowserTest[] = [
           await gotoRoot(page, base);
           if (!mobile && !dockHeld) {
             await waitForLayout(page);
-            await page.route("**/static/dockview.css", async (route) => {
+            await page.route("**/static/dockview.css*", async (route) => {
               dockRequested();
               await dockStyle;
               await route.continue();

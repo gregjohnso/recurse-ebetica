@@ -116,7 +116,10 @@ export function loadDockStyles(): Promise<void> {
     const link = existing || document.createElement("link");
     link.id = "dockview-css";
     link.rel = "stylesheet";
-    link.href = "/static/dockview.css";
+    const version = document.body.dataset.version;
+    link.href = version
+      ? `/static/dockview.css?v=${encodeURIComponent(version)}`
+      : "/static/dockview.css";
     link.onload = () => resolve();
     link.onerror = () => {
       link.remove();

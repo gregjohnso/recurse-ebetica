@@ -44,6 +44,7 @@ const STATIC_TYPES: Readonly<Record<string, string>> = {
   ".wasm": "application/wasm",
 };
 const FRONTEND_ASSET_NAMES = ["app.js", "app.css"] as const;
+const OPTIONAL_VERSIONED_ASSETS = ["dockview.css"] as const;
 const FRONTEND_REFRESH_MS = 1000;
 const CID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
@@ -75,6 +76,12 @@ export async function frontendGeneration(
       digest.update("missing");
     }
   }
+  for (const name of OPTIONAL_VERSIONED_ASSETS) {
+    try {
+      const bytes = await readBytes(join(staticDir, name));
+      digest.update(name).update(bytes);
+    } catch {}
+  }
   return digest.digest("hex").slice(0, 20);
 }
 
@@ -86,6 +93,10 @@ function frontendGenerationBytes(
   const digest = createHash("sha256").update(shell);
   for (const name of FRONTEND_ASSET_NAMES)
     digest.update(name).update(assets.get(name) ?? "missing");
+  for (const name of OPTIONAL_VERSIONED_ASSETS) {
+    const bytes = assets.get(name);
+    if (bytes) digest.update(name).update(bytes);
+  }
   return digest.digest("hex").slice(0, 20);
 }
 
@@ -216,6 +227,7 @@ export class FrontendCache {
       this.htmlPath,
       this.iconsPath,
       ...FRONTEND_ASSET_NAMES.map((name) => join(this.staticDir, name)),
+      ...OPTIONAL_VERSIONED_ASSETS.map((name) => join(this.staticDir, name)),
       ...BRAND_ICON_NAMES.map((name) => join(this.staticDir, "brand", name)),
     ];
   }
@@ -249,6 +261,7 @@ export class FrontendCache {
     const assets = new Map<string, Uint8Array>();
     for (const name of [
       ...FRONTEND_ASSET_NAMES,
+      ...OPTIONAL_VERSIONED_ASSETS,
       ...BRAND_ICON_NAMES.map((name) => `brand/${name}`),
     ]) {
       // Invariant: A staged dist publish briefly renames files away: an
