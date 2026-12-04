@@ -304,7 +304,7 @@
 }
 #agent-list-foot .settings-label { display: none; }
 @media (min-width: 701px) {
-  #sidebar:not(.desktop-hidden) ~ :is(#main, #panes) #new-top { display: none; }
+  #sidebar:not(.desktop-hidden) ~ :is(#main, #panes, #pane-rail) #new-top { display: none; }
 }
 
 /* ---------- sidebar sections and actions ----------
