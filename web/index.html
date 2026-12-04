@@ -1310,12 +1310,12 @@
   #live-bar :is(.live-thinking-summary, .live-tool-body) { max-height: 30vh;
     overflow-y: auto; -webkit-user-select: text; user-select: text; }
     #composer, .composer-box { width: 100%; margin: 0; background: var(--input-bg);
-    border: 1px solid var(--input-border); border-radius: var(--radius-xl);
+    border: 1px solid var(--border); border-radius: var(--radius-xl);
     corner-shape: var(--corner-shape);
     padding: var(--space-2);
     display: flex; align-items: flex-end; gap: var(--space-3); position: relative;
     transition: border-color var(--motion-fast); }
-  #composer:focus-within, .composer-box:focus-within { border-color: var(--accent-dim); }
+  #composer:focus-within, .composer-box:focus-within { border-color: var(--border-strong); }
   #composer.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
   #input, .composer-input { flex: 1; border: 0; background: none; resize: none; outline: none;
     color: var(--text); font: inherit; max-height: 180px; padding: var(--space-3) 0; }
@@ -1375,7 +1375,7 @@
     #composer, .composer-box { padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
       gap: var(--space-2); align-items: flex-end;
       border-radius: 20px; } /* radius-check: allow half the one-line height */
-    #composer:focus-within, .composer-box:focus-within { border-color: var(--input-border); }
+    #composer:focus-within, .composer-box:focus-within { border-color: var(--border-strong); }
     #input, .composer-input { line-height: 1.35; padding: var(--space-2) 0; }
     #composer > :is(#attach, #send), .composer-box:not(#composer) button { margin-bottom: 1px; border-radius: 50%; }
   }

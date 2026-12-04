@@ -36,11 +36,11 @@
 }
 
 /* The main editor and live status share one card. */
-html:not([data-embed]) #composer-shell { --composer-border: var(--input-border); }
+html:not([data-embed]) #composer-shell { --composer-border: var(--border); }
 @media (min-width: 701px) {
   html:not([data-embed]) #composer-shell { container: composer / inline-size; }
 }
-#composer-shell:has(#composer:focus-within) { --composer-border: var(--accent-dim); }
+#composer-shell:has(#composer:focus-within) { --composer-border: var(--border-strong); }
 #composer-shell:has(#composer.dragover) { --composer-border: var(--accent); }
 html:not([data-embed]) #composer { display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
