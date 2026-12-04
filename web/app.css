@@ -111,7 +111,7 @@ button.badge:is(:hover, :focus-visible) { color: var(--text);
    keyboard-selected row is highlighted. Each menu keeps its own placement and
    open/closed display. */
 /* Continuous curvature on rounded surfaces; circles (50%) and capsules (999px) stay round. */
-:is(.btn, .icon-btn, .menu, .menu-item, .shell-surface, .theme-cards button, .report-comment-popover, .artifact-file-card, .live-panel-box) {
+:is(.btn, .icon-btn, .menu, .menu-item, .dialog, .settings-sheet, .settings-row-group, .settings-detail, .settings-sheet-close, .text-field, .shell-surface, .theme-cards button, .report-comment-popover, .artifact-file-card, .live-panel-box, .attach-chip, .thread-image, #composer > :is(#attach, #send), #model-trigger, .model-picker-option) {
   corner-shape: var(--corner-shape); }
 .menu { box-sizing: border-box; padding: var(--space-3); color: var(--text);
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg);
