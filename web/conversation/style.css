@@ -103,11 +103,8 @@ html[data-studio] #conv-status { display: none; }
 @media (forced-colors: active) {
   #conv-status.running { animation: none; }
 }
-/* subagent count pill, mirroring the sidebar .kids badge */
-#chip-kids:not(.on), #chip-queued:not(.on), #chip-state:not(.on) { display: none; }
-#chip-kids.on, #chip-queued.on, #chip-state.on { display: inline-flex; }
-#chip-kids { border: 0; min-width: 18px; padding: 0 var(--space-2); }
-#chip-kids .pico { display: none; }
+#chip-kids, #chip-queued:not(.on), #chip-state:not(.on) { display: none; }
+#chip-queued.on, #chip-state.on { display: inline-flex; }
 /* the last-turn state: a round warn badge holding one alert icon */
 #chip-state { width: 18px; padding: 0; }
 /* Refresh dots occupy a fixed slot below the title, never a gap between
@@ -327,7 +324,6 @@ button.agent { display: block; width: 100%; background: transparent;
   .shell-surface { width: 100%; max-width: none;
     max-height: calc(100dvh - var(--mobile-shell-height) - 112px);
     padding: var(--space-5); border-radius: 14px; }
-  #conv-titlebar #chip-kids { display: none; }
   .phone-list #main { visibility: hidden; }
   /* A crowded status bar shrinks the chip font on phones. */
   .status-bar-box .shell-chip, .status-bar-box .agent-chip { font-size: 0.6875rem; }
