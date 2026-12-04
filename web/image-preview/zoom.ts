@@ -97,8 +97,16 @@ export function installFrameZoom(
     viewport.append(reset);
   }
   const paint = () => {
-    const limitX = (frame.offsetWidth * (scale - 1)) / 2;
-    const limitY = (frame.offsetHeight * (scale - 1)) / 2;
+    const bottom = parseFloat(getComputedStyle(viewport).paddingBottom) || 0;
+    const viewportHeight = Math.max(0, viewport.clientHeight - bottom);
+    const limitX = Math.max(
+      0,
+      (frame.offsetWidth * scale - viewport.clientWidth) / 2,
+    );
+    const limitY = Math.max(
+      0,
+      (frame.offsetHeight * scale - viewportHeight) / 2,
+    );
     x = Math.max(-limitX, Math.min(limitX, x));
     y = Math.max(-limitY, Math.min(limitY, y));
     frame.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;

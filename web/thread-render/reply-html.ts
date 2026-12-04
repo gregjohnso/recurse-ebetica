@@ -104,18 +104,26 @@ function applyImagePolicy(
   }
   renderReferenceImages(tpl.content, state.currentConv?.id ?? null, backend);
   if (state.currentConv) linkFilePaths(tpl.content, state.currentConv.id);
-  if (backend.label) {
-    for (const anchor of tpl.content.querySelectorAll("a[href]")) {
-      const href = anchor.getAttribute("href")!;
-      try {
-        if (
-          href.startsWith("/") ||
-          new URL(href, location.href).origin === location.origin
-        )
-          anchor.setAttribute("href", resolveContentLink(backend, href));
-      } catch {
-        anchor.removeAttribute("href");
+  for (const anchor of tpl.content.querySelectorAll("a[href]")) {
+    const href = anchor.getAttribute("href")!;
+    const relative = !/^([a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(href);
+    try {
+      const parsed = new URL(href, location.href);
+      if (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.origin !== location.origin
+      ) {
+        anchor.setAttribute("target", "_blank");
+        anchor.setAttribute("rel", "noopener noreferrer");
+      } else if (
+        backend.label &&
+        !relative &&
+        (href.startsWith("/") || parsed.origin === location.origin)
+      ) {
+        anchor.setAttribute("href", resolveContentLink(backend, href));
       }
+    } catch {
+      anchor.removeAttribute("href");
     }
   }
   if (base !== undefined) linkPrReferences(tpl.content, base);

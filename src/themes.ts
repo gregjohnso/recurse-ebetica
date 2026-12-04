@@ -418,7 +418,7 @@ const familyFor = (name: string) =>
 export const themeDefaults = {
   theme: "Material Dark",
   dark: "Material Dark",
-  light: "GitHub Light",
+  light: "Studio Light",
 };
 export const defaultThemeCss = renderThemeCss(
   themePalettes.find((p) => p.name === themeDefaults.theme)!,

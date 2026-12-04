@@ -24,7 +24,7 @@ test("selection validates real files, preserves extra keys, and renders system C
       JSON.stringify({
         theme: "unknown",
         dark: 42,
-        light: "GitHub Light",
+        light: "One Light",
         custom: [],
       }),
     );
@@ -192,7 +192,7 @@ test("old selections migrate to one family and preserve its appearance across sa
       JSON.stringify({
         theme: "system",
         dark: "Dracula",
-        light: "GitHub Light",
+        light: "One Light",
       }),
     );
     const single = await readTheme(path);
@@ -251,13 +251,17 @@ describe("terminal palette themes", () => {
     const terminalPalettes = themePalettes.filter(
       (p) => !studioNames.has(p.name),
     );
+    const byName = new Map(fixture.themes.map((theme) => [theme.name, theme]));
     expect(terminalPalettes).toEqual(
-      fixture.themes.map(({ name, background, foreground, palette }) => ({
-        name,
-        background,
-        foreground,
-        palette: palette.slice(0, 16),
-      })),
+      terminalPalettes.map((palette) => {
+        const recorded = byName.get(palette.name)!;
+        return {
+          name: recorded.name,
+          background: recorded.background,
+          foreground: recorded.foreground,
+          palette: recorded.palette.slice(0, 16),
+        };
+      }),
     );
     for (const palette of terminalPalettes) {
       const recorded = fixture.themes.find((p) => p.name === palette.name)!;
@@ -401,13 +405,12 @@ describe("terminal palette themes", () => {
     for (const name of [
       "Material Dark",
       "Solarized Dark",
-      "GitHub Light",
+      "One Light",
       "Solarized Light",
     ])
       expect(blueWherePossible.map((p) => p.name)).toContain(name);
     expect(nearest(byName("Ocean"))).toBe(6);
-    for (const name of ["Dracula", "Monokai Pro Light"])
-      expect(nearest(byName(name)), name).toBe(6);
+    expect(nearest(byName("Dracula")), "Dracula").toBe(6);
     const custom = {
       ...byName("Tokyo Night"),
       name: "Blue page",

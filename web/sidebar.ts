@@ -49,6 +49,7 @@ import { openArtifactLink } from "./artifacts/pane.js";
 import { guardLeaveComments } from "./comments.js";
 import {
   deferImageVisitSelectionHistory,
+  openPhoneAgentList,
   phoneNavigation,
   phoneListEntry,
   syncPhoneSelection,
@@ -1392,8 +1393,8 @@ const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
 menuBtn.onclick = () => {
   if (phoneNavigation()) {
-    if (!phoneListEntry() && guardLeaveComments(() => history.back()))
-      history.back();
+    if (!phoneListEntry() && guardLeaveComments(() => openPhoneAgentList()))
+      openPhoneAgentList();
     return;
   }
   const hidden = sidebar.classList.toggle("desktop-hidden");

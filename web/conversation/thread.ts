@@ -335,7 +335,7 @@ export function prepareOperatorSendScroll(recipient: string | null): void {
   const conv = state.currentConv;
   if (recipient && conv?.id === recipient) {
     if (["running", "interrupting"].includes(conv.status))
-      holdQueuedSend(recipient);
+      scrollThreadToBottom();
     else pinOperatorSend(recipient);
   }
 }
@@ -361,39 +361,6 @@ export function pinOperatorSend(conversation: string): void {
   };
   applySendPin();
   modelStep("ViewportHolds", "Send", "thread");
-}
-/**
- * A send queued behind a running turn keeps the reader's view: their topmost
- * row is held in place, as on returning to a thread, until they scroll.
- */
-function holdQueuedSend(conversation: string): void {
-  if (conversation !== toolDetailConversation) return;
-  modelStep("ViewportHolds", "QueuedSend", "thread");
-  if (threadScrolledByReader()) releaseBottomFollow();
-  disclosureHold = null;
-  // Invariant: Writing the current offset ends a running smooth jump.
-  writeThreadScroll(scrollEl.scrollTop);
-  const pin = sendPin;
-  // Invariant: A queued send freezes the current view, even before the first
-  // send reaches the top or its stored row arrives.
-  if (pin?.conversation === conversation && pin.held) {
-    pin.frozenTop = scrollEl.scrollTop;
-    return;
-  }
-  const top = scrollEl.getBoundingClientRect().top;
-  const rows = [...msgsEl.querySelectorAll<HTMLElement>("[data-row-id]")];
-  const row =
-    rows.find((element) => element.getBoundingClientRect().bottom > top) ??
-    rows.at(-1);
-  if (!row?.dataset.rowId) return;
-  bottomFollowConversation = null;
-  cancelThreadBottom();
-  viewportHold = {
-    conversation,
-    row: row.dataset.rowId,
-    offset: row.getBoundingClientRect().top - top,
-    revealed: true,
-  };
 }
 /** Only reader input releases a pin, never an offset clamped by a reflow. */
 const pinHeld = () =>

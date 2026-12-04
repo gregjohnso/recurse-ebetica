@@ -302,6 +302,57 @@
 .explorer:has(.report-sendbar.on) {
   padding-bottom: 0;
 }
+.pane-body:has(> .explorer > .files-detail > .image-zoom-viewport) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) > .explorer-filebar {
+  flex: none;
+}
+.explorer > .files-detail:has(> .image-zoom-viewport) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.explorer > .files-detail > .image-zoom-viewport {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+}
+.explorer .image-zoom-viewport .files-image-frame {
+  --image-aspect: 1;
+  width: min(100cqw, calc(100cqh * var(--image-aspect)));
+}
+.explorer .image-zoom-viewport .files-image {
+  width: 100%;
+  max-height: none;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) > .report-comments {
+  min-height: 0;
+  max-height: 40%;
+  overflow: auto;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport)
+  > .report-comments
+  > .report-comment {
+  flex: none;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) .report-sendbar {
+  flex: none;
+  position: static;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3);
+}
 @media (min-width: 701px) {
   .file-tab .explorer-back {
     display: none;
