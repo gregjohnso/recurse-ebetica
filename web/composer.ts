@@ -1277,6 +1277,11 @@ export function startNewAgent(backendLabel = "", tags?: string[]): void {
 const newTop = $<HTMLButtonElement>("#new-top")!;
 newTop.hidden = sharedTrees !== null;
 newTop.onclick = () => startNewAgent();
+const newSide = $<HTMLButtonElement>("#new-side");
+if (newSide) {
+  newSide.hidden = sharedTrees !== null;
+  newSide.onclick = () => startNewAgent();
+}
 
 sendEl.onclick = (event: MouseEvent) => {
   // Invariant: A long-press only peeked at the tip; it must neither send nor

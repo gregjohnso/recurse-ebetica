@@ -260,7 +260,7 @@
   .tree-section-toggle { min-height: 32px; align-items: center; }
   #brand #settings-btn { width: 44px; height: 44px; padding: 0; border: 0;
     justify-content: center; color: var(--text); }
-  #brand #settings-btn .settings-label, #sidebar-foot { display: none; }
+  #brand #settings-btn .settings-label, #sidebar-foot, #new-side { display: none; }
 }
 @media (pointer: coarse) {
   #agent-list { scrollbar-width: auto; }
@@ -294,11 +294,18 @@
 #agent-list-foot { flex: none; display: flex; align-items: center; gap: var(--space-1);
   padding: var(--space-1) var(--space-3); border-top: 0; }
 #agent-list-foot:not(:has(> button)) { display: none; }
-#agent-list-foot > #settings-btn { width: 44px; height: 44px; min-height: 44px;
-  padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted);
-  align-items: center; justify-content: center; }
-@media (hover: hover) { #agent-list-foot > #settings-btn:hover { color: var(--accent); background: var(--panel-2); } }
+#agent-list-foot > :is(#new-side, #settings-btn) { width: 44px; height: 44px; min-height: 44px;
+  padding: 0; border: 0; border-radius: 8px; corner-shape: var(--corner-shape);
+  background: transparent; color: var(--muted); cursor: pointer;
+  display: flex; align-items: center; justify-content: center; }
+#agent-list-foot > #new-side[hidden] { display: none; }
+@media (hover: hover) {
+  #agent-list-foot > :is(#new-side, #settings-btn):hover { color: var(--accent); background: var(--panel-2); }
+}
 #agent-list-foot .settings-label { display: none; }
+@media (min-width: 701px) {
+  #sidebar:not(.desktop-hidden) ~ :is(#main, #panes) #new-top { display: none; }
+}
 
 /* ---------- sidebar sections and actions ----------
    Section headers fold their rows; row and section buttons stay hidden until

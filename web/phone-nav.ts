@@ -110,7 +110,7 @@ function sync(): void {
   settings.classList.toggle("icon-btn", active);
   settings.classList.toggle("lg", active);
   if (active) listActions.append(settings);
-  else $("#agent-list-foot")!.prepend(settings);
+  else $("#new-side")!.after(settings);
   dispatchEvent(new Event("recurse:phone-view"));
 }
 function seed(): void {
