@@ -241,9 +241,9 @@ dialog.dialog { color: var(--text); }
 .resize-grip { position: absolute; top: 0; height: 100%; width: 9px; z-index: calc(var(--z-chrome) + 1);
   cursor: col-resize; }
 .resize-grip.sb { right: -3px; }   /* sidebar: mostly over its own edge */
-html[data-studio] .resize-grip.sb { right: calc(-1 * var(--content-inset));
-  width: calc(var(--content-inset) + 4px); }
-html[data-studio] .resize-grip.sb::after { left: 50%; }
+html[data-studio] .resize-grip.sb { right: calc(-1 * var(--content-inset) - 3px);
+  width: 8px; }
+html[data-studio] .resize-grip::after { display: none; }
 .resize-grip.pn { left: -4px; }    /* panes: sits over its left border */
 /* The grip stays 9px wide to grab; it highlights as a 1px line on the
    first pixel column of the window to its right. Like window dividers, it
