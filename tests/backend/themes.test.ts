@@ -8,6 +8,7 @@ import {
   contrast,
   generatePaletteColors,
   generateTheme,
+  studioPalettes,
   themePalettes,
   readTheme,
   readThemeSettings,
@@ -242,10 +243,15 @@ describe("terminal palette themes", () => {
       "Catppuccin Frappé",
       "Palenight",
       "Ocean",
+      "Studio Dark",
     ]);
   });
   test("reproduces the recorded Pi generator output and palette inputs", () => {
-    expect(themePalettes).toEqual(
+    const studioNames = new Set(studioPalettes.map((p) => p.name));
+    const terminalPalettes = themePalettes.filter(
+      (p) => !studioNames.has(p.name),
+    );
+    expect(terminalPalettes).toEqual(
       fixture.themes.map(({ name, background, foreground, palette }) => ({
         name,
         background,
@@ -253,7 +259,7 @@ describe("terminal palette themes", () => {
         palette: palette.slice(0, 16),
       })),
     );
-    for (const palette of themePalettes) {
+    for (const palette of terminalPalettes) {
       const recorded = fixture.themes.find((p) => p.name === palette.name)!;
       const { colors, appearance } = generatePaletteColors(palette);
       expect(String(appearance)).toBe(recorded.appearance);

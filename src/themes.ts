@@ -11,6 +11,7 @@ import {
   parseColor,
 } from "@earendil-works/pi-tui";
 import builtins from "./themes/palettes.json";
+import studio from "./themes/studio.json";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,6 +21,7 @@ export interface ThemePalette {
   background: string;
   foreground: string;
   palette: string[];
+  tokens?: Record<string, string>;
   css?: string;
 }
 export const MAX_THEME_CSS_LENGTH = 50_000;
@@ -45,7 +47,40 @@ const { generateSystemThemeColors, wcagContrast, terminalAppearance } =
       second: ReturnType<typeof colorToRgb>,
     ) => number;
   };
-export const themePalettes: ThemePalette[] = builtins.themes;
+function studioVariant(
+  base: ThemePalette,
+  name: string,
+  spec: {
+    palette4: string;
+    palette12: string;
+    tokens: Record<string, string>;
+  },
+): ThemePalette {
+  const palette = [...base.palette];
+  palette[4] = spec.palette4;
+  palette[12] = spec.palette12;
+  return {
+    ...base,
+    name,
+    palette,
+    tokens: { ...base.tokens, ...spec.tokens },
+  };
+}
+
+/** Built-in designed palettes: Studio families plus Jobwatch TUI. */
+export const studioPalettes: ThemePalette[] = [
+  ...studio.themes,
+  ...studio.variants.flatMap((variant) => [
+    studioVariant(studio.themes[0]!, `${variant.label} Dark`, variant.dark),
+    studioVariant(studio.themes[1]!, `${variant.label} Light`, variant.light),
+  ]),
+  ...studio.singles,
+];
+
+export const themePalettes: ThemePalette[] = [
+  ...builtins.themes,
+  ...studioPalettes,
+];
 
 /** Expose Pi roles; terminal-default text uses the palette foreground. */
 export function generatePaletteColors(palette: ThemePalette) {
@@ -245,6 +280,31 @@ export function generateTheme(palette: ThemePalette): Record<string, string> {
     }
     tokens.muted = mix(c.muted!, text, high);
   }
+  const warnTone = colorToOklch(parseColor(tokens.warn!));
+  let codeText = tokens.warn!;
+  for (let step = 0; step <= 0.45 && !readable(codeText); step += 0.01) {
+    codeText = colorToHex(
+      oklchColor(
+        Math.max(
+          0,
+          Math.min(1, warnTone.l + (appearance === "dark" ? step : -step)),
+        ),
+        warnTone.c,
+        warnTone.h,
+      ),
+    );
+  }
+  if (!readable(codeText)) {
+    let low = 0,
+      high = 1;
+    for (let i = 0; i < 16; i++) {
+      const middle = (low + high) / 2;
+      if (readable(mix(codeText, text, middle))) high = middle;
+      else low = middle;
+    }
+    codeText = mix(codeText, text, high);
+  }
+  tokens["code-text"] = codeText;
   Object.assign(tokens, {
     "accent-dim": mix(c.borderAccent!, bg, 0.3),
     "accent-hover": mix(c.accent!, text, 0.12),
@@ -266,9 +326,71 @@ export function generateTheme(palette: ThemePalette): Record<string, string> {
   return tokens;
 }
 
+/** Layout tokens from web/theme.css that custom palettes may override. */
+const LAYOUT_COLOR_TOKENS = [
+  "input-bg",
+  "input-border",
+  "row-hover",
+  "row-selected",
+  "row-selected-inactive",
+  "row-selected-border",
+  "rail-btn-bg",
+  "rail-btn-border",
+  "row-cursor",
+  "shell-bg",
+  "frame-bg",
+  "frame-border",
+  "pane-border",
+  "content-border",
+];
+const LENGTH_TOKENS = [
+  "radius-sm",
+  "radius-md",
+  "radius-lg",
+  "radius-xl",
+  "focus-width",
+  "content-inset",
+  "content-radius",
+  "icon-radius",
+];
+const FONT_TOKENS = ["font-sans", "font-mono"];
+const HEX = /^#[\da-f]{6}(?:[\da-f]{2})?$/i;
+const LENGTH = /^(?:0|\d{1,3}(?:\.\d+)?px)$/;
+const FONT_STACK = /^[\w\s,"'-]{1,200}$/;
+
+/** Generated tokens with the palette's overrides applied. */
+export function themeTokens(palette: ThemePalette): Record<string, string> {
+  return { ...generateTheme(palette), ...palette.tokens };
+}
+
+/** Why a custom palette's token overrides are invalid, or "". */
+function tokensProblem(tokens: unknown): string {
+  if (tokens === undefined) return "";
+  if (!tokens || typeof tokens !== "object" || Array.isArray(tokens))
+    return "tokens must be an object";
+  const colors = new Set([
+    ...Object.keys(generateTheme(themePalettes[0]!)),
+    ...LAYOUT_COLOR_TOKENS,
+  ]);
+  colors.delete("color-scheme");
+  for (const [key, value] of Object.entries(tokens)) {
+    const pattern = LENGTH_TOKENS.includes(key)
+      ? LENGTH
+      : FONT_TOKENS.includes(key)
+        ? FONT_STACK
+        : colors.has(key)
+          ? HEX
+          : null;
+    if (!pattern) return `unknown token ${key}`;
+    if (typeof value !== "string" || !pattern.test(value))
+      return `invalid value for ${key}`;
+  }
+  return "";
+}
+
 /** Render one early, deterministic CSS override. */
 export function renderThemeCss(palette: ThemePalette): string {
-  return `:root{${Object.entries(generateTheme(palette))
+  return `:root{${Object.entries(themeTokens(palette))
     .map(
       ([key, value]) => `${key === "color-scheme" ? key : `--${key}`}:${value}`,
     )
@@ -283,6 +405,11 @@ export const themeFamilies = [
   ["Gruvbox Dark", "Gruvbox Light", "Gruvbox"],
   ["Nord", "Nord Light", "Nord"],
   ["Catppuccin Frappé", "Catppuccin Latte", "Catppuccin"],
+  ["Studio Dark", "Studio Light", "Studio"],
+  ["Studio Steel Dark", "Studio Steel Light", "Studio Steel"],
+  ["Studio Teal Dark", "Studio Teal Light", "Studio Teal"],
+  ["Studio Terracotta Dark", "Studio Terracotta Light", "Studio Terracotta"],
+  ["Studio Monochrome Dark", "Studio Monochrome Light", "Studio Monochrome"],
 ] as const;
 const familyFor = (name: string) =>
   themeFamilies.find(([dark, light]) => name === dark || name === light);
@@ -297,7 +424,7 @@ export const defaultThemeCss = renderThemeCss(
   themePalettes.find((p) => p.name === themeDefaults.theme)!,
 );
 const choice = (palette: ThemePalette) => {
-  const tokens = generateTheme(palette);
+  const tokens = themeTokens(palette);
   return {
     name: palette.name,
     css: renderThemeCss(palette),
@@ -335,6 +462,8 @@ function selection(raw: Record<string, unknown>, problems: string[]) {
     ? raw.custom
     : []
   ).entries()) {
+    if (studioPalettes.some((palette) => Bun.deepEquals(palette, entry)))
+      continue;
     const name = typeof entry?.name === "string" ? entry.name.trim() : "";
     const label = `Custom theme ${name || `#${index + 1}`}`;
     const colours = [
@@ -358,7 +487,7 @@ function selection(raw: Record<string, unknown>, problems: string[]) {
                   (typeof entry.css !== "string" ||
                     entry.css.length > MAX_THEME_CSS_LENGTH)
                 ? `css must be a string of at most ${MAX_THEME_CSS_LENGTH} characters`
-                : "";
+                : tokensProblem(entry.tokens);
     if (reason) {
       problems.push(`${label}: ${reason}.`);
       continue;
@@ -368,6 +497,7 @@ function selection(raw: Record<string, unknown>, problems: string[]) {
       background: entry.background,
       foreground: entry.foreground,
       palette: entry.palette,
+      ...(entry.tokens === undefined ? {} : { tokens: { ...entry.tokens } }),
       ...(entry.css === undefined ? {} : { css: entry.css }),
     };
     try {

@@ -26,6 +26,7 @@ export const APP_CSS_SOURCES = [
   "web/theme.css",
   "web/panes/powerbar.css",
   "web/app.css",
+  "web/tui.css",
 ] as const;
 
 /** Copy browser assets under their public names and assemble the shell CSS. */
@@ -38,6 +39,12 @@ export async function copyFrontendAssets(
   await cp(join(webDir, "brand"), join(outputDir, "brand"), {
     recursive: true,
   });
+  for (const fontDir of ["inter", "mono"]) {
+    await rm(join(outputDir, fontDir), { recursive: true, force: true });
+    await cp(join(webDir, fontDir), join(outputDir, fontDir), {
+      recursive: true,
+    });
+  }
   for (const name of await readdir(webDir))
     if (name.endsWith(".css"))
       await copyFile(join(webDir, name), join(outputDir, name));

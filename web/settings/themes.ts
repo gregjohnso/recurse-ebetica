@@ -12,10 +12,16 @@ const themeColor = document.querySelector<HTMLMetaElement>(
   'meta[name="theme-color"]',
 );
 function syncThemeColor(): void {
-  if (!themeColor) return;
-  themeColor.content = getComputedStyle(document.documentElement)
-    .getPropertyValue("--bg")
-    .trim();
+  const style = getComputedStyle(document.documentElement);
+  const bg =
+    style.getPropertyValue("--frame-bg").trim() ||
+    style.getPropertyValue("--bg").trim();
+  if (themeColor) themeColor.content = bg;
+  const sans = style.getPropertyValue("--font-sans").trim();
+  document.documentElement.toggleAttribute(
+    "data-tui",
+    /^["']?(?:Monaco|Menlo|JetBrains Mono)["']?\b/i.test(sans),
+  );
 }
 syncThemeColor();
 matchMedia("(prefers-color-scheme: light)").addEventListener(
