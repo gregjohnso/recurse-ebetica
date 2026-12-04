@@ -12,7 +12,8 @@
 .explorer-row { --explorer-depth: 0; display: flex; align-items: center; gap: var(--space-1);
   box-sizing: border-box; min-height: 24px; padding-right: var(--space-2);
   padding-left: calc(var(--space-2) + var(--explorer-depth) * 14px); /* space-check: allow */
-  border: 1px solid transparent; border-radius: var(--radius-sm); cursor: pointer; white-space: nowrap;
+  border: 1px solid transparent; border-radius: var(--radius-md);
+  corner-shape: var(--corner-shape); cursor: pointer; white-space: nowrap;
   -webkit-user-select: none; user-select: none; }
 @media (hover: hover) { .explorer-row:not(.selected):not(.explorer-note):hover { background: var(--row-hover); } }
 .explorer-row.selected { background: var(--row-selected-inactive); }
