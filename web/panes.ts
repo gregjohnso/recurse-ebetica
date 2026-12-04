@@ -1027,8 +1027,6 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
     "|" +
     !!dock?.visible(CHAT) +
     "|" +
-    (dock?.active() ?? "") +
-    "|" +
     [...phoneTabs.keys()].join(",") +
     "|" +
     phoneTab;
@@ -1047,17 +1045,19 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
   fabEl.setAttribute("aria-label", fabLabel);
 
   const railPanels = $("#pane-rail-panels")!;
+  const activeRail = railPanels.contains(document.activeElement)
+    ? (document.activeElement as HTMLElement)
+    : null;
+  const refocusId = activeRail?.id || null;
+  const refocusPane = activeRail?.dataset.pane || null;
   railPanels.innerHTML = "";
   if (dock && !mobile) railPanels.appendChild(chatButton());
-  const activeDockId = dock?.active() ?? null;
   for (const p of avail) {
     const b = document.createElement("button");
     const attention = artifactsAttention && p.id === ARTIFACTS_PANE_ID;
-    const focused = dock ? activeDockId === p.id : open.has(p.id);
     b.className =
       "rail-btn" +
       (open.has(p.id) ? " active" : "") +
-      (focused ? " focused" : "") +
       (attention ? " attention" : "");
     b.dataset.pane = p.id;
     const badge = badges.get(p.id) || "";
@@ -1078,6 +1078,16 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
     b.onclick = () => togglePane(p.id);
     railPanels.appendChild(b);
   }
+  if (refocusId)
+    railPanels
+      .querySelector<HTMLElement>(`#${CSS.escape(refocusId)}`)
+      ?.focus({ preventScroll: true });
+  else if (refocusPane)
+    railPanels
+      .querySelector<HTMLElement>(
+        `.rail-btn[data-pane="${CSS.escape(refocusPane)}"]`,
+      )
+      ?.focus({ preventScroll: true });
 
   const panelItems = $("#pane-menu-panels")!;
   panelItems.innerHTML = "";
@@ -1296,10 +1306,8 @@ addEventListener("recurse:show-chat", (event) => {
 /** The rail's Chat button: opens or brings forward the chat panel. */
 function chatButton(): HTMLButtonElement {
   const shown = !!dock?.visible(CHAT);
-  const focused = dock?.active() === CHAT;
   const b = document.createElement("button");
-  b.className =
-    "rail-btn" + (shown ? " active" : "") + (focused ? " focused" : "");
+  b.className = "rail-btn" + (shown ? " active" : "");
   b.id = "chat-btn";
   b.title = "Chat";
   b.setAttribute("aria-label", "Chat");
