@@ -361,7 +361,9 @@ export const tests: BrowserTest[] = [
       ).join("\n\n") +
       "\n\n| column | value |\n| --- | --- |\n| wide | " +
       "cell-".repeat(120) +
-      " |";
+      " |\n\n| c1 | c2 | c3 | c4 | c5 | c6 | c7 | c8 |\n" +
+      "| --- | --- | --- | --- | --- | --- | --- | --- |\n" +
+      "| short1 | short2 | short3 | short4 | short5 | short6 | short7 | short8 |";
     const thread = {
       id: "main",
       title: "Mobile shell agent",
@@ -461,6 +463,14 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction(
       "!document.querySelector('#messages').classList.contains('stale')",
     );
+    const wrappedTable = page
+      .locator("#messages .content .table-scroll")
+      .first();
+    expect(
+      await wrappedTable.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+    ).toBeTrue();
     const table = page.locator("#messages .content .table-scroll").last();
     const tableMetrics = await table.evaluate((element) => {
       const browser = globalThis as any;
@@ -750,7 +760,7 @@ export const tests: BrowserTest[] = [
     ).toEqual({ inert: false, aria: null });
     const desktopTable = desktopPage
       .locator("#messages .content .table-scroll")
-      .last();
+      .first();
     expect(
       await desktopTable.evaluate(
         (element) => element.scrollWidth <= element.clientWidth,
