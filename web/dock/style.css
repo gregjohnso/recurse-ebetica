@@ -95,7 +95,7 @@ body.pointer-held #dock .dv-sash:not(.disabled):hover::after { background: trans
 #dock .dv-tab.dv-inactive-tab:hover,
 #dock .dv-groupview.dv-inactive-group .dv-tab:hover {
   background-color: color-mix(in srgb, var(--text) 10%, transparent); }
-body:has(#sidebar:focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-active-tab {
+body:has(:is(#sidebar, #pane-rail):focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-active-tab {
   background-color: var(--dock-tab); color: var(--muted); }
 #dock .dv-default-tab { gap: 0; min-width: 0; }
 #dock .dv-default-tab-content { min-width: 0; overflow: hidden; text-overflow: ellipsis;
