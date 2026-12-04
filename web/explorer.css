@@ -1,5 +1,6 @@
 /* Explorer owns its lazy tree, bounded file preview and filename results. */
-.pane-body[data-pane="explorer"] {
+.pane-body[data-pane="explorer"],
+.pane-body:has(> .explorer) {
   padding: 0;
 }
 .explorer {
@@ -173,7 +174,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3);
+  padding: var(--space-1) var(--space-3);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
@@ -215,8 +216,8 @@
 .explorer-filebar .explorer-back,
 .explorer-download {
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
 }
 .explorer-filebar .html-file-modes {
   flex: none;
