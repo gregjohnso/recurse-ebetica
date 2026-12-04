@@ -753,12 +753,12 @@ export const tests: BrowserTest[] = [
       const composer = desktop.locator("#composer");
       await browserExpect(composer).toHaveCSS(
         "border-top-color",
-        (await themeColors(desktop, dark!["input-border"]!))[0]!,
+        (await themeColors(desktop, dark!.border!))[0]!,
       );
       await desktop.locator("#input").click();
       await browserExpect(composer).toHaveCSS(
         "border-top-color",
-        (await themeColors(desktop, dark!["accent-dim"]!))[0]!,
+        (await themeColors(desktop, dark!["border-strong"]!))[0]!,
       );
       expect(
         await style(
