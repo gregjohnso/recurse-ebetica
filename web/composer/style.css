@@ -158,16 +158,16 @@
 #model-row { display: none; min-width: 0; }
 #model-row.on { display: flex; }
 #model-trigger { display: inline-flex; align-items: center; justify-content: center;
-  width: calc(16ch + 3 * var(--space-2)); max-width: 100%; min-height: 28px;
-  gap: var(--space-2); padding: 0 var(--space-2); border: 0;
-  border-radius: 999px; color: var(--text); white-space: nowrap;
-  background: color-mix(in srgb, var(--text) 7%, var(--panel-2));
+  max-width: 100%; min-height: 28px;
+  gap: var(--space-2); padding: 0 var(--space-3); border: 0;
+  border-radius: var(--radius-md); color: var(--muted); white-space: nowrap;
+  background: transparent;
   font: inherit; cursor: pointer; }
 #model-trigger:is(:focus-visible, :active, [aria-expanded="true"]) {
-  box-shadow: inset 0 0 0 1px var(--muted); }
+  background: var(--panel-2); color: var(--text); }
 #model-trigger:focus-visible { outline: 2px solid var(--accent-dim); }
 @media (hover: hover) {
-  #model-trigger:hover { box-shadow: inset 0 0 0 1px var(--muted); }
+  #model-trigger:hover { background: var(--panel-2); color: var(--text); }
 }
 #model-trigger.pending .model-name { font-weight: 700; }
 #model-trigger .model-name { max-width: 9ch; overflow: hidden; text-overflow: ellipsis; }
@@ -345,26 +345,19 @@ width: min(300px, calc(100vw - 16px)); }
 #composer #downgrade-chip[hidden] { display: none; }
 @media (max-width: 700px) {
   html:not([data-embed]) #composer {
-    row-gap: var(--space-5); padding-bottom: var(--space-3);
-    & #input { grid-column: 1 / -1; padding-inline: var(--space-3); }
-    & > :is(#attach, #send) { grid-row: 2; margin: 0; align-self: center; }
-    & #conv-controls { grid-column: 2; align-self: center; }
-    /* Larger buttons need less room around their extended hit areas. */
-    @media (width >= 360px) {
-      row-gap: var(--space-3);
-      & #input { padding-block-end: 0; }
-      & #conv-controls { margin-inline-end: var(--space-5); }
-    }
+    padding: var(--space-2);
+    gap: var(--space-2);
+    align-items: end;
+    & #input { grid-area: 1 / 2; align-self: center; padding: var(--space-2) var(--space-1); }
+    & > :is(#attach, #send) { grid-row: 1; margin: 0; align-self: end; }
+    & > #attach { grid-column: 1; }
+    & > #send { grid-column: 3; }
+    & #conv-controls { grid-area: 2 / 1 / auto / -1; align-self: center; }
   }
-  /* Phone Attach and Send are larger; Send is the largest, frequent target.
-     Desktop side-conversation frames are narrow but keep desktop controls;
-     below 360 px the row keeps 28 px buttons so the model name stays whole. */
   @media (width >= 360px) {
     html:not([data-embed]) #composer {
       & > :is(#attach, #send) { --composer-button-size: 36px; border-radius: 10px; }
-      & > #send { --composer-button-size: 40px; }
       & > :is(#attach, #send) > svg { width: 20px; height: 20px; }
-      & > #send > svg { width: 22px; height: 22px; }
     }
   }
 }

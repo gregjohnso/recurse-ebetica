@@ -193,9 +193,9 @@ button.agent { display: block; width: 100%; background: transparent;
 /* The title-bar fade shows only while content continues under the bar.
    Overlap by 2px so fractional dock heights never open a 1px subpixel seam. */
 #topbar::after { content: ""; position: absolute; left: 0; right: 0;
-  height: 28px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
+  height: 36px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
   top: calc(100% - 2px); z-index: var(--z-chrome);
-  background: linear-gradient(var(--bg) 0 4px, transparent); }
+  background: linear-gradient(var(--bg) 0 8px, color-mix(in srgb, var(--bg) 72%, transparent) 18px, transparent); }
 #topbar:has(~ #scroll.content-above)::after { opacity: 1; }
 /* An open phone pane covers the thread: the title bar meets its bar at a
    hard line, never the thread's fade. */

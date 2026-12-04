@@ -352,9 +352,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 #pane-rail .rail-btn.active, #pane-rail #takeover-btn.on.active { color: var(--text);
   border-color: transparent; background: var(--row-selected-inactive); }
 .rail-btn { display: flex; font: 600 0.84375rem/1 var(--font-sans); }
-.rail-btn .rail-count { position: absolute; inset-inline-end: -4px; bottom: -4px;
+.rail-btn .rail-count { position: absolute; inset-inline-end: -2px; bottom: -4px;
   min-width: 15px; height: 14px; padding: 0 var(--space-2); border-color: var(--count-border);
-  background: var(--count-bg); color: var(--count-text); box-shadow: 0 0 0 2px var(--panel); }
+  background: var(--count-bg); color: var(--count-text); box-shadow: 0 0 0 2px var(--frame-bg); }
 .rail-btn:focus-visible .rail-count, .rail-btn.active .rail-count { background: var(--count-bg-active); border-color: var(--count-border-active); color: var(--count-text-active); }
 @media (hover: hover) { .rail-btn:hover .rail-count { background: var(--count-bg-active); border-color: var(--count-border-active); color: var(--count-text-active); } }
 #pane-rail .rail-btn.attention { border-color: var(--accent); }
