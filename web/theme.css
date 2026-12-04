@@ -49,8 +49,10 @@
   /* Layout surfaces a custom theme may override with its own colours. */
   --input-bg: var(--panel-2);
   --input-border: var(--border);
-  --row-selected: var(--panel-2);
-  --row-selected-border: var(--border-strong);
+  --row-hover: color-mix(in oklab, var(--panel-2) 70%, var(--panel));
+  --row-selected-inactive: color-mix(in oklab, var(--muted) 18%, var(--panel));
+  --row-selected: color-mix(in oklab, var(--accent) 24%, var(--panel));
+  --row-selected-border: transparent;
   --rail-btn-bg: var(--panel-2);
   --rail-btn-border: var(--border);
   --row-cursor: var(--accent);

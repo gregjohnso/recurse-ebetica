@@ -763,14 +763,28 @@ export const tests: BrowserTest[] = [
       expect(
         await style(
           desktop,
+          ".agent.selected",
+          "backgroundColor",
+          "borderTopColor",
+        ),
+      ).toEqual([
+        (await themeColors(desktop, dark!["row-selected-inactive"]!))[0],
+        "rgba(0, 0, 0, 0)",
+      ]);
+      await desktop.locator(".agent.selected").click();
+      expect(
+        await style(
+          desktop,
           ".agent.cursor",
+          "backgroundColor",
           "borderTopWidth",
           "borderTopColor",
           "outlineStyle",
         ),
       ).toEqual([
+        (await themeColors(desktop, dark!["row-selected"]!))[0],
         "1px",
-        (await themeColors(desktop, dark!["accent-dim"]!))[0],
+        (await themeColors(desktop, dark!["row-cursor"]!))[0],
         "none",
       ]);
       const [bodyColor] = await style(

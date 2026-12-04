@@ -978,7 +978,9 @@ button.settings-row:hover:not(:disabled) { background-color: color-mix(in srgb, 
 .section-actions, .row-actions { display: none; position: absolute; inset-block: 0; right: 0;
   z-index: var(--z-raised); align-items: center; gap: var(--space-1);
   padding-inline: var(--space-2) var(--space-3); border-radius: inherit; background: var(--panel); }
-.row-actions { inset-block: 2px; right: 2px; background: var(--panel-2); }
+.row-actions { inset-block: 2px; right: 2px; background: var(--row-hover); }
+.agent.selected .row-actions { background: var(--row-selected-inactive); }
+:where(#agent-list:focus-within) .agent.selected .row-actions { background: var(--row-selected); }
 .row-actions .icon-btn { width: 24px; height: 24px; }
 @media (hover: hover) {
   .tree-section-header:hover .section-actions, .agent:hover .row-actions { display: inline-flex; }

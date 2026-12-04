@@ -89,7 +89,7 @@
   #agent-list::-webkit-scrollbar-thumb { background: var(--muted);
     border-radius: var(--radius-sm); border: 2px solid var(--panel); }
   #agent-list::-webkit-scrollbar-thumb:hover { background: var(--accent-dim); }
-  .agent { min-height: var(--row-height); padding: var(--space-2) var(--space-3); margin: 1px 0; border-radius: var(--radius-md); cursor: pointer;
+  .agent { min-height: var(--row-height); padding: var(--space-2) var(--space-3); margin: 1px 0; border-radius: var(--radius-sm); cursor: pointer;
     border: 1px solid transparent;
     /* keep vertical list scrolling native, but hand horizontal swipes to JS
        (swipe-to-dismiss) so preventDefault there doesn't fight the scroll */
@@ -142,9 +142,11 @@
   .swipe-action:is([data-action="Pin"], [data-action="Unpin"]) .swipe-action-icon { background: var(--warn); }
   .swipe-action:is([data-action="Archive"], [data-action="Unarchive"]) .swipe-action-icon {
     background: color-mix(in srgb, var(--accent) 55%, var(--danger)); }
-  @media (hover: hover) { .agent:hover { background: var(--panel-2); } }
-  .agent.selected { background: var(--row-selected); border-color: var(--row-selected-border); }
-  .agent.cursor { border-color: var(--row-cursor); }
+  @media (hover: hover) { .agent:not(.selected):hover { background: var(--row-hover); } }
+  .agent.selected { background: var(--row-selected-inactive); border-color: var(--row-selected-border); }
+  :where(#agent-list:focus-within) .agent.selected { background: var(--row-selected); }
+  :where(#agent-list:focus-within) .agent.selected .title { color: var(--text-strong); }
+  :where(#agent-list:focus-within) .agent.cursor, .agent.draft-row { border-color: var(--row-cursor); }
   /* Spec: compact sidebar overrides apply only on phones. */
   @media (max-width: 700px) {
   :root { font-size: 100%; }

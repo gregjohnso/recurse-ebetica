@@ -328,7 +328,9 @@ export function generateTheme(palette: ThemePalette): Record<string, string> {
 const LAYOUT_COLOR_TOKENS = [
   "input-bg",
   "input-border",
+  "row-hover",
   "row-selected",
+  "row-selected-inactive",
   "row-selected-border",
   "rail-btn-bg",
   "rail-btn-border",
