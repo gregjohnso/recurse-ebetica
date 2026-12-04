@@ -733,14 +733,13 @@ function threadTemplate(
   const queued =
     hasSendablePending(pending) ||
     visibleOptimisticEntries(optPending(conv.id)).length > 0;
-  const currentTurnOpen = loaded.some((turn) => turn.open);
   // Invariant: Inbox steers wait for a request boundary, not run end.
   // The run remains authoritative even between rendered response rows.
+  // Keeping the status bar mounted for the whole run prevents the composer
+  // card and thread bottom from bouncing between tool calls and streamed text.
   const hookRunning = Boolean(conv.running_hooks?.length);
   const runningStatusBar =
-    hookRunning || (running && (liveBlock || !currentTurnOpen))
-      ? runningStatusBarT(conv)
-      : null;
+    hookRunning || running ? runningStatusBarT(conv) : null;
   if (!runningStatusBar) clearStatusBar();
   const statusBar =
     running || hookRunning
