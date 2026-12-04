@@ -377,9 +377,6 @@ width: min(300px, calc(100vw - 16px)); }
 #composer > :where(#attach, #send) { margin: 0; align-self: end; }
 #conv-controls { display: flex; align-items: center; justify-content: flex-end;
   gap: var(--space-2); min-width: 0; margin-top: var(--space-2); padding-inline: var(--space-1); }
-#live-chips { display: flex; align-items: center; gap: var(--space-2); flex: none;
-  margin-inline-end: auto; }
-#live-chips[hidden] { display: none; }
 #conv-controls #downgrade-chip[hidden] { display: none; }
 @media (max-width: 700px) {
   #composer-wrap { padding: var(--space-1) var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
