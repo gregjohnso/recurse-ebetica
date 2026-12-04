@@ -29,6 +29,7 @@ const AGENT_HISTORY_RETENTION_DAYS = 90;
 const DEFAULT_MAXIMUM_CONTEXT_WINDOW = 400_000;
 const MINIMUM_CONTEXT_WINDOW = 64_000;
 const MAXIMUM_CONTEXT_WINDOW = 1_000_000;
+const MAX_SHOWN_MODELS = 500;
 
 // Server Settings file-read cache window.
 export const SETTINGS_RECHECK_MS = 1000;
@@ -85,6 +86,7 @@ export class Config {
         this.paths.AVAILABLE_MODELS_FILE,
         this.paths.DELETED_AGENT_HISTORY_FILE,
         this.paths.MAXIMUM_CONTEXT_WINDOW_FILE,
+        this.paths.SHOWN_MODELS_FILE,
         join(this.paths.CONFIG_DIR, "prompt-cache-warming.json"),
         join(this.paths.CONFIG_DIR, "idle-compaction.json"),
         join(this.paths.CONFIG_DIR, "run-hooks.json"),
@@ -205,6 +207,28 @@ export class Config {
       { enabled: value, minimum_tokens: minimum },
     );
     return value;
+  }
+
+  /** Model ids the composer's model menu lists; null lists every model. */
+  shownModels(): string[] | null {
+    const data = this.settingsFiles.json(this.paths.SHOWN_MODELS_FILE);
+    if (!isObject(data) || !Array.isArray(data.models)) return null;
+    return data.models.filter((id): id is string => typeof id === "string");
+  }
+
+  async setShownModels(value: unknown): Promise<string[] | null> {
+    if (
+      value !== null &&
+      (!Array.isArray(value) ||
+        value.length > MAX_SHOWN_MODELS ||
+        value.some((id) => typeof id !== "string" || !id || id.length > 200))
+    )
+      throw valueError("Shown models must be null or a list of model ids");
+    const models = value === null ? null : [...new Set(value as string[])];
+    await this.settingsFiles.writeJson(this.paths.SHOWN_MODELS_FILE, {
+      models,
+    });
+    return models;
   }
 
   maximumContextWindow(): number {

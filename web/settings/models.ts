@@ -15,6 +15,7 @@ import {
   showModelRoute,
   modelListStatusText,
   reasoningChoices,
+  searchModelsByRoute,
   THINKING_ORDER,
   type FinderModel,
   type IndexedModel,
@@ -584,4 +585,131 @@ export function buildLadderSection(body: HTMLElement): void {
       updateButton.disabled = false;
     }
   });
+}
+
+interface ModelMenuListState {
+  models: FinderModel[];
+  shown?: string[] | null;
+}
+
+export function buildModelMenuSection(body: HTMLElement): void {
+  const { api, jpost } = settingsClient();
+  body.innerHTML = `
+    <div class="shown-models-tools">
+      <input type="search" class="text-field" placeholder="Filter models"
+        aria-label="Filter models">
+      <button type="button" class="ghost" data-show="true">Show all</button>
+      <button type="button" class="ghost" data-show="false">Hide all</button>
+    </div>
+    <div class="group shown-models" role="group"
+      aria-label="Models in the model menu"></div>
+    <p class="msg"></p>`;
+  const filter = body.querySelector<HTMLInputElement>("input[type=search]")!;
+  const list = body.querySelector<HTMLElement>(".shown-models")!;
+  const msg = body.querySelector<HTMLElement>(".msg")!;
+  let models: FinderModel[] = [];
+  let shown = new Set<string>();
+  const detail = settingsDetail(body, "Model menu", () =>
+    models.length ? `${shown.size} of ${models.length} shown` : "Checking…",
+  );
+  const show = (cls: string, text: string) => {
+    msg.className = "msg " + cls;
+    msg.textContent = text;
+  };
+  const render = () => {
+    list.textContent = "";
+    const query = filter.value.trim();
+    const rows = query
+      ? searchModelsByRoute(indexModels(models), query, models.length).flatMap(
+          (group) => group.models,
+        )
+      : models;
+    if (!rows.length)
+      list.textContent = models.length
+        ? "No matching models"
+        : "No models available. Sign in from Settings.";
+    let route = "";
+    for (const model of rows) {
+      if (!query && model.route !== route) {
+        route = model.route;
+        const heading = document.createElement("p");
+        heading.className = "shown-models-route";
+        heading.textContent = route;
+        list.append(heading);
+      }
+      const row = document.createElement("label");
+      row.className = "item check";
+      row.title = model.id;
+      const name = document.createElement("span");
+      name.textContent = model.label || model.id;
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.dataset.model = model.id;
+      box.checked = shown.has(model.id);
+      row.append(box, name);
+      list.append(row);
+    }
+    detail.refresh();
+  };
+  // Invariant: Every change saves the whole list; a failed save reloads the
+  // stored list so the boxes never show an unsaved state.
+  const save = async (next: Set<string>) => {
+    const before = shown;
+    shown = next;
+    render();
+    try {
+      const r = await jpost("/api/settings/shown-models", {
+        shown: models.every((m) => next.has(m.id))
+          ? null
+          : models.filter((m) => next.has(m.id)).map((m) => m.id),
+      });
+      if (!r.ok) throw new Error(await errDetail(r, "Couldn't save."));
+      show("", "");
+      window.dispatchEvent(new Event("recurse-model-menu-changed"));
+    } catch (error) {
+      shown = before;
+      render();
+      show("err", error instanceof Error ? error.message : "Couldn't save.");
+    }
+  };
+  list.addEventListener("change", (event) => {
+    const box = event.target as HTMLInputElement;
+    const id = box.dataset.model;
+    if (!id) return;
+    const next = new Set(shown);
+    if (box.checked) next.add(id);
+    else next.delete(id);
+    void save(next);
+  });
+  for (const button of body.querySelectorAll<HTMLButtonElement>(
+    "button[data-show]",
+  ))
+    button.addEventListener("click", () => {
+      const next = new Set(shown);
+      for (const box of list.querySelectorAll<HTMLInputElement>(
+        "input[data-model]",
+      ))
+        if (button.dataset.show === "true") next.add(box.dataset.model!);
+        else next.delete(box.dataset.model!);
+      void save(next);
+    });
+  filter.addEventListener("input", render);
+  // Invariant: Only the newest load renders, so an older reply cannot replace
+  // it.
+  let loads = 0;
+  const load = async () => {
+    const current = ++loads;
+    try {
+      const r = await api("/api/settings/model-list");
+      if (!r.ok) throw new Error();
+      const state = (await r.json()) as ModelMenuListState;
+      if (current !== loads) return;
+      models = state.models;
+      shown = new Set(state.shown ?? models.map((m) => m.id));
+      render();
+    } catch {
+      show("err", "Couldn't load the model list.");
+    }
+  };
+  void load();
 }

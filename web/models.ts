@@ -100,7 +100,14 @@ let sliderMaximum = 0;
 let touchStart: { pointerId: number; value: string } | null = null;
 let ladder: Ladder | null = null;
 let catalog: FinderModel[] | null = null;
+let shownIds: Set<string> | null = null;
 let catalogLevels: string[] | null = null;
+let menuCache: {
+  catalog: FinderModel[];
+  shown: Set<string> | null;
+  current: string | null;
+  models: FinderModel[];
+} | null = null;
 // Owns `ladder`; switching backends drops it to avoid stale draft defaults.
 let ladderLabel = "";
 let loadFailed = false;
@@ -214,33 +221,66 @@ function loadCatalog(): void {
   void backendFor(conversationId(label, "models"))
     .api("/api/settings/model-list")
     .then((r) => (r.ok ? r.json() : null))
-    .then((body: { models?: FinderModel[]; reasoning?: string[] } | null) => {
-      if (label !== ladderLabel) return;
-      const models = Array.isArray(body?.models) ? body.models : [];
-      catalog = models;
-      catalogLevels =
-        Array.isArray(body?.reasoning) && body.reasoning.length
-          ? body.reasoning
-          : null;
-      listed = new Map(
-        models.map((m) => [
-          m.id,
-          {
-            id: m.id,
-            label: m.label,
-            context_window: m.context_window ?? undefined,
-          },
-        ]),
-      );
-      render();
-      if (pickerOpen()) positionMenu();
-    })
+    .then(
+      (
+        body: {
+          models?: FinderModel[];
+          reasoning?: string[];
+          shown?: string[] | null;
+        } | null,
+      ) => {
+        if (label !== ladderLabel) return;
+        const models = Array.isArray(body?.models) ? body.models : [];
+        catalog = models;
+        shownIds = Array.isArray(body?.shown) ? new Set(body.shown) : null;
+        menuCache = null;
+        catalogLevels =
+          Array.isArray(body?.reasoning) && body.reasoning.length
+            ? body.reasoning
+            : null;
+        listed = new Map(
+          models.map((m) => [
+            m.id,
+            {
+              id: m.id,
+              label: m.label,
+              context_window: m.context_window ?? undefined,
+            },
+          ]),
+        );
+        render();
+        if (pickerOpen()) positionMenu();
+      },
+    )
     .catch(() => {
       if (label !== ladderLabel) return;
       catalog = [];
+      shownIds = null;
+      menuCache = null;
       listed = new Map();
       render();
     });
+}
+/** The menu's models: the shown ones plus `current`, so the selection stays
+ * listed. Same inputs reuse the array, so polls don't repaint. */
+function menuModels(current: string | null): FinderModel[] | null {
+  if (!catalog) return null;
+  if (
+    menuCache?.catalog !== catalog ||
+    menuCache.shown !== shownIds ||
+    menuCache.current !== current
+  ) {
+    const shown = shownIds;
+    menuCache = {
+      catalog,
+      shown,
+      current,
+      models: shown
+        ? catalog.filter((m) => shown.has(m.id) || m.id === current)
+        : catalog,
+    };
+  }
+  return menuCache.models;
 }
 function knownModel(id: string): LadderModel | null {
   const model = ladder?.models.find((m) => m.id === id) ?? listed?.get(id);
@@ -485,7 +525,7 @@ function paintSlider(disabled: boolean): void {
   syncPreview(range.valueAsNumber, current === null);
   const choice = currentChoice();
   picker.paint({
-    models: catalog,
+    models: menuModels(choice.model),
     levels: catalogLevels ?? THINKING_ORDER,
     model: choice.model,
     effort: choice.effort,
@@ -613,6 +653,8 @@ function useLadderOf(label: string): void {
   ladderLabel = label;
   ladder = null;
   catalog = null;
+  shownIds = null;
+  menuCache = null;
   catalogLevels = null;
   listed = null;
   listRequested = false;
@@ -916,6 +958,8 @@ window.addEventListener("online", () => fetchLadder());
 window.addEventListener("recurse-auth-changed", () => {
   ladder = null;
   catalog = null;
+  shownIds = null;
+  menuCache = null;
   catalogLevels = null;
   listed = null;
   listRequested = false;
@@ -926,12 +970,23 @@ window.addEventListener("recurse-auth-changed", () => {
 window.addEventListener("recurse-ladder-changed", () => {
   ladder = null;
   catalog = null;
+  shownIds = null;
+  menuCache = null;
   catalogLevels = null;
   listed = null;
   listRequested = false;
   loadFailed = false;
   render();
   void fetchLadder();
+});
+window.addEventListener("recurse-model-menu-changed", () => {
+  catalog = null;
+  shownIds = null;
+  menuCache = null;
+  listed = null;
+  listRequested = false;
+  render();
+  if (pickerOpen()) loadCatalog();
 });
 // Revalidates every 10s; skips hidden tabs and active/focused previews.
 const LADDER_REFRESH_MS = 10_000;

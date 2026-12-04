@@ -1145,6 +1145,17 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
   accent-color: var(--accent); }
 .settings-section .context-window-controls input[type="number"] { width: 110px; text-align: right; }
 #deleted-agent-history { width: 76px; text-align: right; }
+/* The model menu's shown models: compact checkbox rows grouped by route. */
+.settings-section .shown-models-tools { display: flex; align-items: center; gap: var(--space-3);
+  margin-block: var(--space-4) var(--space-3); }
+.settings-section .shown-models-tools > input { flex: 1; min-width: 0; }
+.settings-section .shown-models { max-height: 420px; overflow-y: auto; scrollbar-gutter: stable; }
+.settings-section .shown-models > * { min-height: 36px; padding-block: var(--space-2); }
+.settings-section .shown-models > .shown-models-route { min-height: 0; padding-block: var(--space-4) var(--space-1);
+  color: var(--muted); font-size: 0.71875rem; }
+.settings-section .shown-models > .item.check { justify-content: flex-start; gap: var(--space-4); }
+.settings-section .shown-models input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0;
+  accent-color: var(--accent); }
 /* An effort level is one row: the model button (name and route chip; it opens
    the finder), then the reasoning slider. Phones put the slider below. */
 .settings-section .group > .row.effort { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 42%);

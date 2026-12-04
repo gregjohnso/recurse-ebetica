@@ -2,6 +2,7 @@ export {
   clampReasoning,
   indexModels,
   reasoningChoices,
+  searchModelsByRoute,
   THINKING_ORDER,
   type FinderModel,
   type IndexedModel,

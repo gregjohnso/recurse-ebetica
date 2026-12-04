@@ -18,6 +18,7 @@ import {
   buildPromptCacheSection,
   buildMaximumContextSection,
   buildLadderSection,
+  buildModelMenuSection,
 } from "./settings/models.js";
 import { clearSkillsCache } from "./skills.js";
 import { installFocusTrap, restoreFocus } from "./focus_trap.js";
@@ -76,6 +77,7 @@ const remoteSections = [
   ),
   section("Custom model keys", "providers", buildCustomKeysSection),
   section("Effort levels", "models", buildLadderSection),
+  section("Model menu", "models", buildModelMenuSection),
   section("Context", "models", buildPromptCacheSection),
   section("Maximum context window", "models", buildMaximumContextSection),
   section("MCP servers", "agents", buildMcpSection),
