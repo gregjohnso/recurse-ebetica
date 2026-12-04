@@ -22,6 +22,10 @@ function syncThemeColor(): void {
     "data-tui",
     /^["']?(?:Monaco|Menlo|JetBrains Mono)["']?\b/i.test(sans),
   );
+  document.documentElement.toggleAttribute(
+    "data-studio",
+    parseFloat(style.getPropertyValue("--content-inset")) > 0,
+  );
 }
 syncThemeColor();
 matchMedia("(prefers-color-scheme: light)").addEventListener(

@@ -7,15 +7,22 @@
   --dock-tab-gap: 4px;
   --dock-gutter: var(--content-inset);
 }
-#dock .dv-split-view-container.dv-horizontal > .dv-view-container > .dv-view:not(:first-child)::before {
+#dock
+  .dv-split-view-container.dv-horizontal
+  > .dv-view-container
+  > .dv-view:not(:first-child)::before {
   width: max(0px, 1px - var(--content-inset));
 }
-#dock .dv-split-view-container.dv-vertical > .dv-view-container > .dv-view:not(:first-child)::before {
+#dock
+  .dv-split-view-container.dv-vertical
+  > .dv-view-container
+  > .dv-view:not(:first-child)::before {
   height: max(0px, 1px - var(--content-inset));
 }
 body #panes.docked.on {
   display: flex;
-  margin: calc(var(--content-inset) / 2) 0 calc(var(--content-inset) / 2) calc(var(--content-inset) / 2);
+  margin: calc(var(--content-inset) / 2) 0 calc(var(--content-inset) / 2)
+    calc(var(--content-inset) / 2);
 }
 #dock .dv-view:has(> .dv-groupview) {
   box-sizing: border-box;
@@ -114,7 +121,9 @@ body #panes.docked.on {
     color-mix(in srgb, var(--bg) 80%, var(--shadow))
   );
   --dv-tabs-and-actions-container-background-color: var(--bg);
-  --dv-tabs-and-actions-container-height: calc(var(--row-height) + 2 * var(--space-2));
+  --dv-tabs-and-actions-container-height: calc(
+    var(--row-height) + 2 * var(--space-2)
+  );
   --dv-tabs-and-actions-container-font-size: 0.84375rem;
   --dv-tab-font-size: 0.84375rem;
   --dv-tab-margin: 0;
@@ -247,7 +256,10 @@ body #panes.docked.on {
 #dock .dv-groupview.dv-inactive-group .dv-tab:hover {
   background-color: color-mix(in srgb, var(--text) 10%, transparent);
 }
-body:has(#sidebar:focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-active-tab {
+body:has(#sidebar:focus-within)
+  #dock
+  .dv-groupview.dv-active-group
+  .dv-tab.dv-active-tab {
   background-color: var(--dock-tab);
   color: var(--muted);
 }
@@ -440,6 +452,11 @@ body:has(#sidebar:focus-within) #dock .dv-groupview.dv-active-group .dv-tab.dv-a
   #dock .dock-flash {
     animation: none;
   }
+}
+html[data-studio] #dock .dock-focused .dv-active-tab::before,
+html[data-studio] #dock .dock-flash::after {
+  display: none;
+  animation: none;
 }
 #dock #main {
   margin: 0;
