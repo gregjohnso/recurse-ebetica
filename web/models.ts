@@ -9,7 +9,6 @@ import {
 } from "./backends/conversation-id/index.js";
 import { embeddedFrameHidden, state } from "./state.js";
 import { $, el, phoneComposerFocused } from "./dom.js";
-import { api } from "./api.js";
 import {
   conversationContextLabel,
   conversationContextSelector,
@@ -33,6 +32,11 @@ import {
   rowThreadContextKey,
   rowThreadClearPending,
 } from "./row-thread-state/index.js";
+import {
+  THINKING_ORDER,
+  createModelPicker,
+  type FinderModel,
+} from "./models/index.js";
 import type { Conversation, PendingModel } from "./types.js";
 
 interface LadderEntry {
@@ -82,6 +86,12 @@ modelLine.setAttribute("aria-hidden", "true");
 modelLine.removeAttribute("role");
 modelLine.removeAttribute("aria-live");
 modelLine.after(modelStatus);
+const picker = createModelPicker(
+  (model, effort) => void chooseModel(model, effort),
+);
+const safetyRow = $("#safety-row");
+if (safetyRow) menu.insertBefore(picker.element, safetyRow);
+else menu.append(picker.element);
 
 let mode: "draft" | "conv" = "draft";
 let conv: Conversation | null = null;
@@ -89,6 +99,8 @@ let previewLevel: number | null = null;
 let sliderMaximum = 0;
 let touchStart: { pointerId: number; value: string } | null = null;
 let ladder: Ladder | null = null;
+let catalog: FinderModel[] | null = null;
+let catalogLevels: string[] | null = null;
 // Owns `ladder`; switching backends drops it to avoid stale draft defaults.
 let ladderLabel = "";
 let loadFailed = false;
@@ -192,23 +204,91 @@ function reachabilityFor(level: number): LadderReachability | null {
   return ladder?.reachability[String(level)] ?? null;
 }
 
-// Unknown legacy model names load once from Settings; labels wait for metadata.
+// Unknown legacy model names and the picker's model list load once per backend.
 let listed: Map<string, LadderModel> | null = null;
 let listRequested = false;
+function loadCatalog(): void {
+  if (listRequested) return;
+  listRequested = true;
+  const label = ladderLabel;
+  void backendFor(conversationId(label, "models"))
+    .api("/api/settings/model-list")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((body: { models?: FinderModel[]; reasoning?: string[] } | null) => {
+      if (label !== ladderLabel) return;
+      const models = Array.isArray(body?.models) ? body.models : [];
+      catalog = models;
+      catalogLevels =
+        Array.isArray(body?.reasoning) && body.reasoning.length
+          ? body.reasoning
+          : null;
+      listed = new Map(
+        models.map((m) => [
+          m.id,
+          {
+            id: m.id,
+            label: m.label,
+            context_window: m.context_window ?? undefined,
+          },
+        ]),
+      );
+      render();
+      if (pickerOpen()) positionMenu();
+    })
+    .catch(() => {
+      if (label !== ladderLabel) return;
+      catalog = [];
+      listed = new Map();
+      render();
+    });
+}
 function knownModel(id: string): LadderModel | null {
   const model = ladder?.models.find((m) => m.id === id) ?? listed?.get(id);
-  if (!model && id && ladder && !listRequested) {
-    listRequested = true;
-    void api("/api/settings/model-list")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((body: { models: LadderModel[] } | null) => body?.models ?? [])
-      .catch(() => [])
-      .then((models) => {
-        listed = new Map(models.map((m) => [m.id, m]));
-        render();
-      });
-  }
+  if (!model && id && ladder) loadCatalog();
   return model ?? null;
+}
+
+function ladderLevelFor(model: string, effort: string | null): number | null {
+  return (
+    EFFORT_LEVELS.find((level) => {
+      const entry = entryFor(level);
+      return entry?.model === model && entry.reasoning === effort;
+    }) ?? null
+  );
+}
+
+function explicitChoice(): { model: string; effort: string | null } | null {
+  if (mode === "draft") {
+    const draft = state.draft;
+    return draft?.model
+      ? { model: draft.model, effort: draft.effort ?? null }
+      : null;
+  }
+  if (!conv) return null;
+  const pending = pendingChoice(conv);
+  if (!pending?.model || pendingLevel(pending) !== null) return null;
+  return {
+    model: pending.model,
+    effort:
+      pending.effort && pending.effort !== "default" ? pending.effort : null,
+  };
+}
+
+function currentChoice(): { model: string | null; effort: string | null } {
+  const explicit = explicitChoice();
+  if (explicit) return explicit;
+  const level = committedLevel() ?? (mode === "draft" ? defaultLevel() : null);
+  const entry = level === null ? null : entryFor(level);
+  if (entry) return { model: entry.model, effort: entry.reasoning };
+  const pending = mode === "conv" && conv ? pendingChoice(conv) : null;
+  return {
+    model:
+      (typeof pending?.model === "string" && pending.model) ||
+      (typeof conv?.model === "string" ? conv.model : null),
+    effort:
+      (typeof pending?.effort === "string" && pending.effort) ||
+      (typeof conv?.effort === "string" ? conv.effort : null),
+  };
 }
 
 /** A model's display name: null while the ladder (or, for a model outside
@@ -280,7 +360,9 @@ function pendingForLevel(level: number): PendingModel {
 // The committed level for the visible owner, preferring a durable pending
 // choice for existing conversations until the next composer message.
 function committedLevel(): number | null {
+  const explicit = explicitChoice();
   if (mode === "draft") {
+    if (explicit) return ladderLevelFor(explicit.model, explicit.effort);
     const stored = state.draft?.level;
     if (stored == null && !ladder) return defaultLevel();
     return levelOf(stored, defaultLevel());
@@ -304,18 +386,21 @@ function choiceLabel(name: string, reasoning: string): string {
 // The trigger names the pending choice when a switch is waiting for a message.
 function paintTrigger(): void {
   const pending = mode === "conv" && conv && pendingChoice(conv);
+  const explicit = explicitChoice();
   const level = committedLevel();
   const entry = entryFor(level ?? defaultLevel());
-  const model =
-    mode === "draft" || !conv
+  const model = explicit
+    ? explicit.model
+    : mode === "draft" || !conv
       ? entry?.model
       : pending
         ? pending.model || (level && entry?.model)
         : conv.model;
   const label = model ? modelLabel(model) : null;
   const name = label || (!model && level === null ? "Unknown model" : "Effort");
-  const effort =
-    mode === "draft"
+  const effort = explicit
+    ? (explicit.effort ?? undefined)
+    : mode === "draft"
       ? entry?.reasoning
       : pending
         ? pending.effort
@@ -326,7 +411,7 @@ function paintTrigger(): void {
   trigger.classList.toggle("pending", !!pending);
   trigger.title = pending
     ? "Switches on your next message"
-    : "Choose effort level (e or Shift+M)";
+    : "Choose model or effort level (e or Shift+M)";
   triggerName.textContent = shortModelName(name);
   triggerReasoning.textContent = reasoning ? ` ${reasoning}` : "";
   trigger.setAttribute(
@@ -336,16 +421,23 @@ function paintTrigger(): void {
 }
 
 function syncPreview(at: number, legacyUnpicked: boolean): void {
+  const explicit = previewLevel === null ? explicitChoice() : null;
   const recorded =
-    mode === "conv" && conv && previewLevel === null
+    !explicit && mode === "conv" && conv && previewLevel === null
       ? (pendingChoice(conv) ?? conv)
       : null;
   const entry = legacyUnpicked ? null : entryFor(at);
-  const model = recorded?.model || entry?.model;
+  const model = explicit?.model || recorded?.model || entry?.model;
   const label = model ? modelLabel(model) : null;
   const name = label ?? (!model && legacyUnpicked ? "Unknown model" : null);
   const reasoning = label
-    ? reasoningText(recorded ? recorded.effort : entry?.reasoning)
+    ? reasoningText(
+        explicit
+          ? (explicit.effort ?? undefined)
+          : recorded
+            ? recorded.effort
+            : entry?.reasoning,
+      )
     : "";
   const choice = name && choiceLabel(name, reasoning);
   const valueText = legacyUnpicked
@@ -391,6 +483,14 @@ function paintSlider(disabled: boolean): void {
   range.disabled = disabled;
   sliderBox.classList.toggle("legacy", current === null);
   syncPreview(range.valueAsNumber, current === null);
+  const choice = currentChoice();
+  picker.paint({
+    models: catalog,
+    levels: catalogLevels ?? THINKING_ORDER,
+    model: choice.model,
+    effort: choice.effort,
+    disabled,
+  });
 }
 
 function showContextTokens(c: Conversation | null): void {
@@ -512,6 +612,10 @@ function useLadderOf(label: string): void {
   if (label === ladderLabel) return;
   ladderLabel = label;
   ladder = null;
+  catalog = null;
+  catalogLevels = null;
+  listed = null;
+  listRequested = false;
   loadFailed = false;
 }
 
@@ -591,10 +695,20 @@ for (const invoker of [trigger, $<HTMLButtonElement>("#safety-warning")]) {
   });
 }
 
+function positionMenu(): void {
+  const rect = trigger.getBoundingClientRect();
+  const composerTop = $("#composer")!.getBoundingClientRect().top;
+  const top = composerTop >= menu.scrollHeight + 24 ? composerTop : rect.top;
+  menu.style.maxHeight = `${Math.max(0, top - 20)}px`;
+  menu.style.left = `${Math.max(12, Math.min(rect.left + rect.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 12))}px`;
+  menu.style.bottom = `${innerHeight - top + 8}px`;
+}
+
 menu.addEventListener("beforetoggle", (event) => {
   previewLevel = null;
   touchStart = null;
   if (event instanceof ToggleEvent && event.newState === "open") {
+    loadCatalog();
     paintSlider(!!conv && saving.has(conv.id));
     // Direct edits to the ladder file do not dispatch a change event.
     void fetchLadder();
@@ -610,12 +724,7 @@ menu.addEventListener("toggle", () => {
     if (mode === "draft" || conv) render();
     return;
   }
-  const rect = trigger.getBoundingClientRect();
-  const composerTop = $("#composer")!.getBoundingClientRect().top;
-  const top = composerTop >= menu.scrollHeight + 24 ? composerTop : rect.top;
-  menu.style.maxHeight = `${Math.max(0, top - 20)}px`;
-  menu.style.left = `${Math.max(12, Math.min(rect.left + rect.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 12))}px`;
-  menu.style.bottom = `${innerHeight - top + 8}px`;
+  positionMenu();
   if (!keepComposerFocus) menu.focus({ preventScroll: true });
 });
 
@@ -687,6 +796,59 @@ range.addEventListener("keydown", (event) => {
   range.dispatchEvent(new Event("change", { bubbles: true }));
 });
 
+async function chooseModel(model: string, effort: string): Promise<void> {
+  previewLevel = null;
+  const level = ladderLevelFor(model, effort);
+  if (mode === "draft") {
+    if (state.draft && !state.draft.creator) {
+      state.draft.model = model;
+      state.draft.effort = effort;
+      state.draft.level = level;
+    }
+    render();
+    return;
+  }
+  if (!conv || saving.has(conv.id)) {
+    render();
+    return;
+  }
+  const target = conv;
+  const optimistic: PendingModel = { model, effort, level };
+  saving.set(target.id, optimistic);
+  render();
+  try {
+    const r = await backendFor(target.id).jpost(
+      "/api/conversations/" + target.id + "/model",
+      {
+        model,
+        effort,
+        level,
+      },
+    );
+    if (!r.ok) throw new Error(await r.text().catch(() => "switch failed"));
+    const data = (await r.json()) as {
+      model?: string;
+      effort?: string;
+      level?: number | null;
+      pending_model?: PendingModel;
+    };
+    const accepted = data.pending_model || {
+      model: data.model || optimistic.model,
+      effort: data.effort ?? effort,
+      level: data.level ?? level,
+    };
+    target.pending_model = accepted;
+    if (conv?.id === target.id) conv.pending_model = accepted;
+    if (state.currentConv?.id === target.id) {
+      state.currentConv.pending_model = accepted;
+    }
+  } catch {
+  } finally {
+    saving.delete(target.id);
+    if (mode === "conv" && conv?.id === target.id) render();
+  }
+}
+
 range.addEventListener("change", async () => {
   if (range.disabled) {
     render();
@@ -699,7 +861,11 @@ range.addEventListener("change", async () => {
   }
   previewLevel = null;
   if (mode === "draft") {
-    if (state.draft && !state.draft.creator) state.draft.level = level;
+    if (state.draft && !state.draft.creator) {
+      state.draft.model = undefined;
+      state.draft.effort = undefined;
+      state.draft.level = level;
+    }
     render();
     return;
   }
@@ -749,12 +915,20 @@ range.addEventListener("change", async () => {
 window.addEventListener("online", () => fetchLadder());
 window.addEventListener("recurse-auth-changed", () => {
   ladder = null;
+  catalog = null;
+  catalogLevels = null;
+  listed = null;
+  listRequested = false;
   loadFailed = false;
   render();
   void fetchLadder();
 });
 window.addEventListener("recurse-ladder-changed", () => {
   ladder = null;
+  catalog = null;
+  catalogLevels = null;
+  listed = null;
+  listRequested = false;
   loadFailed = false;
   render();
   void fetchLadder();
