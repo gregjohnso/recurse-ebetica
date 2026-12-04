@@ -95,7 +95,7 @@
   box-sizing: border-box; border: 2px solid var(--running-strong);
   border-top-color: transparent; background: transparent; display: none; }
 #conv-status.running { display: inline-block;
-  animation: state-spin .8s linear infinite; will-change: transform; }
+  animation: state-spin 1.14s linear infinite; will-change: transform; }
 html[data-studio] #conv-status { display: none; }
 @media (prefers-reduced-motion: reduce) {
   #conv-status.running { animation: none; }
@@ -240,7 +240,7 @@ button.agent { display: block; width: 100%; background: transparent;
 #composer-card[data-turn-running] .status-bar-head::before { content: ""; flex: none;
   width: 9px; height: 9px; border-radius: 50%; box-sizing: border-box;
   border: 1.5px solid var(--running); border-top-color: transparent;
-  animation: state-spin .8s linear infinite; will-change: transform; }
+  animation: state-spin 1.14s linear infinite; will-change: transform; }
 @media (prefers-reduced-motion: reduce) {
   #composer-card[data-turn-running] .status-bar-head::before { animation: none; }
 }

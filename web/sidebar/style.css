@@ -134,7 +134,7 @@
   color: var(--running-strong); }
 .agent .agent-state.running .state-mark, .agent .agent-state.working .state-mark {
   background: transparent; border-width: 2px; border-top-color: transparent;
-  animation: state-spin .8s linear infinite; will-change: transform; }
+  animation: state-spin 1.14s linear infinite; will-change: transform; }
 .agent .agent-state.working .state-mark { border-width: 1px; opacity: .75; }
 /* Needs input: a finished turn the operator has not seen, a yellow
    asterisk (NEEDS_INPUT_ICON). */
