@@ -10,20 +10,45 @@ import { strikethrough } from "./util/strikethrough.js";
 
 marked.setOptions({ gfm: true });
 marked.use(mathExtension, strikethrough);
-function markdownHtml(t: string, message: boolean): string {
+function wrapMarkdownTables(fragment: DocumentFragment): void {
+  for (const table of fragment.querySelectorAll("table")) {
+    const longColumns = new Set<number>();
+    let hasSpans = false;
+    for (const row of table.rows)
+      for (const cell of row.cells) {
+        hasSpans ||= cell.colSpan !== 1 || cell.rowSpan !== 1;
+        if ((cell.textContent ?? "").trim().length > 24) {
+          longColumns.add(cell.cellIndex);
+          cell.classList.add("table-wrap-text");
+        }
+      }
+    if (!hasSpans && longColumns.size)
+      for (const row of table.rows)
+        for (const cell of row.cells)
+          if (longColumns.has(cell.cellIndex))
+            cell.classList.add("table-wrap-text");
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-scroll";
+    table.before(wrapper);
+    wrapper.append(table);
+  }
+}
+function sanitizedFragment(t: string, message: boolean): DocumentFragment {
   const html = message
     ? parseMessageMarkdown(t || "")
     : (marked.parse(t || "", { async: false }) as string);
-  return html.replace(
-    /(<table\b[\s\S]*?<\/table>)/gi,
-    '<div class="table-scroll">$1</div>',
-  );
+  const fragment = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
+  wrapMarkdownTables(fragment);
+  return fragment;
 }
-export const md = (t: string, message = false): string =>
-  DOMPurify.sanitize(markdownHtml(t, message));
+export const md = (t: string, message = false): string => {
+  const container = document.createElement("div");
+  container.append(sanitizedFragment(t, message));
+  return container.innerHTML;
+};
 /** Keep the sanitizer's inert parsed tree for reply policy. */
 export const messageMarkdownFragment = (t: string): DocumentFragment =>
-  DOMPurify.sanitize(markdownHtml(t, true), { RETURN_DOM_FRAGMENT: true });
+  sanitizedFragment(t, true);
 
 // The subagent count as badge text; "" when there are none.
 export const kidsBadge = (n: number): string => (n > 0 ? String(n) : "");

@@ -278,6 +278,31 @@ export function generateTheme(palette: ThemePalette): Record<string, string> {
     }
     tokens.muted = mix(c.muted!, text, high);
   }
+  const warnTone = colorToOklch(parseColor(c.warning!));
+  let codeText = c.warning!;
+  for (let step = 0; step <= 0.5 && !readable(codeText); step += 0.005) {
+    codeText = colorToHex(
+      oklchColor(
+        Math.max(
+          0,
+          Math.min(1, warnTone.l + (appearance === "dark" ? step : -step)),
+        ),
+        warnTone.c,
+        warnTone.h,
+      ),
+    );
+  }
+  if (!readable(codeText)) {
+    let low = 0,
+      high = 1;
+    for (let i = 0; i < 16; i++) {
+      const middle = (low + high) / 2;
+      if (readable(mix(codeText, text, middle))) high = middle;
+      else low = middle;
+    }
+    codeText = mix(codeText, text, high);
+  }
+  tokens["code-text"] = codeText;
   Object.assign(tokens, {
     "accent-dim": mix(c.borderAccent!, bg, 0.3),
     "accent-hover": mix(c.accent!, text, 0.12),

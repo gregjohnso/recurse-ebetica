@@ -324,10 +324,15 @@ html[data-tui] .content a:hover {
 html[data-tui] .content code {
   border: 0;
   border-radius: 0;
-  background: color-mix(in srgb, var(--accent) 10%, var(--bg));
-  color: var(--accent);
+  background: color-mix(in srgb, var(--code-text) 10%, var(--bg));
+  color: var(--code-text);
   font-size: 0.8125rem;
   padding: 0 var(--space-2);
+}
+html[data-tui] .content pre code {
+  background: none;
+  color: inherit;
+  padding: 0;
 }
 html[data-tui] .content pre,
 html[data-tui] .disclosure-body {

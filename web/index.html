@@ -1220,13 +1220,17 @@
   .content strong, .content b { font-weight: 700; color: var(--text-strong); }
   .content ul, .content ol { margin: .4em 0 .8em; padding-left: 1.4em; }
   .content li { margin: .2em 0; }
-  .content code { background: var(--code-bg); border: 1px solid var(--border);
+  .content code {
+    background: color-mix(in oklab, var(--panel-2) 55%, var(--code-bg));
+    border: 1px solid color-mix(in oklab, var(--border-strong) 75%, var(--border));
+    color: var(--code-text);
     padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);
     font: 0.78125rem/1.5 var(--font-mono); }
+  .content a code { color: inherit; }
   .content pre { background: var(--code-bg); border: 1px solid var(--border);
     border-radius: var(--radius-lg); padding: var(--space-4) var(--space-5); overflow-x: auto;
     margin: .6em 0 1em; }
-  .content pre code { background: none; border: 0; padding: 0; }
+  .content pre code { background: none; border: 0; padding: 0; color: inherit; }
   /* An assistant image whose source isn't an allowed same-origin attachment is
      replaced by this inert marker instead of being rendered. */
   .content .blocked-image { display: inline-block; margin: var(--space-2) 0 0;
@@ -1244,7 +1248,13 @@
   }
   .content blockquote { margin: .6em 0; padding: .1em 1em;
     border-left: 3px solid var(--accent-dim); color: var(--muted); }
+  .table-scroll { max-width: 100%; overflow-x: auto; margin: .6em 0 1em; }
+  .table-scroll table { margin: 0; word-wrap: normal; overflow-wrap: normal; }
+  .table-scroll :is(th, td) { white-space: nowrap; vertical-align: top; }
+  .table-scroll :is(th, td).table-wrap-text { min-width: 12em; white-space: normal;
+    word-wrap: normal; overflow-wrap: break-word; }
   .content table { border-collapse: collapse; margin: .6em 0 1em; font-size: 0.84375rem; }
+  .content .table-scroll table { margin: 0; }
   .content th, .content td { border: 1px solid var(--border);
     padding: var(--space-2) var(--space-4); }
   .content th { background: var(--panel-2); }
@@ -1710,9 +1720,6 @@ color: var(--warn); font-size: 0.65625rem; line-height: 1; }
       bottom: auto; left: var(--space-5); right: var(--space-5);
       max-height: calc(100dvh - var(--mobile-shell-height) - 14px); z-index: var(--z-menu); }
     #agent-list { padding-bottom: max(var(--space-4), env(safe-area-inset-bottom)); }
-    .table-scroll { max-width: 100%; overflow-x: auto; }
-    .table-scroll table { width: max-content; min-width: 100%; overflow-wrap: normal; }
-    .table-scroll th, .table-scroll td { white-space: nowrap; }
     #agent-finder-query { min-height: 44px; }
     #shell-overlay { inset: var(--mobile-shell-height) 0 0; padding: var(--space-3);
       align-items: flex-start; justify-content: stretch; }
