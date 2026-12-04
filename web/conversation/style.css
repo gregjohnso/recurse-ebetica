@@ -280,8 +280,7 @@ button.agent { display: block; width: 100%; background: transparent;
 .status-bar-thinking-summary:focus-visible { outline: 2px solid var(--accent-dim); outline-offset: -2px; }
 
 .status-bar-box:has(.status-bar-thinking-summary) {
-  background: var(--expanded-bg); border-color: var(--expanded-border);
-  box-shadow: var(--expanded-lift); }
+  background: var(--input-bg); border-color: var(--border); }
 .status-bar-box button.status-bar-label[aria-expanded="true"] { color: var(--text); }
 
 @keyframes thinking-cross-fade { from { opacity: .2; } to { opacity: 1; } }
