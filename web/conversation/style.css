@@ -224,7 +224,7 @@ button.agent { display: block; width: 100%; background: transparent;
   font-size: 0.78125rem; }
 /* The running turn's status bar stays above the composer, outside the
    thread, so it is visible at any scroll position and covers nothing. */
-#status-bar[hidden], #status-bar.stale { display: none; }
+#status-bar[hidden], #status-bar.stale { display: block; visibility: hidden; pointer-events: none; }
 #status-bar .status-bar-thinking-summary {
   -webkit-user-select: text; user-select: text; }
 

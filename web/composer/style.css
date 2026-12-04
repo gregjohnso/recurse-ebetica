@@ -1,5 +1,5 @@
 /* Composer editor, popups, and controls. */
-#composer-wrap { flex: none; min-width: 0; padding: var(--space-2) var(--space-5) var(--space-3);
+#composer-wrap { flex: none; min-width: 0; padding: 0 var(--space-5) var(--space-3);
   position: relative; }
 /* Fade only while thread content continues beneath the composer. */
 #composer-wrap::before { content: ""; position: absolute; left: 0; right: 0;
@@ -379,7 +379,7 @@ width: min(300px, calc(100vw - 16px)); }
   gap: var(--space-2); min-width: 0; margin-top: var(--space-2); padding-inline: var(--space-1); }
 #conv-controls #downgrade-chip[hidden] { display: none; }
 @media (max-width: 700px) {
-  #composer-wrap { padding: var(--space-1) var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
+  #composer-wrap { padding: 0 var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
   html:not([data-embed]) #composer {
     padding: var(--space-2);
     gap: 0 var(--space-2);
@@ -437,10 +437,12 @@ width: min(300px, calc(100vw - 16px)); }
     &::after { content: ""; position: absolute; inset: -8px 0; } }
   #context-indicator::after { content: ""; position: absolute; inset: -8px 0; }
 }
-/* Status bar sits as its own quiet section above the composer card, matching
-   the chat background with no fill or outline. */
+/* Status bar reserves a fixed-height quiet zone above the composer card,
+   matching the chat background with no fill or outline so the input box never
+   shifts vertically as runs start or finish. */
 #composer-card { position: relative; max-width: 780px; margin-inline: auto; }
-#composer-card > #status-bar:not([hidden], .stale) {
+#composer-card > #status-bar {
+  min-height: 24px;
   margin-bottom: var(--space-2);
   & .status-bar-box {
     --status-bar-head-height: 24px;
@@ -457,4 +459,11 @@ width: min(300px, calc(100vw - 16px)); }
     background: transparent;
     border-color: transparent;
   }
+}
+#composer-card > #status-bar:is([hidden], .stale) {
+  display: block;
+  height: 24px;
+  visibility: hidden;
+  pointer-events: none;
+  overflow: hidden;
 }
