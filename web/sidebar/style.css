@@ -42,9 +42,11 @@
   -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 /* the inline rename field is real editable text — let it select/caret again */
 .agent .rename-input { -webkit-user-select: text; user-select: text; }
-@media (hover: hover) { .agent:hover { --row-bg: var(--panel-2); background: var(--row-bg); } }
-.agent.selected { --row-bg: var(--panel-2); background: var(--row-bg); border-color: var(--border-strong); }
-.agent.cursor { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) { .agent:hover { --row-bg: var(--row-hover); background: var(--row-bg); } }
+.agent.selected { --row-bg: var(--row-selected-inactive); background: var(--row-bg); border-color: transparent; }
+#sidebar:focus-within .agent.selected { --row-bg: var(--row-selected); background: var(--row-bg); border-color: var(--row-cursor); }
+.agent.cursor { border-color: transparent; }
+#sidebar:focus-within .agent.cursor { border-color: var(--row-cursor); outline: 1px solid var(--row-cursor); outline-offset: -1px; }
 /* Spec: compact sidebar overrides apply only on phones. */
 @media (max-width: 700px) {
   #agent-list .agent { min-height: 32px; padding: var(--space-1) var(--space-3);
@@ -172,6 +174,7 @@
   border-radius: 6px; padding: 1px var(--space-2);
   margin: calc(-1 * var(--space-1)) 0; outline: none; }
 .agent .kids, .agent .queue-badge { max-width: 100%; overflow: hidden; }
+.agent .kids { border: 0; }
 .agent .time { flex: none; font-size: 0.6875rem; color: var(--text-faint); }
 .agent .takeover-tag { flex: none; display: inline-flex; align-items: center;
   color: var(--warn); }

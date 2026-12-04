@@ -185,10 +185,12 @@ button.agent { display: block; width: 100%; background: transparent;
 @media (hover: hover) { #draft-tag:hover { background: var(--panel-2); color: var(--text); } }
 #draft-tag:focus-visible { outline: 2px solid var(--accent-dim); }
 
-/* The title-bar fade shows only while content continues under the bar. */
+/* The title-bar fade shows only while content continues under the bar.
+   Overlap by 2px so fractional dock heights never open a 1px subpixel seam. */
 #topbar::after { content: ""; position: absolute; left: 0; right: 0;
-  height: 24px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
-  top: 100%; z-index: var(--z-chrome); background: linear-gradient(var(--bg), transparent); }
+  height: 28px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
+  top: calc(100% - 2px); z-index: var(--z-chrome);
+  background: linear-gradient(var(--bg) 0 4px, transparent); }
 #topbar:has(~ #scroll.content-above)::after { opacity: 1; }
 /* An open phone pane covers the thread: the title bar meets its bar at a
    hard line, never the thread's fade. */
@@ -211,7 +213,7 @@ button.agent { display: block; width: 100%; background: transparent;
   gap: 0; width: 100%; min-width: 0; max-width: 100%;
   height: calc(var(--status-bar-head-height) + 2px);
   padding: 0 var(--space-4); border: 1px solid var(--border); border-radius: 10px;
-  background: var(--panel-2); overflow: hidden; }
+  background: var(--input-bg); overflow: hidden; }
 .status-bar-head { display: flex; align-items: center; gap: var(--space-3);
   flex: none; min-width: 0; width: 100%; height: var(--status-bar-head-height); white-space: nowrap; }
 .status-bar-actions { display: flex; align-items: center; flex: none; gap: var(--space-3);

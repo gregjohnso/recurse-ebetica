@@ -3,8 +3,9 @@
   position: relative; }
 /* Fade only while thread content continues beneath the composer. */
 #composer-wrap::before { content: ""; position: absolute; left: 0; right: 0;
-  height: 32px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
-  bottom: 100%; background: linear-gradient(transparent, var(--bg)); }
+  height: 34px; pointer-events: none; opacity: 0; transition: opacity var(--motion-fast);
+  bottom: calc(100% - 2px);
+  background: linear-gradient(transparent, var(--bg) calc(100% - 4px), var(--bg)); }
 #scroll.content-below + #composer-wrap::before { opacity: 1; }
 #composer-wrap { -webkit-user-select: none; user-select: none; }
 #composer-wrap :is(input, textarea) { -webkit-user-select: text; user-select: text; }
@@ -23,7 +24,7 @@
 @media (hover: hover) { #scroll-btn:hover { color: var(--text); border-color: var(--accent-dim); } }
 #composer-shell { position: relative; }
 #composer, .composer-box { --composer-input-padding: var(--space-3); --composer-button-size: 28px;
-  width: 100%; margin: 0; background: var(--panel-2);
+  width: 100%; margin: 0; background: var(--input-bg);
   border: 1px solid var(--border); border-radius: 14px;
   padding: var(--space-2);
   align-items: flex-end; position: relative;
@@ -31,7 +32,7 @@
 .composer-box:where(:not(#composer)) { display: flex; gap: var(--space-3); }
 #composer { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0 var(--space-3); }
-#composer:focus-within, .composer-box:focus-within { border-color: var(--accent-dim); }
+#composer:focus-within, .composer-box:focus-within { border-color: var(--border-strong); }
 #composer.dragover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
 #input, .composer-input { flex: 1; border: 0; background: none; resize: none; outline: none;
   color: var(--text); font: inherit; max-height: 180px; padding: var(--composer-input-padding) 0; }
@@ -421,7 +422,7 @@ width: min(300px, calc(100vw - 16px)); }
     transition: border-color var(--motion-fast); }
   & #composer { border-top-width: 0; padding-top: calc(var(--space-2) + 1px);
     border-top-left-radius: 0; border-top-right-radius: 0; }
-  &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--accent-dim);
+  &:has(#composer:focus-within) #status-bar .status-bar-box { border-color: var(--border-strong);
     border-bottom-color: var(--border); }
 }
 @property --composer-shimmer-angle {

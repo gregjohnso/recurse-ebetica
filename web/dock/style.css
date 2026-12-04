@@ -165,6 +165,9 @@ body #panes.docked.on {
 #dock .dv-groupview {
   overflow: hidden;
   background: var(--bg);
+  border-radius: var(--content-radius);
+  box-shadow: var(--content-ring);
+  corner-shape: var(--corner-shape);
 }
 #dock .dv-content-container {
   background: var(--bg);
@@ -223,6 +226,11 @@ body #panes.docked.on {
   flex-shrink: 0;
   font-weight: 400;
   border-radius: var(--dock-tab-radius) var(--dock-tab-radius) 0 0;
+  corner-shape: var(--corner-shape);
+}
+#dock .dv-inactive-group .dv-tab.dv-active-tab,
+body:has(#sidebar:focus-within) #dock .dv-tab.dv-active-tab {
+  color: var(--muted);
 }
 #dock .dv-tab.dv-active-tab {
   z-index: var(--z-raised);
@@ -337,8 +345,34 @@ body #panes.docked.on {
   }
 }
 @media (hover: hover) {
-  #dock .dv-inactive-tab:not(:hover):not(:focus-within) .dv-default-tab-action {
-    visibility: hidden;
+  /* Safari-style close: swap the left tab icon to × on hover/focus with zero width shift. */
+  #dock :not(.dock-compact) > .dv-tab .dv-default-tab,
+  #dock .dock-compact > .dv-tab.dv-active-tab .dv-default-tab {
+    position: relative;
+    padding-inline-end: var(--space-4);
+  }
+  #dock :not(.dock-compact) > .dv-tab .dv-default-tab-action,
+  #dock .dock-compact > .dv-tab.dv-active-tab .dv-default-tab-action {
+    position: absolute;
+    left: var(--space-4);
+    top: 50%;
+    z-index: var(--z-raised);
+    margin-left: 0;
+    transform: translateY(-50%);
+  }
+  #dock :not(.dock-compact) > .dv-tab .dock-tab-icon,
+  #dock .dock-compact > .dv-tab.dv-active-tab .dock-tab-icon {
+    pointer-events: none;
+  }
+  #dock .dv-tab:not(:hover):not(:focus-within) .dv-default-tab-action {
+    opacity: 0;
+  }
+  #dock :not(.dock-compact) > .dv-tab:is(:hover, :focus-within) .dock-tab-icon,
+  #dock
+    .dock-compact
+    > .dv-tab.dv-active-tab:is(:hover, :focus-within)
+    .dock-tab-icon {
+    opacity: 0;
   }
 }
 @media (pointer: coarse) {

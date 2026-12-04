@@ -624,6 +624,15 @@ export function createDockHost(
     true,
   );
   container.addEventListener("dragend", refocus);
+  container.addEventListener(
+    "focusin",
+    (event) => {
+      const target = event.target as Element | null;
+      const group = api.groups.find((item) => item.element.contains(target));
+      if (group && !group.isActive) group.activePanel?.api.setActive();
+    },
+    true,
+  );
   container.addEventListener("auxclick", (event) => {
     if (event.button !== 1) return;
     const id = (event.target as Element).closest<HTMLElement>(".dv-tab")

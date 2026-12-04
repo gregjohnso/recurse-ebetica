@@ -307,8 +307,9 @@ button.turn-series-summary.hidden-chunk:focus-visible { color: var(--text); }
   box-shadow: var(--expanded-lift); }
 #thread-loading.on { display: block; }
 .msg.user { align-self: flex-end; max-width: 82%; }
-.msg.user .bubble { background: var(--user-bubble); border: 1px solid var(--border-strong);
-  padding: var(--space-3) var(--space-5); border-radius: 14px 14px 6px 14px;
+.msg.user .bubble { background: var(--user-bubble); border: 1px solid var(--border);
+  padding: var(--space-3) var(--space-5); border-radius: 14px;
+  corner-shape: var(--corner-shape);
   white-space: pre-wrap; word-wrap: break-word; }
 .agent-message { align-self: flex-end; max-width: 82%; }
 .agent-message-row, .agent-message-inline-head { display: flex; align-items: baseline;
@@ -556,14 +557,16 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
 .content h1 { font-size: 1.25em; } .content h2 { font-size: 1.1em; } .content h3 { font-size: 1.02em; }
 .content ul, .content ol { margin: .4em 0 .8em; padding-left: 1.4em; }
 .content li { margin: .2em 0; }
-.content code { background: var(--code-bg); border: 1px solid var(--border);
+.content code { background: var(--code-bg); color: var(--code-text);
+  border: 1px solid var(--border);
   padding: var(--space-1) var(--space-2); border-radius: 6px;
   font: 0.78125rem/1.5 var(--font-mono); }
 .content pre { background: var(--code-bg); border: 1px solid var(--border);
   border-radius: 10px; padding: var(--space-4); overflow-x: auto;
   margin: .6em 0 1em; font: 0.78125rem/1.44 var(--font-mono); }
 /* Code lines sit tight like an editor, not at the reply text's pitch. */
-.content pre code { background: none; border: 0; padding: 0; font: inherit; }
+.content pre code { background: none; color: inherit; border: 0; padding: 0; font: inherit; }
+.content a code { color: inherit; }
 /* Code blocks: a slim header bar (language, Copy, Expand) above the scrolling
    code, so the controls never cover code text. The frame does not clip, so a
    touch button's 44px hit area can reach past the slim bar (see below).

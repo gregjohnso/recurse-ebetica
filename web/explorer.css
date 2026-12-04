@@ -86,7 +86,7 @@
 @media (hover: hover) {
   .explorer-row:hover:not(:disabled),
   .explorer-result:hover {
-    background: var(--panel-2);
+    background: var(--row-hover);
   }
 }
 .explorer-row.ignored .explorer-name {
@@ -305,8 +305,13 @@
   }
   .explorer-row.pane-item-cursor,
   .explorer-result.pane-item-cursor {
-    background: var(--panel-2);
-    outline: 1px solid var(--muted);
+    background: var(--row-selected-inactive);
+    outline: none;
+  }
+  .explorer:focus-within .explorer-row.pane-item-cursor,
+  .explorer:focus-within .explorer-result.pane-item-cursor {
+    background: var(--row-selected);
+    outline: 1px solid var(--row-cursor);
     outline-offset: -1px;
   }
 }

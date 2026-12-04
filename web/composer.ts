@@ -51,6 +51,7 @@ import {
   addOptimisticPending,
   pinOperatorSend,
   paint,
+  scrollThreadToBottom,
 } from "./conversation/thread.js";
 import {
   deliverQueuedOperatorMessage,
@@ -1300,6 +1301,7 @@ inputEl.addEventListener("input", () => {
   // storage.
   noteComposerInput(activeComposerOwnerId());
   autosize();
+  scrollThreadToBottom();
   refreshAttachmentSendState();
   refreshSkillAutocomplete();
 });
