@@ -174,7 +174,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
+  padding: var(--space-1) var(--space-4);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
@@ -199,19 +199,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: inherit;
+  font-family: var(--font-sans);
+  font-size: 0.84375rem;
+  font-weight: 600;
   padding: var(--space-1) 0;
   border: 0;
   background: transparent;
-  color: var(--text);
+  color: var(--text-strong, var(--text));
   text-align: left;
-  direction: rtl;
+  direction: ltr;
   cursor: pointer;
+}
+.explorer-filename:not(.expanded):not(.editing) .explorer-folder {
+  display: none;
 }
 .explorer-filename.expanded {
   white-space: normal;
   overflow-wrap: anywhere;
+  font-weight: 400;
 }
 .explorer-filebar .explorer-back,
 .explorer-download {
@@ -388,12 +393,6 @@
     width: 44px;
     height: 44px;
     border-radius: 0;
-  }
-  .file-tab
-    .explorer-filename:not(.expanded):not(.editing)
-    .explorer-folder
-    + .explorer-name {
-    display: none;
   }
   .explorer-row,
   .explorer-result {
