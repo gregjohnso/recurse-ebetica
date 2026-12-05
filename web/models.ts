@@ -739,11 +739,17 @@ for (const invoker of [trigger, $<HTMLButtonElement>("#safety-warning")]) {
 
 function positionMenu(): void {
   const rect = trigger.getBoundingClientRect();
+  const inComposer = Boolean(trigger.closest("#composer-card"));
   const composerTop = $("#composer")!.getBoundingClientRect().top;
-  const top = composerTop >= menu.scrollHeight + 24 ? composerTop : rect.top;
-  menu.style.maxHeight = `${Math.max(0, top - 20)}px`;
+  const above = inComposer || rect.top > innerHeight / 2;
+  const top =
+    inComposer && composerTop >= menu.scrollHeight + 24
+      ? composerTop
+      : rect.top;
+  menu.style.maxHeight = `${Math.max(0, (above ? top : innerHeight - rect.bottom) - 20)}px`;
   menu.style.left = `${Math.max(12, Math.min(rect.left + rect.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 12))}px`;
-  menu.style.bottom = `${innerHeight - top + 8}px`;
+  menu.style.top = above ? "auto" : `${rect.bottom + 8}px`;
+  menu.style.bottom = above ? `${innerHeight - top + 8}px` : "auto";
 }
 
 menu.addEventListener("beforetoggle", (event) => {

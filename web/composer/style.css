@@ -380,6 +380,15 @@ width: min(300px, calc(100vw - 16px)); }
 #conv-controls #downgrade-chip[hidden] { display: none; }
 @media (max-width: 700px) {
   #composer-wrap { padding: 0 var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
+  /* phone-controls.ts moves the controls under the title bar, over the
+     thread; they slide up behind it while the reader scrolls down. */
+  #main { position: relative; }
+  #main > #conv-controls { position: absolute; z-index: var(--z-chrome);
+    top: var(--mobile-shell-height); left: 0; right: 0; max-width: none; margin: 0;
+    padding: 0 var(--space-3); background: var(--bg); border-bottom: 1px solid var(--border);
+    transition: transform var(--motion-fast) ease; }
+  #main > #conv-controls.away { transform: translateY(-100%); }
+  #scroll { padding-top: var(--conv-controls-height, 0px); }
   html:not([data-embed]) #composer {
     padding: var(--space-3);
     gap: 0 var(--space-2);

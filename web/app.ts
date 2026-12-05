@@ -4,6 +4,7 @@
 // Capture dispatch precedes local input handlers; unclaimed keys stay native.
 import { startMainThreadTiming } from "./main-thread-timing.js";
 import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
+import "./phone-controls.js";
 import * as threadState from "./row-thread-state.js";
 import { rowThreads } from "./row-thread-state/index.js";
 import { startBackendDiscovery } from "./backends/discovery/index.js";
