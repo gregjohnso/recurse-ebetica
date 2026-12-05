@@ -356,7 +356,11 @@ html[data-studio] .agent-unread { display: none; }
   .tree-section-header:hover .section-actions, .agent:hover .row-actions { display: inline-flex; }
 }
 .tree-section-header:focus-within .section-actions, .agent:focus-within .row-actions { display: inline-flex; }
-/* Touch screens use the hold menu; a keyboard there still reaches buttons. */
+/* Touch screens use swipe and long-press actions; never pop the desktop ⋮ box
+   over compact mobile rows when the list focuses the selected agent. */
+@media (pointer: coarse) {
+  #agent-list .agent .row-actions { display: none; }
+}
 @media (hover: none) {
   .tree-section-header:not(:has(:focus-visible)) .section-actions,
   .agent:not(:focus-visible):not(:has(:focus-visible)) .row-actions { display: none; }

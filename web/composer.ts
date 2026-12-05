@@ -12,7 +12,7 @@ import {
 } from "./backends/conversation-id/index.js";
 import { currentUiOwnerId, state, DRAFT, LAST_AGENT_KEY } from "./state.js";
 import { sharedTrees } from "./shared-trees.js";
-import { $, inputEl, sendEl } from "./dom.js";
+import { $, inputEl, scrollEl, sendEl } from "./dom.js";
 import { newClientMessageId } from "./composer/send.js";
 import { modelStep } from "./model-step/index.js";
 import {
@@ -1311,7 +1311,8 @@ inputEl.addEventListener("input", () => {
   // storage.
   noteComposerInput(activeComposerOwnerId());
   autosize();
-  scrollThreadToBottom();
+  if (scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight > 2)
+    scrollThreadToBottom();
   refreshAttachmentSendState();
   refreshSkillAutocomplete();
 });
