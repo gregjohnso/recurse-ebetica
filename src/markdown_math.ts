@@ -63,7 +63,47 @@ function literal(opener: string): MathToken {
   };
 }
 
+function closingInlineDollar(source: string): number {
+  if (source.length < 3 || source[0] !== "$" || source[1] === "$") return -1;
+  if (/\s/.test(source[1]!)) return -1;
+  const limit = Math.min(source.length - 1, 1 + CLOSE_SCAN_LIMIT);
+  for (let i = 1; i <= limit; i++) {
+    if (source[i] === "\n" && source[i + 1] === "\n") return -1;
+    if (source[i] !== "$" || isEscaped(source, i)) continue;
+    // Unescaped $ inside single-dollar math cannot be literal; either it
+    // closes validly here or the opening $ was ordinary prose (e.g. currency).
+    if (/\s/.test(source[i - 1]!)) return -1;
+    if (i + 1 < source.length && /[0-9$]/.test(source[i + 1]!)) return -1;
+    return i;
+  }
+  return -1;
+}
+
 function inlineMath(src: string): MathToken | undefined {
+  if (src.startsWith("$$")) {
+    const end = closingDelimiter(src, 2, "$$");
+    if (end < 0) return literal("$$");
+    const text = src.slice(2, end);
+    if (!text.trim() || text.length > MAX_TEX_LENGTH) return literal("$$");
+    return {
+      type: "math-inline",
+      raw: src.slice(0, end + 2),
+      text,
+      displayMode: true,
+    };
+  }
+  if (src.startsWith("$")) {
+    const end = closingInlineDollar(src);
+    if (end < 0) return undefined;
+    const text = src.slice(1, end);
+    if (text.length > MAX_TEX_LENGTH) return undefined;
+    return {
+      type: "math-inline",
+      raw: src.slice(0, end + 1),
+      text,
+      displayMode: false,
+    };
+  }
   const opener = src.startsWith("\\(")
     ? "\\("
     : src.startsWith("\\[")
@@ -85,14 +125,16 @@ function inlineMath(src: string): MathToken | undefined {
 }
 
 function blockMath(src: string): MathToken | undefined {
-  const opener = /^ {0,3}\\\[/.exec(src);
+  const opener = /^ {0,3}(\\\[|\$\$)/.exec(src);
   if (!opener) return undefined;
+  const close = opener[1] === "$$" ? "$$" : "\\]";
   const start = opener[0].length;
-  const end = closingDelimiter(src, start, "\\]");
+  const end = closingDelimiter(src, start, close);
   if (end < 0) return undefined;
   const text = src.slice(start, end);
-  if (text.length > MAX_TEX_LENGTH) return undefined;
-  let rawEnd = end + 2;
+  if ((close === "$$" && !text.trim()) || text.length > MAX_TEX_LENGTH)
+    return undefined;
+  let rawEnd = end + close.length;
   while (rawEnd < src.length && src[rawEnd] === "\n") rawEnd++;
   return {
     type: "math-block",
@@ -110,12 +152,16 @@ function findInlineStart(src: string): number | undefined {
       !isEscaped(src, i)
     )
       return i;
+    if (src[i] === "$" && !isEscaped(src, i)) {
+      if (src[i + 1] === "$") return i;
+      if (!/\s/.test(src[i + 1]!)) return i;
+    }
   }
   return undefined;
 }
 
 function findBlockStart(src: string): number | undefined {
-  return /^ {0,3}\\\[/m.exec(src)?.index;
+  return /^ {0,3}(?:\\\[|\$\$)/m.exec(src)?.index;
 }
 
 const render = (token: Tokens.Generic): string => {
