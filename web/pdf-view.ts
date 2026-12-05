@@ -7,10 +7,43 @@ import type { CommentBox } from "./artifacts/artifact-state.js";
 
 const MAX_PAGES = 100;
 const MAX_CANVAS_PIXELS = 1 << 23;
+const MAX_CACHE_ENTRIES = 16;
+const MAX_CACHE_BYTES = 64 * 1024 * 1024;
+const MAX_CACHED_FILE_BYTES = 32 * 1024 * 1024;
 const ASSETS = "/static/pdfjs/";
 
 let library: Promise<typeof import("pdfjs-dist")> | null = null;
 const views = new Map<HTMLElement, AbortController>();
+const pdfByteCache = new Map<string, Uint8Array>();
+let pdfCacheBytes = 0;
+
+function readCachedPdf(url: string): Uint8Array | null {
+  const bytes = pdfByteCache.get(url);
+  if (!bytes) return null;
+  pdfByteCache.delete(url);
+  pdfByteCache.set(url, bytes);
+  return bytes;
+}
+
+function writeCachedPdf(url: string, bytes: Uint8Array): void {
+  if (bytes.byteLength > MAX_CACHED_FILE_BYTES) return;
+  const existing = pdfByteCache.get(url);
+  if (existing) {
+    pdfCacheBytes -= existing.byteLength;
+    pdfByteCache.delete(url);
+  }
+  while (
+    pdfByteCache.size >= MAX_CACHE_ENTRIES ||
+    pdfCacheBytes + bytes.byteLength > MAX_CACHE_BYTES
+  ) {
+    const oldest = pdfByteCache.keys().next().value;
+    if (oldest === undefined) break;
+    pdfCacheBytes -= pdfByteCache.get(oldest)!.byteLength;
+    pdfByteCache.delete(oldest);
+  }
+  pdfByteCache.set(url, bytes);
+  pdfCacheBytes += bytes.byteLength;
+}
 interface HeldDocument {
   doc: PDFDocumentProxy;
   pins: number;
@@ -89,6 +122,7 @@ export function mountPdf(container: HTMLElement, url: string): void {
   container.replaceChildren(note("Loading PDF…"));
   void show(container, url, controller.signal).catch((error: unknown) => {
     if (controller.signal.aborted) return;
+    console.warn("PDF preview failed:", url, error);
     container.replaceChildren(
       note(
         error instanceof DOMException && error.name === "NotFoundError"
@@ -110,15 +144,13 @@ export function releasePdfs(root?: Element): void {
   }
 }
 
-async function show(
-  container: HTMLElement,
+async function loadPdfBytes(
   url: string,
   signal: AbortSignal,
-): Promise<void> {
-  const [lib, response] = await Promise.all([
-    pdfjs(),
-    fetch(url, { signal, credentials: "same-origin" }),
-  ]);
+): Promise<Uint8Array> {
+  const cached = readCachedPdf(url);
+  if (cached) return cached.slice();
+  const response = await fetch(url, { signal, credentials: "same-origin" });
   if (response.status === 404)
     throw new DOMException(
       "File not found. Check the link or choose another file.",
@@ -126,6 +158,18 @@ async function show(
     );
   if (!response.ok) throw new Error(`PDF fetch failed: ${response.status}`);
   const data = new Uint8Array(await response.arrayBuffer());
+  signal.throwIfAborted();
+  writeCachedPdf(url, data);
+  // Copy before handing off because pdf.js transfers the buffer to its worker.
+  return data.slice();
+}
+
+async function show(
+  container: HTMLElement,
+  url: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const [lib, data] = await Promise.all([pdfjs(), loadPdfBytes(url, signal)]);
   signal.throwIfAborted();
   const task = lib.getDocument({
     data,
