@@ -273,11 +273,13 @@ export class ConfigActions {
       let selectedLevel = level;
       if (selectedLevel === null) {
         const wanted = payload.effort;
+        const explicit = wanted !== undefined && wanted !== "default";
         const home = config.levels.ladderHome(
           resolved,
-          wanted === undefined || wanted === "default" ? null : wanted,
+          explicit ? wanted : null,
         );
-        if (home !== null) {
+        // An explicit thinking choice stays as chosen; only an exact ladder match adopts its level.
+        if (home !== null && (!explicit || home[2] === wanted)) {
           selectedLevel = home[0];
           payload.effort = home[2];
         }

@@ -80,7 +80,7 @@ const remoteSections = [
     buildProviderApiKeySection(body, "OpenRouter"),
   ),
   section("Custom model keys", "providers", buildCustomKeysSection),
-  section("Effort levels", "models", buildLadderSection),
+  section("Safety review", "models", buildLadderSection),
   section("Model menu", "models", buildModelMenuSection),
   section("Context", "models", buildPromptCacheSection),
   section("Maximum context window", "models", buildMaximumContextSection),

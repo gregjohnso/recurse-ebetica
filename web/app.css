@@ -1178,6 +1178,8 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .settings-section .row.effort > .hint[hidden] { display: none; }
 .settings-section .efforts .settings-row-value { color: var(--text); }
 .settings-section .efforts-intro { margin: 0 var(--space-5) var(--space-3); }
+/* The composer's model picker replaces the effort-level editor; only safety review stays. */
+.settings-section :is(.efforts-intro, .efforts > .row.effort) { display: none; }
 .settings-section .efforts + .msg:not(:empty) { margin: var(--space-3) var(--space-4) 0; }
 .efforts ~ .model-list-update { margin-top: var(--space-3); }
 .settings-section .efforts-failed[hidden] { display: none; }
