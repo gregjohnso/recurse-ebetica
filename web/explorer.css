@@ -516,9 +516,17 @@
   min-height: 0;
   container-type: size;
 }
-.explorer .image-zoom-viewport .files-image-frame {
+.explorer .image-zoom-viewport .files-image-frame,
+.explorer .image-zoom-viewport .files-pdf[data-pdf-pages="single"] {
   --image-aspect: 1;
   width: min(100cqw, calc(100cqh * var(--image-aspect)));
+}
+.explorer .image-zoom-viewport .files-pdf[data-pdf-pages="single"] {
+  padding: 0;
+  gap: 0;
+}
+.explorer .image-zoom-viewport .files-pdf[data-pdf-pages="multi"] {
+  width: min(100cqw, 920px);
 }
 .explorer .image-zoom-viewport .files-image {
   width: 100%;

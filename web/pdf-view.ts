@@ -179,6 +179,12 @@ async function show(
   const first = (await doc.getPage(1)).getViewport({ scale: 1 });
   signal.throwIfAborted();
   const count = Math.min(doc.numPages, MAX_PAGES);
+  container.dataset.pdfPages = count === 1 ? "single" : "multi";
+  if (first.width > 0 && first.height > 0)
+    container.style.setProperty(
+      "--image-aspect",
+      String(first.width / first.height),
+    );
   const pages = Array.from({ length: count }, (_, index) => {
     const canvas = document.createElement("canvas");
     canvas.className = "files-pdf-page";
@@ -222,7 +228,8 @@ async function drawPage(
   if (canvas.dataset.drawn !== "pending") return;
   const natural = page.getViewport({ scale: 1 });
   const width = container.clientWidth || natural.width;
-  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const maxDpr = container.dataset.pdfPages === "single" ? 3 : 2;
+  const ratio = Math.min(Math.max(window.devicePixelRatio || 1, 2), maxDpr);
   let scale = (width / natural.width) * ratio;
   const area = natural.width * natural.height * scale * scale;
   if (area > MAX_CANVAS_PIXELS) scale *= Math.sqrt(MAX_CANVAS_PIXELS / area);

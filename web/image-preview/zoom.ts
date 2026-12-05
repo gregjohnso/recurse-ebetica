@@ -60,6 +60,13 @@ export function installImageZoom(image: HTMLImageElement): void {
   if (frame) installFrameZoom(frame);
 }
 
+function hasBoxCapture(frame: HTMLElement, pointerId: number): boolean {
+  if (frame.hasPointerCapture(pointerId)) return true;
+  for (const child of frame.querySelectorAll<HTMLElement>(".report-box-frame"))
+    if (child.hasPointerCapture(pointerId)) return true;
+  return false;
+}
+
 export function installFrameZoom(
   frame: HTMLElement,
   controls?: {
@@ -84,6 +91,7 @@ export function installFrameZoom(
   let scale = 1,
     x = 0,
     y = 0;
+  let alignedTop = false;
   const pointers = new Map<number, { x: number; y: number }>();
   let tap = { time: 0, x: 0, y: 0 };
   let moved = false;
@@ -93,20 +101,27 @@ export function installFrameZoom(
   if (!controls) {
     reset.type = "button";
     reset.className = "btn sm image-zoom-reset";
-    reset.textContent = "Fit image";
+    reset.textContent = frame.classList.contains("files-pdf")
+      ? "Fit PDF"
+      : "Fit image";
     viewport.append(reset);
   }
-  const paint = () => {
+  const viewportMetrics = () => {
     const bottom = parseFloat(getComputedStyle(viewport).paddingBottom) || 0;
-    const viewportHeight = Math.max(0, viewport.clientHeight - bottom);
+    const height = Math.max(0, viewport.clientHeight - bottom);
     const limitX = Math.max(
       0,
       (frame.offsetWidth * scale - viewport.clientWidth) / 2,
     );
-    const limitY = Math.max(
-      0,
-      (frame.offsetHeight * scale - viewportHeight) / 2,
-    );
+    const limitY = Math.max(0, (frame.offsetHeight * scale - height) / 2);
+    return { bottom, height, limitX, limitY };
+  };
+  const paint = () => {
+    const { height, limitX, limitY } = viewportMetrics();
+    if (!alignedTop && scale === 1 && frame.offsetHeight > height + 2) {
+      y = limitY;
+      alignedTop = true;
+    }
     x = Math.max(-limitX, Math.min(limitX, x));
     y = Math.max(-limitY, Math.min(limitY, y));
     frame.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
@@ -126,9 +141,14 @@ export function installFrameZoom(
   };
   reset.onclick = () => {
     scale = 1;
-    x = y = 0;
+    x = 0;
+    const { height, limitY } = viewportMetrics();
+    y = frame.offsetHeight > height + 2 ? limitY : 0;
     paint();
   };
+  const resizeObserver = new ResizeObserver(() => paint());
+  resizeObserver.observe(viewport);
+  resizeObserver.observe(frame);
   if (controls) {
     const stepZoom = (factor: number) => {
       const rect = viewport.getBoundingClientRect();
@@ -164,7 +184,9 @@ export function installFrameZoom(
     (event) => {
       event.preventDefault();
       const delta = wheelPixels(event, viewport);
-      if (event.ctrlKey || event.metaKey || scale === 1) {
+      const { height } = viewportMetrics();
+      const tallAtFit = scale === 1 && frame.offsetHeight > height + 2;
+      if (event.ctrlKey || event.metaKey || (scale === 1 && !tallAtFit)) {
         if (
           !event.ctrlKey &&
           !event.metaKey &&
@@ -223,8 +245,8 @@ export function installFrameZoom(
       y += dy / 2;
       paint();
     } else if (
-      scale > 1 &&
-      !frame.hasPointerCapture(event.pointerId) &&
+      (scale > 1 || frame.offsetHeight > viewportMetrics().height + 2) &&
+      !hasBoxCapture(frame, event.pointerId) &&
       !(event.pointerType === "mouse" && (event.ctrlKey || event.metaKey))
     ) {
       x += dx;
@@ -240,7 +262,7 @@ export function installFrameZoom(
       event.pointerType !== "mouse" &&
       !moved &&
       !pinched &&
-      !frame.hasPointerCapture(event.pointerId)
+      !hasBoxCapture(frame, event.pointerId)
     ) {
       // Invariant: Taps are timed by when they happened, so a busy page
       // still sees a quick double tap as one.

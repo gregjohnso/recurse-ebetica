@@ -1,7 +1,11 @@
 // Render each file kind and manage lazy previews and viewer resources.
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { canDraw, installImageZoom } from "../image-preview/index.js";
+import {
+  canDraw,
+  installFrameZoom,
+  installImageZoom,
+} from "../image-preview/index.js";
 import { openFileTab } from "../panes.js";
 import { mountPdf, releasePdfs } from "../pdf-view.js";
 import { state } from "../state.js";
@@ -136,7 +140,14 @@ export function previewTemplate(
         ></video>`;
   const pdf = file.preview === "pdf" ? downloadHref(cid, file) : null;
   if (pdf)
-    return html`<div class="files-pdf report-doc" data-files-pdf=${pdf}></div>`;
+    return detail
+      ? keyed(
+          file.key,
+          html`<div class="image-zoom-viewport">
+            <div class="files-pdf report-doc" data-files-pdf=${pdf}></div>
+          </div>`,
+        )
+      : html`<div class="files-pdf report-doc" data-files-pdf=${pdf}></div>`;
   if (file.preview === "document") {
     const url = downloadHref(cid, file);
     if (url)
@@ -257,8 +268,11 @@ function syncDocuments(root: Element): void {
 export function mountViewers(root: Element): void {
   syncDocuments(root);
   releasePdfs();
-  for (const pdf of root.querySelectorAll<HTMLElement>("[data-files-pdf]"))
+  for (const pdf of root.querySelectorAll<HTMLElement>("[data-files-pdf]")) {
     mountPdf(pdf, pdf.dataset.filesPdf!);
+    if (pdf.parentElement?.classList.contains("image-zoom-viewport"))
+      installFrameZoom(pdf);
+  }
 }
 
 /** Dispose a view's resources, or prune only disconnected documents and PDFs. */
