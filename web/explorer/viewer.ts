@@ -842,13 +842,13 @@ function syncHtmlPreview(view: Viewer): void {
     });
 }
 
-function resolveMarkdownImagePath(
+function resolveMarkdownRelativePath(
   documentPath: string,
-  imagePath: string,
+  targetPath: string,
 ): string {
-  if (/^(?:\/|~\/)/.test(imagePath)) return imagePath;
+  if (/^(?:\/|~\/)/.test(targetPath)) return targetPath;
   const dir = documentPath.slice(0, Math.max(0, documentPath.lastIndexOf("/")));
-  const parts = `${dir}/${imagePath}`.split("/");
+  const parts = `${dir}/${targetPath}`.split("/");
   const normalized: string[] = [];
   for (const part of parts) {
     if (!part || part === ".") continue;
@@ -874,8 +874,27 @@ function syncMarkdownPreview(view: Viewer): void {
     agentId: view.cid,
     signal: controller.signal,
     documentPath: docPath,
+    resolveRelative: (relPath, isImage) => {
+      if (isImage || !relPath) return null;
+      const target = resolveMarkdownRelativePath(docPath, relPath);
+      return endpoint(view.cid, "/raw", {
+        path: relPath.endsWith("/") ? `${target}/README.md` : target,
+      });
+    },
+    openRelative: (relPath) => {
+      if (!relPath) return false;
+      const target = resolveMarkdownRelativePath(docPath, relPath);
+      void openFile(
+        view,
+        relPath.endsWith("/") ? `${target}/README.md` : target,
+      );
+      return true;
+    },
     openImagePath: (imagePath, sourceDoc) => {
-      const target = resolveMarkdownImagePath(sourceDoc || docPath, imagePath);
+      const target = resolveMarkdownRelativePath(
+        sourceDoc || docPath,
+        imagePath,
+      );
       void openFile(view, target);
       return true;
     },

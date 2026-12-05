@@ -294,11 +294,6 @@ body:has(#sidebar:focus-within)
   color: var(--accent);
   font-weight: 600;
 }
-@media (hover: hover) {
-  #dock .dv-tab.dv-inactive-tab:hover {
-    background: color-mix(in srgb, var(--dock-strip) 70%, var(--bg));
-  }
-}
 #dock .dock-tab-icon {
   display: inline-flex;
   flex: none;
