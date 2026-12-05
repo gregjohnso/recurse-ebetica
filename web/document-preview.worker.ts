@@ -214,6 +214,11 @@ interface SyntaxNode {
 }
 
 async function syntax(text: string, name: string): Promise<SourceToken[]> {
+  try {
+    const { highlightWithShiki } = await import("./shiki-highlight.js");
+    const shikiTokens = await highlightWithShiki(text, name);
+    if (shikiTokens !== null) return shikiTokens;
+  } catch {}
   const { getLang, highlighter } = await import("@git-diff-view/core");
   const language = getLang(name);
   if (!highlighter.hasRegisteredCurrentLang(language)) return [];
@@ -230,7 +235,7 @@ async function syntax(text: string, name: string): Promise<SourceToken[]> {
     const scopes = classes.length ? [...inherited, classes] : inherited;
     if (node.type === "text" && node.value) {
       spans += scopes.length;
-      if (tokens.length >= 4000 || spans > 4000)
+      if (tokens.length >= 24_000 || spans > 24_000)
         throw Error("Source syntax exceeds the preview limit.");
       tokens.push({ text: node.value, scopes });
     }

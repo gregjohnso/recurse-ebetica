@@ -25,6 +25,7 @@ export const APP_CSS_SOURCES = [
   "web/artifacts/style.css",
   "web/theme.css",
   "web/panes/powerbar.css",
+  "web/source-preview.css",
   "web/app.css",
   "web/tui.css",
 ] as const;

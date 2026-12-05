@@ -1,22 +1,40 @@
-/* Read-only source uses the same theme variables as Changes. */
-.source-syntax :is(.hljs-comment, .hljs-quote) {
+/* Source and Markdown preview syntax colours from the active theme's tokens. */
+.source-syntax :is(.hljs-comment, .hljs-quote, .tok-comment, .tok-quote) {
   color: var(--syntax-comment);
   font-style: italic;
 }
 .source-syntax
-  :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-section) {
+  :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .tok-keyword) {
   color: var(--syntax-keyword);
 }
-.source-syntax :is(.hljs-string, .hljs-regexp, .hljs-symbol, .hljs-addition) {
+.source-syntax :is(.hljs-section, .tok-heading) {
+  color: var(--syntax-keyword);
+  font-weight: 600;
+}
+.source-syntax .tok-heading-punct {
+  color: var(--accent);
+  font-weight: 600;
+}
+.source-syntax
+  :is(
+    .hljs-string,
+    .hljs-regexp,
+    .hljs-symbol,
+    .hljs-addition,
+    .tok-string,
+    .tok-link-title,
+    .tok-addition
+  ) {
   color: var(--syntax-string);
 }
-.source-syntax :is(.hljs-number, .hljs-bullet) {
+.source-syntax :is(.hljs-number, .hljs-bullet, .tok-number, .tok-bullet) {
   color: var(--syntax-number);
 }
-.source-syntax :is(.hljs-title, .hljs-name, .hljs-attr, .hljs-attribute) {
+.source-syntax
+  :is(.hljs-title, .hljs-name, .hljs-attr, .hljs-attribute, .tok-fn) {
   color: var(--syntax-name);
 }
-.source-syntax :is(.hljs-built_in, .hljs-type, .hljs-title.class_) {
+.source-syntax :is(.hljs-built_in, .hljs-type, .hljs-title.class_, .tok-type) {
   color: var(--syntax-type);
 }
 .source-syntax
@@ -29,28 +47,40 @@
     .hljs-doctag,
     .hljs-selector-id,
     .hljs-selector-class,
-    .hljs-selector-pseudo
+    .hljs-selector-pseudo,
+    .tok-tag,
+    .tok-lang
   ) {
   color: var(--syntax-tag);
 }
-.source-syntax .hljs-meta {
+.source-syntax :is(.hljs-code, .tok-code) {
+  color: var(--code-text);
+}
+.source-syntax :is(.hljs-meta, .hljs-meta .hljs-keyword, .tok-meta) {
   color: var(--muted);
 }
-.source-syntax .hljs-meta .hljs-keyword {
-  color: var(--muted);
+.source-syntax :is(.tok-punct, .tok-sep) {
+  color: var(--text-faint);
 }
 .source-syntax .hljs-meta .hljs-string {
   color: var(--syntax-string);
 }
-.source-syntax .hljs-deletion {
+.source-syntax :is(.hljs-deletion, .tok-deletion) {
   color: var(--danger);
 }
-.source-syntax .hljs-emphasis {
+.source-syntax :is(.hljs-emphasis, .tok-italic) {
+  color: var(--syntax-tag);
   font-style: italic;
 }
-.source-syntax .hljs-strong {
+.source-syntax :is(.hljs-strong, .tok-bold) {
+  color: var(--syntax-name);
   font-weight: 600;
 }
-.source-syntax .hljs-link {
+.source-syntax .tok-strike {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+.source-syntax :is(.hljs-link, .tok-link) {
+  color: var(--accent);
   text-decoration: underline;
 }

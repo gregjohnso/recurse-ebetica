@@ -9,6 +9,7 @@ import {
 } from "./document-media/index.js";
 import { renderMathIn, renderMathPlaceholders } from "./math.js";
 import { isMermaidLang, renderMermaidIn } from "./mermaid.js";
+import { highlightSource } from "./source-preview.js";
 import { documentMarkdownFragment } from "./util.js";
 import { readAgentLink, readArtifactLink } from "./deep-link.js";
 import { diffKeys, markDocumentChanges } from "./document-diff.js";
@@ -197,11 +198,16 @@ function markdownFragment(
   // runs.
   const template = document.createElement("template");
   template.content.append(documentMarkdownFragment(source));
-  const mermaidBlocks = [
-    ...template.content.querySelectorAll<HTMLElement>("pre > code"),
-  ].filter((el) =>
-    isMermaidLang([...el.classList].find((c) => c.startsWith("language-"))),
-  );
+  const codeBlocks: { el: HTMLElement; lang: string }[] = [];
+  const mermaidBlocks: HTMLElement[] = [];
+  for (const el of template.content.querySelectorAll<HTMLElement>(
+    "pre > code",
+  )) {
+    const langClass = [...el.classList].find((c) => c.startsWith("language-"));
+    if (isMermaidLang(langClass)) mermaidBlocks.push(el);
+    else if (langClass)
+      codeBlocks.push({ el, lang: langClass.slice("language-".length) });
+  }
   const images = [
     ...template.content.querySelectorAll<HTMLImageElement>("img"),
   ].map((image) => ({ image, source: image.getAttribute("src") }));
@@ -346,6 +352,10 @@ function markdownFragment(
     for (const el of mermaidBlocks) {
       if (!el.parentElement?.isConnected) continue;
       renderMermaidIn(el.parentElement.parentElement ?? template.content);
+    }
+    for (const { el, lang } of codeBlocks) {
+      if (options.signal.aborted || !el.isConnected) continue;
+      highlightSource(el, `snippet.${lang}`);
     }
   });
   return template.content;
