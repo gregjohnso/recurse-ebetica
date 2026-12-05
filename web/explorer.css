@@ -174,7 +174,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-4);
+  padding: var(--space-2) var(--space-4);
   background: var(--panel);
   border-bottom: 1px solid var(--border);
 }
@@ -298,9 +298,9 @@
 .explorer-draw,
 .explorer-download {
   flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-md);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
   corner-shape: var(--corner-shape);
   color: var(--muted);
 }
@@ -323,15 +323,17 @@
   background: var(--input-bg);
 }
 .explorer-filebar .html-file-modes .btn {
-  --button-min-height: 24px;
-  min-height: 24px;
+  --button-min-height: 20px;
+  min-height: 20px;
+  height: 20px;
   padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-sm);
   corner-shape: var(--corner-shape);
   background: transparent;
   color: var(--muted);
-  font-size: 0.78125rem;
+  font-size: 0.71875rem;
+  line-height: 1;
   font-weight: 400;
 }
 .explorer-filebar .html-file-modes .btn[aria-pressed="true"] {
@@ -347,15 +349,17 @@
   }
 }
 .explorer-filebar > .btn {
-  --button-min-height: 28px;
-  min-height: 28px;
+  --button-min-height: 24px;
+  min-height: 24px;
+  height: 24px;
   padding: 0 var(--space-3);
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   corner-shape: var(--corner-shape);
   background: transparent;
   color: var(--muted);
-  font-size: 0.78125rem;
+  font-size: 0.71875rem;
+  line-height: 1;
 }
 @media (hover: hover) {
   .explorer-filebar > .btn:not(.primary):hover {

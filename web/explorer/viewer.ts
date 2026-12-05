@@ -658,7 +658,10 @@ function preview(view: Viewer): TemplateResult {
             This file cannot be shown as text. Download it to open it.
           </p>`
         : nothing}
-    ${item?.kind === "text" && !view.editing && !view.formattedLoading
+    ${item?.kind === "text" &&
+    !view.editing &&
+    !view.formattedLoading &&
+    !(view.formattedPreview && format === "Markdown")
       ? html`<pre
           class="explorer-source report-doc explorer-source-only"
           tabindex="0"
@@ -689,13 +692,6 @@ function preview(view: Viewer): TemplateResult {
                 Download the file to read the rest.
               </p>`}`
       : nothing}
-    ${item?.kind === "text" &&
-    !view.editing &&
-    !view.formattedLoading &&
-    !(view.formattedPreview && format === "Markdown")
-      ? html`<div class="report-comments explorer-source-only"></div>
-          <div class="report-bar explorer-source-only"></div>`
-      : nothing}
     ${showingHtml
       ? html`<p class="html-file-note">${HTML_OFFLINE_NOTE}</p>
           <div class="explorer-html-preview"></div>`
@@ -703,8 +699,15 @@ function preview(view: Viewer): TemplateResult {
     ${view.formattedPreview && format === "Markdown"
       ? keyed(
           item?.version,
-          html`<div class="explorer-markdown artifact-doc"></div>`,
+          html`<div class="explorer-markdown artifact-doc report-doc"></div>`,
         )
+      : nothing}
+    ${item?.kind === "text" &&
+    !view.editing &&
+    !view.formattedLoading &&
+    !showingHtml
+      ? html`<div class="report-comments"></div>
+          <div class="report-bar"></div>`
       : nothing}`;
 }
 
@@ -712,8 +715,11 @@ function syncComments(view: Viewer): void {
   const item = view.preview;
   const code = view.element.querySelector(".explorer-source code");
   const binary = view.element.querySelector(".explorer-binary");
+  const markdown = view.element.querySelector(".explorer-markdown");
   const path =
-    (code || binary) && item ? absolutePath(item.root, item.path) : null;
+    (code || binary || markdown) && item
+      ? absolutePath(item.root, item.path)
+      : null;
   const id = path ? `explorer:${path}` : null;
   view.element._rs ??= createCommentState(view.cid);
   Object.assign(view.element._rs, {
@@ -839,6 +845,8 @@ export function renderExplorer(
     </section>`,
     view.element,
   );
+  syncHtmlPreview(view);
+  syncMarkdownPreview(view);
   syncComments(view);
   if (view.element.querySelector(".explorer-binary")) {
     mountViewers(view.element);
@@ -853,8 +861,6 @@ export function renderExplorer(
         { once: true },
       );
   } else releaseViewers(view.element);
-  syncHtmlPreview(view);
-  syncMarkdownPreview(view);
 }
 
 document.addEventListener("recurse:attachment-availability", () => {
