@@ -171,7 +171,12 @@ button.files-preview-placeholder { cursor: pointer; }
 video.files-media { background: var(--media-backdrop); }
 .files-pdf { display: grid; gap: var(--space-3); padding: var(--space-3) 0; }
 .files-pdf-page { display: block; width: 100%; height: auto; background: var(--page); }
-.files-markdown { padding: var(--space-4) var(--space-5); }
+.files-markdown { box-sizing: border-box; width: 100%; max-width: min(100%, 920px);
+  margin-inline: auto; padding: var(--space-6) calc(var(--space-6) * 2) calc(var(--space-6) * 2);
+  font-size: 0.9375rem; line-height: 1.65; }
+@media (max-width: 700px) {
+  .files-markdown { padding: var(--space-5); }
+}
 .files-text-wrap > .doc-changes { margin-inline: var(--space-5); }
 .files-text-wrap > .doc-changes { margin-block: var(--space-3) 0; }
 .files-summary:focus { outline: none; }
