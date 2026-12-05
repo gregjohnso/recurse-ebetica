@@ -636,6 +636,25 @@ export function createDockHost(
     },
     true,
   );
+  const stopDockResize = () => {
+    document.body.classList.remove("dock-resizing");
+  };
+  container.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!(event.target as Element | null)?.closest(".dv-sash")) return;
+      document.body.classList.add("dock-resizing");
+      window.getSelection()?.removeAllRanges();
+    },
+    true,
+  );
+  window.addEventListener("pointerup", stopDockResize);
+  window.addEventListener("pointercancel", stopDockResize);
+  window.addEventListener("blur", stopDockResize);
+  document.addEventListener("selectstart", (event) => {
+    if (document.body.classList.contains("dock-resizing"))
+      event.preventDefault();
+  });
   container.addEventListener("auxclick", (event) => {
     if (event.button !== 1) return;
     const id = (event.target as Element).closest<HTMLElement>(".dv-tab")
