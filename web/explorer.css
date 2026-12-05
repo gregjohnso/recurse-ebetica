@@ -413,36 +413,67 @@
   tab-size: 4;
   color: var(--text);
 }
-.pane-body:has(> .explorer > .explorer-editor) {
+.pane-body:has(> .explorer > .explorer-editor-wrap) {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
 }
-.explorer:has(> .explorer-editor) {
+.explorer:has(> .explorer-editor-wrap) {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
-.explorer:has(> .explorer-editor) > .explorer-filebar {
+.explorer:has(> .explorer-editor-wrap) > .explorer-filebar {
   flex: none;
 }
+.explorer-editor-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  overflow: hidden;
+  background: var(--bg);
+}
+.explorer-editor-highlight,
 .explorer-editor {
+  grid-area: 1 / 1;
   display: block;
   box-sizing: border-box;
-  flex: 1;
   width: 100%;
+  height: 100%;
   min-height: 0;
   margin: 0;
   padding: var(--space-5);
   border: 0;
-  resize: none;
-  background: var(--bg);
-  color: var(--text);
   font: 0.78125rem/1.6 var(--font-mono);
   tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: auto;
+}
+.explorer-editor-highlight {
+  pointer-events: none;
+  background: var(--bg);
+  color: var(--text);
+  scrollbar-width: none;
+}
+.explorer-editor-highlight::-webkit-scrollbar {
+  display: none;
+}
+.explorer-editor {
+  position: relative;
+  z-index: var(--z-raised);
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+}
+.explorer-editor::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: transparent;
 }
 .explorer-editor:focus {
   outline: none;

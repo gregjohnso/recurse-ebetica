@@ -88,26 +88,7 @@ body #panes.docked.on {
   display: none;
 }
 #dock .dv-sash::after {
-  content: "";
-  position: absolute;
-  pointer-events: none;
-  transition: background var(--motion-fast);
-}
-#dock .dv-horizontal > .dv-sash-container > .dv-sash::after {
-  inset: 0 auto 0 50%;
-  width: 1px;
-}
-#dock .dv-vertical > .dv-sash-container > .dv-sash::after {
-  inset: 50% 0 auto;
-  height: 1px;
-}
-#dock .dv-sash:not(.dv-disabled):active::after {
-  background: var(--accent);
-}
-@media (hover: hover) {
-  #dock .dv-sash:not(.dv-disabled):hover::after {
-    background: var(--accent);
-  }
+  display: none;
 }
 #dock .dockview-theme-abyss-spaced {
   background-color: transparent;

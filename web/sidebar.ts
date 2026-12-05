@@ -1389,8 +1389,60 @@ export function refreshUpBtn(authoritativeTree = false): void {
 }
 
 // The phone list is a screen, not a dismissible drawer.
+const SIDEBAR_HIDDEN_KEY = "recurse.sidebarHidden";
+const SIDEBAR_SCROLL_KEY = "recurse.sidebarScrollTop";
 const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
+if (!embedded) {
+  try {
+    if (localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1") {
+      sidebar.classList.add("desktop-hidden");
+      menuBtn.setAttribute("aria-expanded", "false");
+    }
+  } catch {}
+}
+let sidebarScrollRestored = false;
+let sidebarScrollTimer = 0;
+function restoreSidebarScroll(): void {
+  if (sidebarScrollRestored || embedded) return;
+  try {
+    const raw = localStorage.getItem(SIDEBAR_SCROLL_KEY);
+    if (!raw) {
+      sidebarScrollRestored = true;
+      return;
+    }
+    const target = Number(raw);
+    if (
+      Number.isFinite(target) &&
+      target > 0 &&
+      listEl.scrollHeight > listEl.clientHeight
+    ) {
+      listEl.scrollTop = target;
+      sidebarScrollRestored = true;
+    }
+  } catch {
+    sidebarScrollRestored = true;
+  }
+}
+listEl.addEventListener(
+  "scroll",
+  () => {
+    if (embedded) return;
+    clearTimeout(sidebarScrollTimer);
+    sidebarScrollTimer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          SIDEBAR_SCROLL_KEY,
+          String(Math.round(listEl.scrollTop)),
+        );
+      } catch {}
+    }, 150);
+  },
+  { passive: true },
+);
+addEventListener("recurse:tree-authoritative", () =>
+  requestAnimationFrame(restoreSidebarScroll),
+);
 menuBtn.onclick = () => {
   if (phoneNavigation()) {
     if (!phoneListEntry() && guardLeaveComments(() => openPhoneAgentList()))
@@ -1399,6 +1451,11 @@ menuBtn.onclick = () => {
   }
   const hidden = sidebar.classList.toggle("desktop-hidden");
   menuBtn.setAttribute("aria-expanded", String(!hidden));
+  if (!embedded) {
+    try {
+      localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "0");
+    } catch {}
+  }
 };
 
 // Optimistic F2/touch rename survives polls, waiting for running settle.

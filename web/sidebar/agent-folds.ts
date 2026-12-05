@@ -21,23 +21,38 @@ function isId(value: unknown): value is string {
   }
 }
 
-function load(): { open: string[]; collapsed: string | null } {
+function load(): {
+  open: string[];
+  collapsed: string | null;
+  folded: string[];
+} {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(KEY) || "null");
     if (saved && typeof saved === "object") {
-      const { version, open, collapsed } = saved as Record<string, unknown>;
+      const { version, open, collapsed, folded } = saved as Record<
+        string,
+        unknown
+      >;
+      const collapsedId = isId(collapsed) ? collapsed : null;
+      const foldedList = Array.isArray(folded)
+        ? [...new Set(folded.filter(isId))].slice(-MAX_ENTRIES)
+        : collapsedId
+          ? [collapsedId]
+          : [];
+      const foldedSet = new Set(foldedList);
       return {
         open:
           version === 2 && Array.isArray(open)
             ? [...new Set(open.filter(isId))]
-                .filter((id) => id !== collapsed)
-                .slice(-(MAX_ENTRIES - Number(isId(collapsed))))
+                .filter((id) => !foldedSet.has(id))
+                .slice(-MAX_ENTRIES)
             : [],
-        collapsed: isId(collapsed) ? collapsed : null,
+        collapsed: collapsedId,
+        folded: foldedList,
       };
     }
   } catch {}
-  return { open: [], collapsed: null };
+  return { open: [], collapsed: null, folded: [] };
 }
 
 const saved = load();
@@ -45,19 +60,28 @@ const saved = load();
 export const keptOpen: ReadonlySet<string> = new Set(saved.open);
 const kept = keptOpen as Set<string>;
 let collapsed = saved.collapsed;
-const manualCollapsed = new Set<string>(collapsed ? [collapsed] : []);
+const manualCollapsed = new Set<string>(saved.folded);
 let restoring = true;
 
 function save(): void {
   if (embedded) return;
   for (const old of kept) {
-    if (kept.size + Number(collapsed !== null) <= MAX_ENTRIES) break;
+    if (kept.size + manualCollapsed.size <= MAX_ENTRIES) break;
     kept.delete(old);
+  }
+  for (const old of manualCollapsed) {
+    if (manualCollapsed.size <= MAX_ENTRIES) break;
+    manualCollapsed.delete(old);
   }
   try {
     localStorage.setItem(
       KEY,
-      JSON.stringify({ version: 2, open: [...kept], collapsed }),
+      JSON.stringify({
+        version: 2,
+        open: [...kept],
+        collapsed,
+        folded: [...manualCollapsed],
+      }),
     );
   } catch {}
 }
@@ -93,11 +117,9 @@ export function foldAgent(id: string): void {
 
 export function unfoldAgent(id?: string): void {
   if (id !== undefined) {
-    manualCollapsed.delete(id);
-    if (collapsed === id) {
-      collapsed = null;
-      save();
-    }
+    const removed = manualCollapsed.delete(id);
+    if (collapsed === id) collapsed = null;
+    if (removed) save();
     return;
   }
   if (collapsed === null) return;
@@ -121,9 +143,9 @@ addEventListener("recurse:tree-authoritative", () => {
   if (sharedTrees !== null || embedded) return;
   const gone = (id: string) =>
     !parseConversationId(id).label && !state.nodes[id];
-  const before = kept.size + (collapsed ? 1 : 0);
+  const before = kept.size + manualCollapsed.size + (collapsed ? 1 : 0);
   for (const id of kept) if (gone(id)) kept.delete(id);
   for (const id of manualCollapsed) if (gone(id)) manualCollapsed.delete(id);
   if (collapsed && gone(collapsed)) collapsed = null;
-  if (kept.size + (collapsed ? 1 : 0) !== before) save();
+  if (kept.size + manualCollapsed.size + (collapsed ? 1 : 0) !== before) save();
 });

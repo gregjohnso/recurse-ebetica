@@ -376,6 +376,7 @@ async function saveFile(view: Viewer, overwrite = false): Promise<void> {
 }
 
 function editor(view: Viewer): TemplateResult {
+  const text = view.editing ? view.draft : view.previewText;
   return html`${view.saveError
       ? html`<p class="explorer-status" role="alert">
           ${view.saveError}
@@ -386,24 +387,88 @@ function editor(view: Viewer): TemplateResult {
             : nothing}
         </p>`
       : nothing}
-    <textarea
-      class="explorer-editor"
-      aria-label="File text"
-      spellcheck="false"
-      autocomplete="off"
-      autocapitalize="off"
-      .value=${live(view.draft)}
-      @input=${(event: Event) => {
-        view.draft = (event.target as HTMLTextAreaElement).value;
-        unsaved.add(draftKey(view));
-      }}
-      @keydown=${(event: KeyboardEvent) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-          event.preventDefault();
-          void saveFile(view);
-        }
-      }}
-    ></textarea>`;
+    <div class="explorer-editor-wrap">
+      <pre
+        class="explorer-editor-highlight"
+        aria-hidden="true"
+      ><code></code></pre>
+      <textarea
+        class="explorer-editor"
+        aria-label="File text"
+        spellcheck="false"
+        autocomplete="off"
+        autocapitalize="off"
+        .value=${live(text)}
+        @input=${(event: Event) => {
+          const value = (event.target as HTMLTextAreaElement).value;
+          if (!view.editing && view.preview) {
+            view.editing = true;
+            view.editBase =
+              view.preview.kind === "missing" ? null : view.preview.version;
+            view.saveError = "";
+            view.conflict = false;
+            view.notice = "";
+            view.draft = value;
+            unsaved.add(draftKey(view));
+            view.repaint();
+            return;
+          }
+          view.draft = value;
+          if (view.preview?.kind === "text" && value === view.previewText) {
+            unsaved.delete(draftKey(view));
+            view.editing = false;
+            view.repaint();
+            return;
+          }
+          unsaved.add(draftKey(view));
+          syncEditorHighlight(view);
+        }}
+        @scroll=${(event: Event) => {
+          const ta = event.target as HTMLTextAreaElement;
+          const pre = ta.previousElementSibling as HTMLElement | null;
+          if (pre) {
+            pre.scrollTop = ta.scrollTop;
+            pre.scrollLeft = ta.scrollLeft;
+          }
+        }}
+        @keydown=${(event: KeyboardEvent) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+            event.preventDefault();
+            if (view.editing) void saveFile(view);
+          }
+        }}
+      ></textarea>
+    </div>`;
+}
+
+function canEditSource(view: Viewer): boolean {
+  const item = view.preview;
+  return (
+    item?.kind === "text" &&
+    !!item.canonicalPath &&
+    item.size <= MAX_PREVIEW &&
+    item.next === null &&
+    !view.formattedPreview &&
+    !view.formattedLoading
+  );
+}
+
+function syncEditorHighlight(view: Viewer): void {
+  const code = view.element.querySelector<HTMLElement>(
+    ".explorer-editor-highlight code",
+  );
+  if (!code) return;
+  const text = view.editing ? view.draft : view.previewText;
+  code.className = "";
+  code.textContent = `${text}\n`;
+  highlightSource(code, view.preview?.path || view.file || "");
+  const ta =
+    view.element.querySelector<HTMLTextAreaElement>(".explorer-editor");
+  const pre = code.parentElement;
+  if (ta && pre) {
+    pre.scrollTop = ta.scrollTop;
+    pre.scrollLeft = ta.scrollLeft;
+  }
 }
 
 export function backToFiles(view: Viewer): void {
@@ -573,16 +638,6 @@ function preview(view: Viewer): TemplateResult {
               ${view.saving ? "Saving…" : "Save"}
             </button>`
         : nothing}
-      ${!view.editing &&
-      item?.kind === "text" &&
-      item.canonicalPath &&
-      item.size <= MAX_PREVIEW &&
-      !view.formattedLoading &&
-      !showingHtml
-        ? html`<button class="btn sm" @click=${() => startEditing(view)}>
-            Edit
-          </button>`
-        : nothing}
       ${!view.editing && binary?.preview === "image"
         ? html`<button
             class="icon-btn explorer-draw files-draw"
@@ -614,7 +669,7 @@ function preview(view: Viewer): TemplateResult {
     ${view.formattedLoading
       ? html`<p class="explorer-status" role="status">Loading preview…</p>`
       : nothing}
-    ${view.editing ? editor(view) : nothing}
+    ${view.editing || canEditSource(view) ? editor(view) : nothing}
     ${item && !item.canonicalPath && !item.folderMissing
       ? html`<p class="explorer-status" role="alert">
           Update this backend before editing files; it doesn’t identify the save
@@ -660,6 +715,7 @@ function preview(view: Viewer): TemplateResult {
         : nothing}
     ${item?.kind === "text" &&
     !view.editing &&
+    !canEditSource(view) &&
     !view.formattedLoading &&
     !(view.formattedPreview && format === "Markdown")
       ? html`<pre
@@ -847,6 +903,7 @@ export function renderExplorer(
   );
   syncHtmlPreview(view);
   syncMarkdownPreview(view);
+  syncEditorHighlight(view);
   syncComments(view);
   if (view.element.querySelector(".explorer-binary")) {
     mountViewers(view.element);
