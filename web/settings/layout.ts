@@ -210,6 +210,7 @@ export const CATEGORY_LABELS: Record<Category, string> = {
   appearance: "Appearance",
   remotes: "Remotes",
   account: "Account",
+  tips: "Tips & shortcuts",
 };
 
 const span = (className: string, html = "", text = "") => {

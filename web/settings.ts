@@ -25,6 +25,10 @@ import { installFocusTrap, restoreFocus } from "./focus_trap.js";
 import { buildThemeSection, cancelThemeCssPreview } from "./settings/theme.js";
 import { buildBrandingSection } from "./settings/branding.js";
 import { buildSidebarSection } from "./settings/sidebar.js";
+import {
+  buildShortcutsSection,
+  buildTipsLinkSection,
+} from "./settings/shortcuts.js";
 import { buildTwoFactorSection } from "./settings/two-factor.js";
 import { buildMcpStatus } from "./settings/mcp.js";
 import { buildConnectedBackends } from "./settings/backends.js";
@@ -94,6 +98,8 @@ const homeSections = [
   section("Change password", "account", buildPasswordSection),
   section("Two-factor sign-in", "account", buildTwoFactorSection),
   section("Session", "account", buildSessionSection),
+  section("Tips", "tips", buildTipsLinkSection),
+  section("Keyboard shortcuts", "tips", buildShortcutsSection),
 ];
 /** The category last chosen in this browser; Settings reopens on it. */
 const LAST_CATEGORY_KEY = "recurse.settingsCategory";

@@ -79,6 +79,7 @@ export const SETTINGS_CATEGORY_ICONS = {
   account: outline(
     '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
   ),
+  tips: TIPS_ICON,
 };
 export const CHEVRON_RIGHT_ICON = outline('<path d="m9 6 6 6-6 6"/>');
 export const PERSON_ICON =
