@@ -79,21 +79,21 @@ body {
    Inline overlays can set --button-min-height when the row sets the target size. */
 .btn, .settings-section button:is(.primary, .ghost, .secondary) {
   box-sizing: border-box; display: inline-flex; align-items: center;
-  justify-content: center; gap: var(--space-2); min-height: var(--button-min-height, 40px); padding: 0 var(--space-5);
-  border: 1px solid var(--border); border-radius: 999px; background: none;
-  color: var(--text); font: inherit; font-size: 0.84375rem; font-weight: 400;
+  justify-content: center; gap: var(--space-2); min-height: var(--button-min-height, 32px); padding: 0 var(--space-4);
+  border: 1px solid var(--border); border-radius: var(--radius-md); corner-shape: var(--corner-shape); background: none;
+  color: var(--text); font: inherit; font-size: 0.78125rem; font-weight: 400;
   line-height: 1.2; text-decoration: none; cursor: pointer; }
 .btn[hidden], .settings-section button:is(.primary, .ghost, .secondary)[hidden] { display: none; }
-.btn.sm { min-height: var(--button-min-height, 36px); }
-.btn.primary, .settings-section button.primary { border-color: var(--accent);
-  background: var(--accent); color: var(--text-on-accent); }
+.btn.sm { min-height: var(--button-min-height, 28px); padding: 0 var(--space-3); }
+.btn.primary, .settings-section button.primary { border-color: transparent;
+  background: var(--accent); color: var(--text-on-accent); font-weight: 600; }
 .btn.quiet { border-color: transparent; color: var(--muted); }
 @media (hover: hover) {
   .btn:hover:not(:disabled),
-  .settings-section button:is(.ghost, .secondary):hover:not(:disabled) { background: var(--panel-2); }
+  .settings-section button:is(.ghost, .secondary):hover:not(:disabled) { background: var(--row-hover); }
   .btn.quiet:hover:not(:disabled) { color: var(--text); }
   .btn.primary:hover:not(:disabled), .settings-section button.primary:hover:not(:disabled) {
-    border-color: var(--accent-hover); background: var(--accent-hover); }
+    border-color: transparent; background: var(--accent-hover); }
 }
 .btn:disabled, .settings-section button:is(.primary, .ghost, .secondary):disabled {
   opacity: .5; cursor: default; }
@@ -757,16 +757,6 @@ mark.report-cmark { background: color-mix(in srgb, var(--highlight) 28%, transpa
 #dock :is(.report-sendbar, .diff-sendbar) { background: var(--bg); }
 #dock :is(.report-sendbar, .diff-sendbar)::before {
   background: linear-gradient(transparent, var(--bg)); }
-:is(.report-sendbar, .report-comment-popover, .diff-sendbar, .doc-review-foot) .btn {
-  --button-min-height: 28px; min-height: 28px; padding: 0 var(--space-4);
-  border-radius: var(--radius-md); corner-shape: var(--corner-shape);
-  font-size: 0.78125rem; font-weight: 600; }
-:is(.report-sendbar, .report-comment-popover, .diff-sendbar) .btn.quiet {
-  font-weight: 400; border-color: transparent; }
-@media (hover: hover) {
-  :is(.report-sendbar, .report-comment-popover, .diff-sendbar) .btn.quiet:hover:not(:disabled) {
-    background: var(--row-hover); color: var(--text); }
-}
 
 @media (max-width: 700px) {
   /* One full-screen reading surface. Safe-area padding keeps content and
