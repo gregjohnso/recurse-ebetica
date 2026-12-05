@@ -18,6 +18,7 @@ import {
   phaseFor,
 } from "./freshness.js";
 import { conversationStatusCopy } from "./chrome/status.js";
+import { showConversationCwd } from "./cwd.js";
 import { $, inputEl, statusBarEl, msgsEl, titleEl } from "../dom.js";
 import {
   effortMenuInvoker,
@@ -471,6 +472,7 @@ function clearConversationChrome(id: string): void {
   setTitleCopyable(true, id);
   hideModel();
   hideSafety();
+  showConversationCwd(null);
   paintTakeoverControl(null);
 
   $("#conv-status")!.classList.remove("running");
@@ -524,6 +526,7 @@ export function updateChrome(conv: Conversation): void {
   setTitleCopyable(true, conv.id);
   showConversationModel(conv);
   showConversationSafety(conv);
+  showConversationCwd(conv);
   paintTakeoverControl(conv);
 
   const st = $("#chip-state")!;
@@ -592,6 +595,7 @@ export function renderEmptyAgentList(): void {
   setTitleCopyable(false);
   hideModel();
   hideSafety();
+  showConversationCwd(null);
   paintTakeoverControl(null);
 
   $("#conv-status")!.classList.remove("running");
@@ -628,6 +632,7 @@ export function renderDraft(): void {
   setTitleCopyable(false);
   hideModel();
   hideSafety();
+  showConversationCwd(null);
   $("#conv-status")!.classList.remove("running");
   $("#chip-kids")!.classList.remove("on");
   $("#chip-queued")!.classList.remove("on");

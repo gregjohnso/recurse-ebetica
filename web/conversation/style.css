@@ -32,6 +32,12 @@
   #up-top { width: 28px; height: 28px; }
   #conv-title { min-height: 28px; line-height: 28px; }
 }
+#conv-cwd { flex: 0 1 auto; min-width: 0; max-width: 55%; overflow: hidden;
+  color: var(--text-faint); font: 0.71875rem/1.6 var(--font-mono);
+  text-overflow: ellipsis; white-space: nowrap; -webkit-user-select: text; user-select: text;
+  direction: rtl; text-align: left; }
+#conv-cwd[hidden] { display: none; }
+@media (max-width: 700px) { #conv-cwd { display: none; } }
 #key-mode { display: inline-flex; align-items: center; min-height: 22px;
   color: var(--muted); border: 1px solid var(--border); border-radius: 999px;
   padding: 1px var(--space-3); font: 600 0.6875rem/1.2 var(--font-mono);

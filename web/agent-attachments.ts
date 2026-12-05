@@ -92,7 +92,7 @@ export function agentAttachmentView(
       href: endpoint(conversationId, "/raw", { path: item.path }),
       previewHref: item.inline_media_type
         ? backendFor(conversationId).url(
-            `/api/conversations/${encodeURIComponent(conversationId)}/path-image?${new URLSearchParams({ path: item.path, thumbnail: "1" })}`,
+            `/api/conversations/${encodeURIComponent(conversationId)}/path-image?${new URLSearchParams({ path: item.path, thumbnail: "1", ...(item.id ? { v: item.id } : {}) })}`,
           )
         : null,
     };

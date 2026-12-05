@@ -499,6 +499,7 @@ export function registerFileRoutes(
         artifact: { type: "str" },
         thumbnail: { type: "bool", default: false },
         download: { type: "bool", default: false },
+        v: { type: "str" },
       },
     },
   );

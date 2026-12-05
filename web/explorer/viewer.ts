@@ -454,14 +454,20 @@ function binaryFile(view: Viewer): SessionFile | null {
     preview: kind,
     references: 1,
     sources: [],
-    download_url: endpoint(view.cid, "/raw", { path }),
+    download_url: endpoint(view.cid, "/raw", { path, v: item.version }),
     ...(kind === "audio" || kind === "video"
-      ? { media_url: endpoint(view.cid, "/raw", { path, media: "1" }) }
+      ? {
+          media_url: endpoint(view.cid, "/raw", {
+            path,
+            media: "1",
+            v: item.version,
+          }),
+        }
       : {}),
     ...(kind === "image"
       ? {
           image_url: backendFor(view.cid).url(
-            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path })}`,
+            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path, v: item.version })}`,
           ),
         }
       : {}),
