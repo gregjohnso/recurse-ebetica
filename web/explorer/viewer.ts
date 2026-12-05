@@ -774,6 +774,22 @@ function syncHtmlPreview(view: Viewer): void {
     });
 }
 
+function resolveMarkdownImagePath(
+  documentPath: string,
+  imagePath: string,
+): string {
+  if (/^(?:\/|~\/)/.test(imagePath)) return imagePath;
+  const dir = documentPath.slice(0, Math.max(0, documentPath.lastIndexOf("/")));
+  const parts = `${dir}/${imagePath}`.split("/");
+  const normalized: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") normalized.pop();
+    else normalized.push(part);
+  }
+  return `/${normalized.join("/")}`;
+}
+
 function syncMarkdownPreview(view: Viewer): void {
   const container =
     view.element.querySelector<HTMLElement>(".explorer-markdown");
@@ -784,12 +800,17 @@ function syncMarkdownPreview(view: Viewer): void {
   view.markdownRender = controller;
   container.replaceChildren();
   const { root, path } = view.preview;
+  const docPath = absolutePath(root, path);
   renderDocumentMarkdown(container, view.previewText, {
     title: path.split("/").at(-1)!,
     agentId: view.cid,
     signal: controller.signal,
-    documentPath: absolutePath(root, path),
-    doubleClickImages: true,
+    documentPath: docPath,
+    openImagePath: (imagePath, sourceDoc) => {
+      const target = resolveMarkdownImagePath(sourceDoc || docPath, imagePath);
+      void openFile(view, target);
+      return true;
+    },
   });
 }
 

@@ -13,6 +13,7 @@ interface DocumentImages {
   agentId: string;
   signal: AbortSignal;
   doubleClickImages?: boolean;
+  openImagePath?: (path: string, documentPath: string | null) => boolean;
 }
 
 const documentImages = new WeakMap<HTMLElement, DocumentImages>();
@@ -22,8 +23,13 @@ export function registerDocumentImages(
   section: HTMLElement,
   options: DocumentImages,
 ): void {
-  const { agentId, signal, doubleClickImages } = options;
-  documentImages.set(section, { agentId, signal, doubleClickImages });
+  const { agentId, signal, doubleClickImages, openImagePath } = options;
+  documentImages.set(section, {
+    agentId,
+    signal,
+    doubleClickImages,
+    openImagePath,
+  });
 }
 
 function imageDocument(image: HTMLImageElement): DocumentImages | undefined {
@@ -33,7 +39,11 @@ function imageDocument(image: HTMLImageElement): DocumentImages | undefined {
 }
 
 export function makeDocumentImageOpenable(image: HTMLImageElement): void {
-  if (!imageDocument(image)?.doubleClickImages || image.closest("a, button"))
+  const owner = imageDocument(image);
+  if (
+    !(owner?.doubleClickImages || owner?.openImagePath) ||
+    image.closest("a, button")
+  )
     return;
   image.tabIndex = 0;
   image.setAttribute("role", "button");
@@ -125,8 +135,12 @@ export function installReferenceImageViewer(
     if (!image || image.closest("button, a, .explorer-binary")) return;
     const owner = imageDocument(image);
     if (event.type === "dblclick") {
-      if (!owner?.doubleClickImages) return;
-    } else if (owner?.doubleClickImages && event.detail !== 0) {
+      if (!owner?.doubleClickImages || owner.openImagePath) return;
+    } else if (
+      owner?.doubleClickImages &&
+      !owner.openImagePath &&
+      event.detail !== 0
+    ) {
       const pointer = "pointerType" in event ? event.pointerType : "";
       if (
         pointer ? pointer === "mouse" : !matchMedia("(pointer: coarse)").matches
@@ -172,13 +186,14 @@ export function installReferenceImageViewer(
       return;
     }
     if (path) {
-      const name =
-        new URL(path, location.href).searchParams
-          .get("path")
-          ?.split("/")
-          .pop() ||
-        image.alt ||
-        "Image";
+      const parsed = new URL(path, location.href);
+      const imagePath = parsed.searchParams.get("path");
+      if (
+        imagePath &&
+        owner?.openImagePath?.(imagePath, parsed.searchParams.get("document"))
+      )
+        return;
+      const name = imagePath?.split("/").pop() || image.alt || "Image";
       open(cid, {
         key: path,
         image_url: path,

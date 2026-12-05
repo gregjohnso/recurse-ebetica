@@ -176,6 +176,7 @@ interface DocumentMarkdownOptions {
   documentPath?: string;
   artifactId?: string;
   doubleClickImages?: boolean;
+  openImagePath?: (path: string, documentPath: string | null) => boolean;
   onImageFrame?: (
     frame: HTMLElement,
     position: number,

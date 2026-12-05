@@ -249,6 +249,9 @@
   margin: var(--space-5) auto;
   border-radius: var(--radius-md);
 }
+.explorer-markdown.artifact-doc .content img[data-path-image] {
+  cursor: pointer;
+}
 .explorer-markdown.artifact-doc table {
   border-collapse: collapse;
   width: max-content;
