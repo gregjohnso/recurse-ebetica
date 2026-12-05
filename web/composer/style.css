@@ -183,6 +183,8 @@
   font-size: 1.0625rem; font-weight: 600; overflow-wrap: anywhere; }
 #model-row [hidden] { display: none; }
 #effort-slider { position: relative; --effort-thumb-size: 28px; }
+/* The searchable picker sets model and thinking; the effort ladder is hidden. */
+#model-menu #effort-slider { display: none; }
 .effort-stops {
   --effort-progress: 0;
   position: absolute; inset: 50% 0 auto; transform: translateY(-50%);
