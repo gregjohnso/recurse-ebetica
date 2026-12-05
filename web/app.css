@@ -754,6 +754,19 @@ mark.report-cmark { background: color-mix(in srgb, var(--highlight) 28%, transpa
 .report-sendbar-label { font-size: 0.78125rem; color: var(--muted); }
 .report-sendbar-note { font-size: 0.78125rem; color: var(--warn); }
 .report-sendbar-spacer { flex: 1; }
+#dock :is(.report-sendbar, .diff-sendbar) { background: var(--bg); }
+#dock :is(.report-sendbar, .diff-sendbar)::before {
+  background: linear-gradient(transparent, var(--bg)); }
+:is(.report-sendbar, .report-comment-popover, .diff-sendbar, .doc-review-foot) .btn {
+  --button-min-height: 28px; min-height: 28px; padding: 0 var(--space-4);
+  border-radius: var(--radius-md); corner-shape: var(--corner-shape);
+  font-size: 0.78125rem; font-weight: 600; }
+:is(.report-sendbar, .report-comment-popover, .diff-sendbar) .btn.quiet {
+  font-weight: 400; border-color: transparent; }
+@media (hover: hover) {
+  :is(.report-sendbar, .report-comment-popover, .diff-sendbar) .btn.quiet:hover:not(:disabled) {
+    background: var(--row-hover); color: var(--text); }
+}
 
 @media (max-width: 700px) {
   /* One full-screen reading surface. Safe-area padding keeps content and
