@@ -38,6 +38,7 @@ import {
   replaceFileTab,
   syncPanes,
 } from "./panes.js";
+import { openExplorerFile } from "./explorer/pane.js";
 import { decodeFileTabKey, registerFileTabSource } from "./panes/index.js";
 import { panePowerbar, renderPowerbarControls } from "./panes/powerbar.js";
 import { paneItem } from "./panes/navigation.js";
@@ -207,6 +208,12 @@ function selectFile(
       }
     } else selections.delete(cid);
     if (userInitiated && viewer) closeSelectionCommentFromKeyboard(viewer);
+    if (!file.unavailable && file.storage === "path" && file.path) {
+      value.notice = undefined;
+      repaint();
+      void openExplorerFile(cid, file.path);
+      return;
+    }
     value.notice = file.unavailable
       ? unavailableLabel(file)!
       : openFileTab(

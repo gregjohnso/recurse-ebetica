@@ -33,8 +33,11 @@ registerPane({
   render: renderBrowser,
 });
 
-/** Open a file path from a reply in the shared viewer, at any location. */
-async function openFilePath(cid: string, path: string): Promise<void> {
+/** Open a file path in the shared Explorer file tab, reusing any open tab. */
+export async function openExplorerFile(
+  cid: string,
+  path: string,
+): Promise<boolean> {
   try {
     const preview = await read<ExplorerPreview>(
       cid,
@@ -48,14 +51,18 @@ async function openFilePath(cid: string, path: string): Promise<void> {
         preview,
         paths: [preview.path],
       })
-    )
+    ) {
       requestUiStatus(
         "File not opened. Close a file tab or finish the current comments first.",
       );
+      return false;
+    }
+    return true;
   } catch (error) {
     requestUiStatus(
       error instanceof Error ? error.message : "Could not open the file.",
     );
+    return false;
   }
 }
 
@@ -75,5 +82,5 @@ document.addEventListener("click", (event) => {
   )
     return;
   event.preventDefault();
-  void openFilePath(cid, link.dataset.filePath!);
+  void openExplorerFile(cid, link.dataset.filePath!);
 });

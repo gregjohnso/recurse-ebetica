@@ -33,12 +33,15 @@ import {
 import { commentMount } from "../comments/selection-draft/index.js";
 import { installBoxComments } from "../comments/box/index.js";
 import {
+  detailImage,
   mountViewers,
   previewTemplate,
   releaseViewers,
+  syncDrawButton,
 } from "../files/index.js";
+import { drawOn } from "../image-preview/index.js";
 import type { SessionFile } from "../files/model.js";
-import { BACK_ICON, FILE_DOWNLOAD_ICON } from "../icons.js";
+import { BACK_ICON, FILE_DOWNLOAD_ICON, PEN_ICON } from "../icons.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import type { PaneCacheDef, PaneNavigation } from "../types.js";
 import type { ExplorerPreview } from "../../src/web/explorer_io.js";
@@ -574,6 +577,18 @@ function preview(view: Viewer): TemplateResult {
             Edit
           </button>`
         : nothing}
+      ${!view.editing && binary?.preview === "image"
+        ? html`<button
+            class="icon-btn explorer-draw files-draw"
+            type="button"
+            aria-label="Draw"
+            title="Draw"
+            aria-disabled="true"
+            @click=${() => drawOn(detailImage(view.element))}
+          >
+            ${unsafeHTML(PEN_ICON)}
+          </button>`
+        : nothing}
       ${item?.kind === "missing" || view.editing
         ? nothing
         : html`<a
@@ -798,12 +813,29 @@ export function renderExplorer(
     view.element,
   );
   syncComments(view);
-  if (view.element.querySelector(".explorer-binary"))
+  if (view.element.querySelector(".explorer-binary")) {
     mountViewers(view.element);
-  else releaseViewers(view.element);
+    syncDrawButton(view.element, view.element);
+    const img = detailImage(view.element);
+    if (img && !img.complete)
+      img.addEventListener(
+        "load",
+        () => {
+          if (!view.disposed) syncDrawButton(view.element, view.element);
+        },
+        { once: true },
+      );
+  } else releaseViewers(view.element);
   syncHtmlPreview(view);
   syncMarkdownPreview(view);
 }
+
+document.addEventListener("recurse:attachment-availability", () => {
+  for (const el of document.querySelectorAll<HTMLElement>(
+    ".pane-body:has(> .explorer .files-draw)",
+  ))
+    syncDrawButton(el, el);
+});
 
 export function viewerAt(element: HTMLElement): Viewer | undefined {
   return viewers.get(element);

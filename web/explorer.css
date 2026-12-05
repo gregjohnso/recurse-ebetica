@@ -219,6 +219,7 @@
   font-weight: 400;
 }
 .explorer-filebar .explorer-back,
+.explorer-draw,
 .explorer-download {
   flex: none;
   width: 30px;
@@ -389,6 +390,7 @@
     padding: var(--space-1) var(--space-2);
   }
   .explorer-filebar .explorer-back,
+  .explorer-draw,
   .explorer-download {
     width: 44px;
     height: 44px;

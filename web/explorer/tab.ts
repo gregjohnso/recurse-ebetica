@@ -153,10 +153,15 @@ registerFileTabSource("explorer", (key, id) => {
     },
     render: paintTab,
     refresh(element, ctx) {
-      // Keep a retained viewer's source, comments and preview mode on reopen.
+      // Keep a retained viewer's source, comments and preview mode on reopen,
+      // but refresh when re-opened with a newer version from disk.
+      const currentVersion = viewerAt(element)?.preview?.version;
+      const nextVersion =
+        prepared?.cid === ctx.agentId ? prepared.preview?.version : undefined;
       if (
         showingStatus.has(element) ||
-        (prepared?.cid === ctx.agentId && prepared.exists === false)
+        (prepared?.cid === ctx.agentId && prepared.exists === false) ||
+        (nextVersion !== undefined && nextVersion !== currentVersion)
       )
         paintTab(element, ctx);
     },
