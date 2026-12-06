@@ -58,7 +58,7 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
         state: "idle",
         unread: true,
         name: "Unread, idle",
-        text: "A matched-color center dot and bold title mark unread replies; clears when you open the chat.",
+        text: "A matched-color center dot and bold title mark unread replies on top-level and user-controlled agents; clears when you open the chat.",
       },
       {
         state: "waiting",

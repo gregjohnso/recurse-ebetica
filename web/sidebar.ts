@@ -428,7 +428,7 @@ function rowT(
   const childWaiting =
     agentState.key === "waiting" && !ownShells && n.children > 0;
   const stateKey = childWaiting ? "waiting-child" : agentState.key;
-  const isUnread = Boolean(n.unread);
+  const isUnread = Boolean(n.unread && (!n.parent || takenOver));
   const baseDescription = childWaiting
     ? takenOver
       ? "Subagent waiting on background work, taken over by the operator"
