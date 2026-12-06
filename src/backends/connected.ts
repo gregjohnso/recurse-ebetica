@@ -15,6 +15,7 @@ import {
   type RemoteTiming,
 } from "./remote_client";
 import { SYNC_PATHS } from "./settings_sync";
+import { modelStep, modelTracing } from "../utils";
 import { API_MAJOR, API_REVISION } from "../web/api_v1/schema";
 
 interface RecordRow {
@@ -27,6 +28,7 @@ interface RecordRow {
   requested_by?: string;
   reason?: string;
   callback_sha256?: string;
+  check_url?: string;
 }
 interface Health {
   state: "connected" | "unreachable" | "key_revoked";
@@ -113,6 +115,9 @@ const checkUrl = (remote: string, response: { data: unknown }) => {
 const digest = (token: string): Buffer =>
   createHash("sha256").update(token).digest();
 export const CALLBACK_TOKEN_PREFIX = "recurse-callback_";
+/** A connection's RemoteRelay trace instance: its backend key's id. */
+const traced = (row: { key: string | null }) =>
+  row.key?.slice("recurse-link_".length, "recurse-link_".length + 16);
 
 export class ConnectedBackends {
   private rows: RecordRow[] = [];
@@ -120,6 +125,7 @@ export class ConnectedBackends {
   private readonly versions = new Map<string, Compatibility>();
   private callSequence = 0;
   private readonly apiResponses = new WeakMap<RecordRow, number>();
+  private readonly revocations = new WeakMap<RecordRow, object>();
   private readonly versionChecks = new WeakMap<RecordRow, VersionCheck>();
   private readonly probed = new Map<string, number>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -136,6 +142,8 @@ export class ConnectedBackends {
   private readonly registerRetry = new Map<string, number>();
   /** Operator use lasts this long after the last browser request. */
   idleAfterMs = 180_000;
+  /** Maximum relay long-poll wait; tests may shorten it. */
+  pollWaitSeconds = 25;
   /** True while agents run on this instance; set by the app. */
   busy: () => boolean = () => false;
   /** Paused remotes: when to re-poll; check-in URL and the key it gets. */
@@ -177,26 +185,53 @@ export class ConnectedBackends {
     const row = this.rows.find((r) => r.label === label && !r.pending);
     if (!row || row.key_revoked)
       throw new HttpError(409, "backend disconnected or needs sign-in");
-    const response = await this.call(row, "/api/relay/requests", {
-      home: { id: this.homeId, name: this.home },
-      query: new URLSearchParams({
-        labels: labels.join(","),
-        wait: String(wait),
-      }),
-      timeoutMs: 30_000,
-      signal,
-    });
+    let response = null;
+    if (row.check_url && wait !== 0) {
+      response = await this.call(
+        { ...row, url: row.check_url },
+        "/api/relay/requests",
+        { timeoutMs: 10_000, signal },
+      ).catch(() => null);
+      if (response?.status !== 401)
+        modelStep("RemoteRelay", "CheckIn", traced(row), {
+          params: { sleep: !!(response && sleepUntil(response)) },
+        });
+    }
+    signal.throwIfAborted();
+    if (!response || (response.status !== 401 && !sleepUntil(response))) {
+      modelStep("RemoteRelay", "PollWeb", traced(row), {
+        params: { push: wait === 0 },
+      });
+      response = await this.call(row, "/api/relay/requests", {
+        home: { id: this.homeId, name: this.home },
+        query: new URLSearchParams({
+          labels: labels.join(","),
+          wait: String(wait),
+        }),
+        timeoutMs: 30_000,
+        signal,
+      });
+    }
     if (response.status === 401) await this.revoke(row);
+    if (response.status === 200) await this.rememberCheck(row, response);
     const wasSleeping = this.asleep.has(label);
     const until = sleepUntil(response);
     if (until && this.rows.includes(row))
       this.asleep.set(label, {
         until,
-        check: checkUrl(row.url, response),
+        check: row.check_url ?? null,
         key: row.key,
       });
     else if (response.status === 200) this.asleep.delete(label);
-    if (response.status === 200) this.contact(row);
+    if (response.status === 200) {
+      if (until)
+        this.setHealth(row, {
+          state: "connected",
+          last_contact: Date.now() / 1000,
+          reason: null,
+        });
+      else this.contact(row);
+    }
     if (wasSleeping !== this.asleep.has(label)) this.changed();
     return response;
   }
@@ -218,6 +253,9 @@ export class ConnectedBackends {
       return;
     }
     const until = response && sleepUntil(response);
+    modelStep("RemoteRelay", "CheckIn", traced(asleep), {
+      params: { sleep: !!until },
+    });
     if (until) asleep.until = until;
     else asleep.check = null;
   }
@@ -280,6 +318,11 @@ export class ConnectedBackends {
                   /^recurse-link_[a-f0-9]{16}_[a-f0-9]{64}$/.test(r.key))
               ) ||
               !Number.isFinite(r.added) ||
+              !(
+                r.check_url === undefined ||
+                (backendUrl(r.check_url) === r.check_url &&
+                  new URL(r.check_url).protocol === new URL(r.url).protocol)
+              ) ||
               !(r.pending === undefined || typeof r.pending === "boolean") ||
               !(
                 r.key_revoked === undefined ||
@@ -301,6 +344,10 @@ export class ConnectedBackends {
         )
           throw new Error();
         store.rows = rows;
+        for (const row of rows)
+          modelStep("RemoteRelay", "Load", traced(row), {
+            params: { r: !!row.key_revoked },
+          });
       } catch {
         return unavailable("invalid JSON or connection records");
       }
@@ -354,6 +401,23 @@ export class ConnectedBackends {
         });
     }
     return response;
+  }
+  /** Persist an advertised check-in so the first poll after restart uses it. */
+  private async rememberCheck(
+    row: RecordRow,
+    response: { data: unknown },
+  ): Promise<void> {
+    const url = checkUrl(row.url, response);
+    if (!url || row.check_url === url) return;
+    if (!this.rows.includes(row)) {
+      row.check_url = url;
+      return;
+    }
+    await this.serialized(async () => {
+      if (!this.rows.includes(row) || row.check_url === url) return;
+      row.check_url = url;
+      await this.save(this.rows);
+    });
   }
   private requireAvailable(): void {
     if (this.unavailable)
@@ -559,10 +623,13 @@ export class ConnectedBackends {
       );
     this.requireCompatible(label);
     const pathname = path.split("?", 1)[0]!;
-    if (pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
+    const explorer = /^\/api\/conversations\/[^/]+\/tree(?:\/|$)/.test(
+      pathname,
+    );
+    if (explorer || pathname === "/api/v1" || pathname.startsWith("/api/v1/")) {
       if (!this.versions.has(label))
         await this.refreshVersion(row, request.signal).catch(() => {});
-      const required = 3;
+      const required = explorer ? 8 : 3;
       const version = this.versions.get(label);
       if (
         version?.remote_api !== API_MAJOR ||
@@ -570,7 +637,9 @@ export class ConnectedBackends {
       )
         throw new HttpError(
           409,
-          `remote ${label} requires API v${API_MAJOR} revision ${required} for this route; update the remote or check its version in Settings`,
+          explorer
+            ? "Update this remote to browse its files."
+            : `remote ${label} requires API v${API_MAJOR} revision ${required} for this route; update the remote or check its version in Settings`,
         );
     }
     if (agent && !row.key)
@@ -624,6 +693,8 @@ export class ConnectedBackends {
     if (row.pending)
       throw new HttpError(409, `${label} needs sign-in in Settings`);
     this.requireCompatible(label);
+    const revocation = this.revocations.get(row);
+    const op = this.explicit(row);
     const response = await this.call(
       row,
       `/api/subagent-tool/conversations/${cid}/transcript`,
@@ -633,7 +704,7 @@ export class ConnectedBackends {
       },
     );
     if (response.status === 401) await this.revoke(row);
-    if (response.status === 200) await this.resume(row);
+    if (response.status === 200) await this.resume(row, revocation, op);
     this.wake(label);
     return response;
   }
@@ -663,22 +734,39 @@ export class ConnectedBackends {
       ]);
     });
   }
-  connect(label: unknown, value: unknown, password: unknown): Promise<void> {
-    return this.establish(label, value, password);
+  connect(
+    label: unknown,
+    value: unknown,
+    password: unknown,
+    code?: unknown,
+  ): Promise<void> {
+    return this.establish(label, value, password, code);
   }
-  signIn(label: string, password: unknown): Promise<void> {
-    return this.establish(label, undefined, password, true);
+  /** Sign in to the remote `label` at `url`, the address the operator saw. */
+  signIn(
+    label: string,
+    url: unknown,
+    password: unknown,
+    code?: unknown,
+  ): Promise<void> {
+    return this.establish(label, url, password, code, true);
   }
   private establish(
     label: unknown,
     value: unknown,
     password: unknown,
+    code: unknown,
     signIn = false,
   ): Promise<void> {
     this.requireAvailable();
     if (!validBackendLabel(label))
       throw new HttpError(422, "invalid backend label");
-    const url = signIn ? undefined : backendUrl(value);
+    if (signIn && typeof value !== "string")
+      throw new HttpError(
+        422,
+        "The sign-in did not say which address it was for; reload the page and sign in again",
+      );
+    const url = backendUrl(value);
     return this.serialized(async () => {
       const pending = this.rows.find((r) => r.label === label);
       if (
@@ -690,9 +778,15 @@ export class ConnectedBackends {
           signIn ? 404 : 409,
           signIn ? "backend needing sign-in not found" : "label taken",
         );
+      // Invariant: The password goes only to the address the operator saw.
+      if (signIn && pending!.url !== url)
+        throw new HttpError(
+          409,
+          `${label} is now at ${pending!.url}, not ${url}; check the address and sign in again`,
+        );
       const row: RecordRow = {
         label,
-        url: url ?? pending!.url,
+        url,
         key: null,
         added: Date.now() / 1000,
       };
@@ -735,11 +829,23 @@ export class ConnectedBackends {
             throw new HttpError(422, "remote password required");
           response = await call("key_creation", "/api/backend-keys", {
             method: "POST",
-            body: { password, name: this.home },
+            body: { password, code, name: this.home },
             timeoutMs: 60_000,
           });
-          if (response.status === 401)
-            throw new HttpError(422, "wrong password");
+          if (response.status === 401) {
+            if (
+              (response.data as { code_required?: unknown } | null)
+                ?.code_required === true
+            )
+              throw new HttpError(
+                428,
+                "Enter an authenticator or recovery code for that Recurse instance",
+              );
+            throw new HttpError(
+              422,
+              code ? "wrong password or code" : "wrong password",
+            );
+          }
           if (response.status === 429)
             throw new HttpError(
               429,
@@ -847,7 +953,9 @@ export class ConnectedBackends {
   }
   private async revoke(row: RecordRow): Promise<void> {
     if (!this.rows.includes(row)) return;
+    modelStep("RemoteRelay", "Revoke", traced(row));
     row.key_revoked = true;
+    this.revocations.set(row, {});
     this.asleep.delete(row.label);
     this.setHealth(row, {
       state: "key_revoked",
@@ -858,10 +966,19 @@ export class ConnectedBackends {
       if (this.rows.includes(row)) await this.save(this.rows);
     });
   }
-  private async resume(row: RecordRow): Promise<void> {
+  private async resume(
+    row: RecordRow,
+    issuedRevocation: object | undefined,
+    op: string,
+  ): Promise<void> {
     if (row.key_revoked)
       await this.serialized(async () => {
-        if (!this.rows.includes(row)) return;
+        if (
+          !this.rows.includes(row) ||
+          this.revocations.get(row) !== issuedRevocation
+        )
+          return;
+        modelStep("RemoteRelay", "Resume", traced(row), { params: { o: op } });
         delete row.key_revoked;
         await this.save(this.rows);
       });
@@ -902,6 +1019,7 @@ export class ConnectedBackends {
       }
       if (response.status === 304 && previous?.etag) return "unchanged";
       if (response.status !== 200) return null;
+      await this.rememberCheck(row, response);
       const data = response.data as {
         api?: unknown;
         api_revision?: unknown;
@@ -1017,6 +1135,9 @@ export class ConnectedBackends {
     signal: AbortSignal,
     timeoutMs = 3000,
   ): Promise<void> {
+    const revocation = this.revocations.get(row);
+    const op = timeoutMs === 60_000 ? this.explicit(row) : "";
+    if (!op) modelStep("RemoteRelay", "Probe", traced(row));
     this.probed.set(row.label, Date.now());
     try {
       const response = await this.call(row, "/api/status", {
@@ -1029,7 +1150,7 @@ export class ConnectedBackends {
       }
       if (response.status === 200 && isStatus(response.data)) {
         if (!(await this.refreshVersion(row, signal)) || signal.aborted) return;
-        if (timeoutMs === 60_000) await this.resume(row);
+        if (op) await this.resume(row, revocation, op);
       }
       if (row.key_revoked) return;
       this.setHealth(
@@ -1052,6 +1173,17 @@ export class ConnectedBackends {
     } catch {
       if (!signal.aborted) this.setOffline(row);
     }
+  }
+  /** Name an explicit request that may clear revocation, for its trace. */
+  private explicit(row: RecordRow): string {
+    const op = modelTracing ? crypto.randomUUID() : "explicit";
+    modelStep("RemoteRelay", "Explicit", traced(row), { params: { o: op } });
+    return op;
+  }
+  /** The RemoteRelay trace instance of the connection `label`, if any. */
+  relayTrace(label: string): string | undefined {
+    const row = this.rows.find((r) => r.label === label && !r.pending);
+    return row && traced(row);
   }
   /** Note operator use; a same-origin Origin is this home's address. */
   noteOperator(origin: string | null): void {
@@ -1121,7 +1253,7 @@ export class ConnectedBackends {
         await this.checkIn(label, asleep, signal);
         continue;
       }
-      if (sleep <= 0) return 25;
+      if (sleep <= 0) return this.pollWaitSeconds;
       await new Promise<void>((resolve) => {
         const done = () => {
           clearTimeout(timer);

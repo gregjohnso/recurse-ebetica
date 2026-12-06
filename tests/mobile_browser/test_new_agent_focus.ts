@@ -1,15 +1,13 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  gotoRoot,
-  runBrowserTests,
-  startNewAgent,
-  type BrowserTest,
-} from "./common";
+import type { Response } from "playwright";
+import { runBrowserTests, type BrowserTest } from "./harness";
+import { gotoRoot, startNewAgent } from "./app_page";
 
 export const tests: BrowserTest[] = [
-  // Regression: #2744 the sent message may paint after its new row is current. (also #2480 j moves the cursor without opening another conversation.; #2480 the displayed agent's trash cannot confirm another cursor's delete.; #2480 a vanished armed cursor must not confirm deletion of the displayed agent.)
+  // Regression: #3799 the new agent moves from Inbox to Active when its run starts after the row first appears; #2744 the sent message may paint after its new row is current. (also #2480 j moves the cursor without opening another conversation.; #2480 the displayed agent's trash cannot confirm another cursor's delete.; #2480 a vanished armed cursor must not confirm deletion of the displayed agent.; #3797 a vanished open agent leaves Delete disarmed.)
   async function test_keyboard_actions_follow_the_open_conversation(
     browser,
     base,
@@ -46,6 +44,18 @@ export const tests: BrowserTest[] = [
           response.url() === `${base}api/conversations` &&
           response.request().method() === "POST",
       );
+      const finishedRows = new Set<string>();
+      const runFinished = Promise.withResolvers<void>();
+      let runningFor: string | undefined;
+      const readTree = async (response: Response) => {
+        if (new URL(response.url()).pathname !== "/api/tree") return;
+        const body = await response.json().catch(() => null);
+        const rows = Array.isArray(body) ? body : (body?.changed ?? []);
+        for (const row of rows)
+          if (row.status === "idle" && row.replied_at) finishedRows.add(row.id);
+        if (runningFor && finishedRows.has(runningFor)) runFinished.resolve();
+      };
+      page.on("response", readTree);
       await page.locator("#input").fill("Focus newly created agent");
       await page.locator("#send").click();
       const response = await created;
@@ -60,6 +70,10 @@ export const tests: BrowserTest[] = [
           hasText: "Focus newly created agent",
         })
         .waitFor();
+      runningFor = newId;
+      if (finishedRows.has(newId)) runFinished.resolve();
+      await runFinished.promise;
+      page.off("response", readTree);
       await page.waitForFunction((id) => {
         let section = "";
         for (const el of (globalThis as any).document.querySelectorAll(
@@ -179,10 +193,26 @@ export const tests: BrowserTest[] = [
       await page.keyboard.press("l");
       expect(await selected.getAttribute("data-id")).toBe(opened);
       expect(new URL(page.url()).hash).toBe(`#agent=${opened}`);
+      if (width === 1280) {
+        await selected.focus();
+        await page.keyboard.press("d");
+        await page.locator("#trash-btn.armed").waitFor({ state: "attached" });
+        const openDelete = await page.request.delete(
+          `${base}api/conversations/${opened}`,
+        );
+        expect(openDelete.ok()).toBe(true);
+        await page
+          .locator(`.agent[data-id="${opened}"]`)
+          .waitFor({ state: "detached" });
+        expect(await page.locator("#trash-btn.armed").count()).toBe(0);
+        expect(
+          await page.locator("#trash-btn .action-label").textContent(),
+        ).toBe("Delete agent");
+      }
       await context.close();
     }
   },
-  // Regression: #2480 a spawned child cannot steal the displayed parent's cursor. (also #2397 a pending delete cannot retarget keys to another agent.; #2397 deletion keeps selection on the nearest sibling.)
+  // Regression: #3223 accepted deletion cannot revive a removed sibling from an older tree read. (also #2480 spawned children preserve their displayed parent's cursor; #2397 pending deletion preserves key ownership and nearest-sibling selection.)
   async function test_delete_selects_next_sibling_without_retargeting_pending_keys(
     browser,
     base,
@@ -190,6 +220,7 @@ export const tests: BrowserTest[] = [
     for (const width of [1280, 412]) {
       const context = await browser.newContext({
         viewport: { width, height: 800 },
+        hasTouch: width === 412,
       });
       const page = await context.newPage();
       const create = async (title: string, parent: string | null) => {
@@ -322,16 +353,56 @@ export const tests: BrowserTest[] = [
           .waitFor();
         expect(page.url()).toContain(neighbour);
       }
-      await page.waitForFunction(
-        async (ids) => {
+      const expectGoneFromTree = (ids: string[]) =>
+        page.waitForFunction(async (removed) => {
           const response = await (globalThis as any).fetch("/api/tree");
           return (
             response.ok &&
-            (await response.json()).every((node: any) => !ids.includes(node.id))
+            (await response.json()).every(
+              (node: any) => !removed.includes(node.id),
+            )
           );
-        },
-        [dying, previous, next],
-      );
+        }, ids);
+      await expectGoneFromTree([dying, previous, next]);
+      if (width === 412) {
+        const swiped = await create("Nested agent", parent);
+        await page.locator("#menu-btn").tap();
+        const row = page.locator(`.agent[data-id="${swiped}"]`);
+        await browserExpect(row).toContainText("Nested agent");
+        await row.scrollIntoViewIfNeeded();
+        const box = (await row.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+        const touch = await context.newCDPSession(page);
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x, y }],
+        });
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x: x - 120, y }],
+        });
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+        const tray = row.getByRole("group", { name: "Swipe actions" });
+        const buttons = tray.getByRole("button");
+        await browserExpect(buttons).toHaveCount(2);
+        await browserExpect(buttons.nth(0)).toHaveAccessibleName("Delete");
+        await browserExpect(buttons.nth(1)).toHaveAccessibleName("More");
+        await tray.getByRole("button", { name: "Delete" }).tap();
+        const confirm = page.getByRole("dialog", {
+          name: "Delete Nested agent and all its subagents?",
+        });
+        await browserExpect(row).toBeVisible();
+        await confirm.getByRole("button", { name: "Delete agent" }).tap();
+        await browserExpect(row).toHaveCount(0);
+        await expectGoneFromTree([swiped]);
+        await browserExpect(
+          page.locator(`.agent[data-id="${parent}"]`),
+        ).toHaveAttribute("aria-current", "page");
+      }
       await context.close();
     }
   },
@@ -455,57 +526,7 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  async function test_opened_agent_keeps_its_subagents_listed(browser, base) {
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 800 },
-    });
-    const create = async (title: string, parent: string | null) => {
-      const response = await page.request.post(`${base}api/conversations`, {
-        data: { parent },
-      });
-      const id = (await response.json()).id as string;
-      await page.request.post(`${base}api/conversations/${id}/rename`, {
-        data: { title },
-      });
-      return id;
-    };
-    const other = await create("Kept other", null);
-    const opened = await create("Kept parent", null);
-    const child = await create("Kept child", opened);
-    const row = (id: string) => page.locator(`.agent[data-id="${id}"]`);
-    const current = (id: string) =>
-      page.locator(`.agent[data-id="${id}"][aria-current="page"]`);
-    await page.goto(`${base}#agent=${other}`);
-    await current(other).waitFor();
-    expect(await row(child).count()).toBe(0);
-    await row(other).focus();
-    const order = await page
-      .locator(".agent[data-id]")
-      .evaluateAll((rows) => rows.map((item) => item.getAttribute("data-id")));
-    const steps = order.indexOf(opened) - order.indexOf(other);
-    for (let step = 0; step < Math.abs(steps); step++)
-      await page.keyboard.press(steps > 0 ? "j" : "k");
-    expect(await page.locator(".agent.cursor").getAttribute("data-id")).toBe(
-      opened,
-    );
-    await page.keyboard.press("l");
-    await current(opened).waitFor();
-    await row(child).waitFor();
-    await row(other).click();
-    await current(other).waitFor();
-    expect(await row(child).isVisible()).toBe(true);
-    expect(await row(opened).getAttribute("aria-expanded")).toBe("true");
-    await row(opened).click();
-    await current(opened).waitFor();
-    await row(opened).focus();
-    await page.keyboard.press("h");
-    await row(child).waitFor({ state: "detached" });
-    await row(other).click();
-    await current(other).waitFor();
-    expect(await row(child).count()).toBe(0);
-    await page.close();
-  },
-  // Feature: #0 the agent list keeps agents opened with l and the open agent folded with h after a reload, and forgets deleted agents.
+  // Regression: #3370 #3367 auto-open folds; #3162 saved manual folds.
   async function test_agent_folds_survive_reload(browser, base) {
     const page = await browser.newPage({
       viewport: { width: 1280, height: 800 },
@@ -524,6 +545,8 @@ export const tests: BrowserTest[] = [
     const openedChild = await create("Saved open child", opened);
     const folded = await create("Saved folded parent", null);
     const foldedChild = await create("Saved folded child", folded);
+    const takenOver = await create("Taken-over grandchild", foldedChild);
+    const other = await create("Selected agent", null);
     const row = (id: string) => page.locator(`.agent[data-id="${id}"]`);
     const current = (id: string) =>
       page.locator(`.agent[data-id="${id}"][aria-current="page"]`);
@@ -534,32 +557,110 @@ export const tests: BrowserTest[] = [
       await page.keyboard.press(key);
     };
     const saved = () =>
-      page.evaluate(() =>
-        JSON.parse(localStorage.getItem("recurse.sidebarAgentFolds") || "{}"),
-      );
-    await page.goto(`${base}#agent=${opened}`);
+      page.evaluate(() => {
+        const browser = globalThis as any;
+        return JSON.parse(
+          browser.localStorage.getItem("recurse.sidebarAgentFolds") || "{}",
+        );
+      });
+    await page.addInitScript(
+      ({ opened, folded }) => {
+        const browser = globalThis as any;
+        if (browser.localStorage.getItem("recurse.sidebarAgentFolds") === null)
+          browser.localStorage.setItem(
+            "recurse.sidebarAgentFolds",
+            JSON.stringify({ open: [opened], collapsed: folded }),
+          );
+      },
+      { opened, folded },
+    );
+    await page.goto(`${base}#agent=${folded}`);
+    await current(folded).waitFor();
+    await browserExpect(row(openedChild)).toHaveCount(0);
+    await browserExpect(row(foldedChild)).toHaveCount(0);
+    expect(await saved()).toEqual({ version: 2, open: [], collapsed: folded });
+    await row(opened).click();
     await current(opened).waitFor();
+    await browserExpect(row(openedChild)).toBeVisible();
+    await row(folded).click();
+    await current(folded).waitFor();
+    await browserExpect(row(foldedChild)).toBeVisible();
+    await browserExpect(row(openedChild)).toHaveCount(0);
+    const ids = await page
+      .locator("#agent-list .agent[data-id]")
+      .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-id")));
+    const distance = ids.indexOf(opened) - ids.indexOf(folded);
+    await row(folded).focus();
+    for (let step = 0; step < Math.abs(distance); step++)
+      await page.keyboard.press(distance > 0 ? "j" : "k");
+    await browserExpect(row(opened)).toHaveAttribute("aria-selected", "true");
+    await browserExpect(current(folded)).toHaveCount(1);
+    await page.keyboard.press("l");
+    await current(opened).waitFor();
+    await browserExpect(row(openedChild)).toBeVisible();
+    await row(folded).click();
+    await current(folded).waitFor();
+    await browserExpect(row(openedChild)).toHaveCount(0);
+    const takeover = await page.request.post(
+      `${base}api/conversations/${takenOver}/take-over`,
+      { data: { taken_over: true } },
+    );
+    expect(takeover.ok()).toBe(true);
+    await row(other).click();
+    await current(other).waitFor();
+    await browserExpect(row(takenOver)).toBeVisible();
+    await browserExpect(row(opened)).toHaveAttribute("aria-expanded", "false");
+    await browserExpect(row(openedChild)).toHaveCount(0);
     await press(opened, "l");
     await press(folded, "l");
     await press(folded, "h");
     await row(foldedChild).waitFor({ state: "detached" });
-    expect(await row(openedChild).isVisible()).toBe(true);
+    await browserExpect(row(takenOver)).toHaveCount(0);
+    await browserExpect(row(openedChild)).toBeVisible();
     await page.reload();
     await current(folded).waitFor();
     await row(openedChild).waitFor();
     expect(await row(opened).getAttribute("aria-expanded")).toBe("true");
     expect(await row(folded).getAttribute("aria-expanded")).toBe("false");
     expect(await row(foldedChild).count()).toBe(0);
-    expect(await saved()).toEqual({ open: [opened], collapsed: folded });
+    expect(await saved()).toEqual({
+      version: 2,
+      open: [opened],
+      collapsed: folded,
+    });
     expect(
       (await page.request.delete(`${base}api/conversations/${opened}`)).ok(),
     ).toBe(true);
     await row(opened).waitFor({ state: "detached" });
-    await page.waitForFunction(
-      (id) => !localStorage.getItem("recurse.sidebarAgentFolds")!.includes(id),
-      opened,
-    );
-    expect(await saved()).toEqual({ open: [], collapsed: folded });
+    await page.waitForFunction((id) => {
+      const browser = globalThis as any;
+      return !browser.localStorage
+        .getItem("recurse.sidebarAgentFolds")
+        .includes(id);
+    }, opened);
+    expect(await saved()).toEqual({ version: 2, open: [], collapsed: folded });
+    await page.evaluate(() => {
+      const browser = globalThis as any;
+      browser.localStorage.setItem(
+        "recurse.sidebarAgentFolds",
+        JSON.stringify({
+          version: 2,
+          open: [
+            null,
+            "bad/backend/id",
+            ...Array.from({ length: 501 }, (_, i) => `remote/saved-${i}`),
+          ],
+          collapsed: "bad/backend/id",
+        }),
+      );
+    });
+    await page.reload();
+    await current(folded).waitFor();
+    const bounded = await saved();
+    expect(bounded.open.length).toBe(500);
+    expect(bounded.open[0]).toBe("remote/saved-1");
+    expect(bounded.open.at(-1)).toBe("remote/saved-500");
+    expect(bounded.collapsed).toBeNull();
     await page.close();
   },
 ];

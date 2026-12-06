@@ -5,20 +5,21 @@ import { join } from "node:path";
 import { WorkdirGit } from "../../src/workdir_git";
 import {
   captureErrors,
-  gotoRoot,
   postFixture,
   runBrowserTests,
-  routeArtifacts,
+  rootAgentId,
   type BrowserTest,
-  showDockTab,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { ARTIFACT, routeArtifacts } from "./artifact_support";
+import { answerDialog } from "./page_checks";
 
 export const tests: BrowserTest[] = [
-  // Regression: #2300 phone pane bars reveal on scroll-up; #2861 pane menu actions dismiss their owning menu.
+  // Regression: #2300 phone pane bars reveal on scroll-up; #2861 pane menu actions dismiss their owning menu; #3197 containment uses one geometry snapshot after dock resize.
   async function test_pane_powerbar(browser, base) {
     const app = await postFixture(base, "seed-pane-reading");
     const fixture = app;
-    await postFixture(base, `revise-artifact-app?id=${app.id}`);
+    await postFixture(base, "revise-artifact-app", { id: app.id });
     const git = new WorkdirGit({
       repoUrl: "",
       repoDir: String(app.cwd),
@@ -36,9 +37,7 @@ export const tests: BrowserTest[] = [
     const diff = await git.worktreeDiff(String(app.cwd));
     expect(diff.available).toBe(true);
     for (const width of [412, 1280]) {
-      for (const id of width === 412
-        ? ["report", "files", "diff"]
-        : ["report", "diff"]) {
+      for (const id of ["report", "files", "diff"]) {
         const context = await browser.newContext({
           viewport: { width, height: 915 },
           isMobile: width === 412,
@@ -78,16 +77,34 @@ export const tests: BrowserTest[] = [
           await page.locator(`.rail-btn[data-pane="${id}"]`).click();
         }
         if (width === 1280)
-          await page.locator("#panes").evaluate((node) => {
-            node.style.width = "660px";
-            node.style.flex = "none";
+          await page.addStyleTag({
+            content:
+              "#panes { width: 660px !important; flex: none !important; }",
           });
-        const pane = page.locator(`.pane-col[data-pane="${id}"]`);
+        const panelId =
+          id === "files" && width === 1280
+            ? (await page
+                .locator(".pane-col.file-tab:visible")
+                .getAttribute("data-pane"))!
+            : id;
+        const paneSelector = `.pane-col[data-pane="${panelId}"]`;
+        const pane = page.locator(paneSelector);
         await pane.waitFor();
         if (id === "diff")
           await pane.locator(".diff-row.add").first().waitFor();
         else await pane.locator("h1").first().waitFor();
-        await waitForPaneTransition(page, `.pane-col[data-pane="${id}"]`);
+        if (width === 1280)
+          await page.waitForFunction(() => {
+            const document = (globalThis as any).document;
+            const panes = document.querySelector("#panes");
+            const dock = document.querySelector("#dock");
+            const grid = dock?.querySelector(".dv-grid-view");
+            return (
+              panes?.clientWidth === 660 &&
+              grid?.style.width === `${dock.clientWidth}px`
+            );
+          });
+        await waitForPaneTransition(page, paneSelector);
         const screenshot = async (stage: string) => {
           const dir = process.env.RECURSE_SCREENSHOT_DIR;
           if (!dir) return;
@@ -98,55 +115,65 @@ export const tests: BrowserTest[] = [
         const bar = pane.locator(".pane-powerbar");
         expect(await bar.count()).toBe(1);
         expect(await pane.locator(".pane-top-controls").count()).toBe(0);
+        const closeHost =
+          width === 412
+            ? bar
+            : page.locator(`#dock .dv-tab[data-dock-panel="${panelId}"]`);
         expect(
-          await (
-            width === 412
-              ? bar
-              : page.locator(".dv-tab").filter({ hasNotText: "Chat" })
-          )
-            .getByRole("button", { name: /^Close / })
-            .count(),
+          await closeHost.getByRole("button", { name: /^Close / }).count(),
         ).toBe(1);
+        if (id === "report") {
+          const browse = bar.getByRole("button", {
+            name: "All artifacts",
+            exact: true,
+            includeHidden: true,
+          });
+          expect(await browse.count()).toBe(1);
+          expect(await browse.isVisible()).toBe(width === 1280);
+        }
         const controls =
           id === "report"
-            ? ".artifact-title-select, .artifact-icon-btn"
+            ? width === 412
+              ? ".artifact-title-select, .artifact-icon-btn:not(.artifact-browse-btn)"
+              : ".artifact-title-select, .artifact-icon-btn"
             : id === "files"
-              ? ".files-back"
+              ? `${width === 412 ? ".files-back, " : ""}.files-actions .icon-btn, .pane-powerbar-overflow > summary`
               : ".diff-base-btn, .pane-powerbar-overflow > summary";
         await page.waitForFunction(
-          ([selector, pane]) => {
+          ([selector, paneSelector]) => {
             const bar = (globalThis as any).document.querySelector(
-              `.pane-col[data-pane="${pane}"] .pane-powerbar`,
+              `${paneSelector} .pane-powerbar`,
             );
-            const outer = bar.getBoundingClientRect();
-            return [...bar.querySelectorAll(selector)].every((node: any) => {
-              const rect = node.getBoundingClientRect();
-              return rect.left >= outer.left && rect.right <= outer.right;
+            const bounds = bar.getBoundingClientRect();
+            return [...bar.querySelectorAll(selector)].every((control: any) => {
+              const rect = control.getBoundingClientRect();
+              return rect.left >= bounds.left && rect.right <= bounds.right;
             });
           },
-          [controls, id] as const,
+          [controls, paneSelector] as const,
         );
-        const boxes = await bar
-          .locator(controls + (width === 412 ? ", .x" : ""))
-          .evaluateAll((nodes) =>
-            nodes.map((node) => {
+        const { boxes, bounds, paneBox } = await bar.evaluate(
+          (bar, selector) => ({
+            boxes: [...bar.querySelectorAll(selector)].map((node) => {
               const rect = node.getBoundingClientRect();
               return {
                 top: rect.top,
                 bottom: rect.bottom,
                 left: rect.left,
                 right: rect.right,
-                height: rect.height,
-                width: rect.width,
+                touchCornersHit: [rect.left + 8, rect.right - 8].every((x) =>
+                  [rect.top + 8, rect.bottom - 8].every((y) =>
+                    node.contains(node.ownerDocument.elementFromPoint(x, y)),
+                  ),
+                ),
               };
             }),
-          );
-        if (id === "files") {
-          expect(await bar.locator(".files-back").count()).toBe(1);
-          expect(boxes.length).toBe(2);
-        } else expect(boxes.length).toBeGreaterThan(1);
-        const bounds = (await bar.boundingBox())!;
-        const paneBox = (await pane.boundingBox())!;
+            bounds: bar.getBoundingClientRect().toJSON(),
+            paneBox: bar.closest(".pane-col")!.getBoundingClientRect().toJSON(),
+          }),
+          controls + (width === 412 ? ", .x" : ""),
+        );
+        expect(boxes.length).toBeGreaterThan(1);
         for (const box of boxes) {
           expect(box.top).toBeGreaterThanOrEqual(bounds.y);
           expect(box.bottom).toBeLessThanOrEqual(bounds.y + bounds.height);
@@ -154,10 +181,7 @@ export const tests: BrowserTest[] = [
           expect(box.right).toBeLessThanOrEqual(bounds.x + bounds.width);
           expect(box.left).toBeGreaterThanOrEqual(paneBox.x);
           expect(box.right).toBeLessThanOrEqual(paneBox.x + paneBox.width);
-          if (width === 412) {
-            expect(box.height).toBeGreaterThanOrEqual(44);
-            expect(box.width).toBeGreaterThanOrEqual(44);
-          }
+          if (width === 412) expect(box.touchCornersHit).toBe(true);
         }
         const first = pane
           .locator(id === "diff" ? ".diff-file-head" : "h1")
@@ -168,10 +192,10 @@ export const tests: BrowserTest[] = [
         );
         const scrollerSelector =
           width === 412
-            ? `.pane-col[data-pane="${id}"]`
+            ? paneSelector
             : id === "diff"
               ? ".diff-list"
-              : `.pane-col[data-pane="${id}"] .pane-body`;
+              : `${paneSelector} .pane-body`;
         const scroller =
           width === 412
             ? pane
@@ -182,20 +206,12 @@ export const tests: BrowserTest[] = [
           await scroller.evaluate((node) => {
             node.scrollTop = 24;
           });
-          await waitForPaneScroll(
-            page,
-            scrollerSelector,
-            `.pane-col[data-pane="${id}"]`,
-          );
+          await waitForPaneScroll(page, scrollerSelector, paneSelector);
         }
         await scroller.evaluate((node) => {
           node.scrollTop = 600;
         });
-        await waitForPaneScroll(
-          page,
-          scrollerSelector,
-          `.pane-col[data-pane="${id}"]`,
-        );
+        await waitForPaneScroll(page, scrollerSelector, paneSelector);
         await screenshot("down");
         const down = (await bar.boundingBox())!;
         expect(
@@ -204,11 +220,7 @@ export const tests: BrowserTest[] = [
         await scroller.evaluate((node) => {
           node.scrollTop = 560;
         });
-        await waitForPaneScroll(
-          page,
-          scrollerSelector,
-          `.pane-col[data-pane="${id}"]`,
-        );
+        await waitForPaneScroll(page, scrollerSelector, paneSelector);
         await screenshot("up");
         if (width === 412) {
           const appBar = (await page.locator("#topbar").boundingBox())!;
@@ -222,11 +234,7 @@ export const tests: BrowserTest[] = [
           await scroller.evaluate((node) => {
             node.scrollTop = 600;
           });
-          await waitForPaneScroll(
-            page,
-            scrollerSelector,
-            `.pane-col[data-pane="${id}"]`,
-          );
+          await waitForPaneScroll(page, scrollerSelector, paneSelector);
           expect(
             (await bar.boundingBox())!.y + powerbar.height,
           ).toBeLessThanOrEqual(0);
@@ -239,11 +247,7 @@ export const tests: BrowserTest[] = [
         await scroller.evaluate((node) => {
           node.scrollTop = 0;
         });
-        await waitForPaneScroll(
-          page,
-          scrollerSelector,
-          `.pane-col[data-pane="${id}"]`,
-        );
+        await waitForPaneScroll(page, scrollerSelector, paneSelector);
         const top = (await bar.boundingBox())!;
         expect((await first.boundingBox())!.y).toBeGreaterThanOrEqual(
           top.y + top.height,
@@ -259,16 +263,14 @@ export const tests: BrowserTest[] = [
           await menu.getByRole("menuitemradio").last()[act]();
           expect(await menu.count()).toBe(0);
           await history[act]();
-          page.once("dialog", (dialog) => dialog.dismiss());
           await menu
             .getByRole("menuitem", { name: /^Restore selected/ })
             [act]();
+          await answerDialog(page, "Cancel");
           expect(await menu.count()).toBe(0);
         }
         if (id === "diff" || id === "files") {
-          const menuBar =
-            id === "files" ? pane.locator(".explorer-preview-head") : bar;
-          const summary = menuBar.locator(".pane-powerbar-overflow > summary");
+          const summary = bar.locator(".pane-powerbar-overflow > summary");
           await summary[act]();
           if (id === "diff") {
             await bar
@@ -278,22 +280,35 @@ export const tests: BrowserTest[] = [
             await summary[act]();
           }
           if (id === "files") {
-            const version = menuBar.getByRole("combobox", { name: "Version" });
+            const version = bar.getByRole("combobox", { name: "Version" });
             const versions = await version
               .locator("option")
-              .evaluateAll((options) => options.map((option) => option.value));
+              .evaluateAll((options) =>
+                options.map((option) => (option as HTMLOptionElement).value),
+              );
             await version.selectOption(versions[versions.length - 1]);
-            expect(await menuBar.locator("details[open]").count()).toBe(0);
+            expect(await bar.locator("details[open]").count()).toBe(0);
+            if (width === 1280)
+              await page
+                .locator(`.dv-tab[data-dock-panel="${panelId}"]`)
+                .click();
             await summary[act]();
             await version.focus();
             if (width === 412)
               expect(
-                (await version.boundingBox())!.height,
-              ).toBeGreaterThanOrEqual(44);
+                await version.evaluate((node) => {
+                  const rect = node.getBoundingClientRect();
+                  return [rect.left + 8, rect.right - 8].every((x) =>
+                    [rect.top + 8, rect.bottom - 8].every((y) =>
+                      node.contains(node.ownerDocument.elementFromPoint(x, y)),
+                    ),
+                  );
+                }),
+              ).toBe(true);
           }
           await page.keyboard.press("Escape");
           expect(await pane.isVisible()).toBe(true);
-          expect(await menuBar.locator("details[open]").count()).toBe(0);
+          expect(await bar.locator("details[open]").count()).toBe(0);
           expect(
             await summary.evaluate(
               (node) => node.ownerDocument.activeElement === node,
@@ -307,16 +322,18 @@ export const tests: BrowserTest[] = [
             node.scrollTop = 300;
           });
           await page.keyboard.press("Escape");
-        } else
-          await page
-            .locator(".dv-tab")
-            .filter({ hasNotText: "Chat" })
-            .getByRole("button", { name: /^Close / })
-            [act]();
+        } else if (id === "files")
+          await page.locator('.dv-tab[data-dock-panel="chat"]').click();
+        else await closeHost.getByRole("button", { name: /^Close / })[act]();
         if (width === 412) {
           await page.locator("#pane-fab").tap();
           await page.locator(`.pane-menu-item[data-pane="${id}"]`).tap();
-        } else await page.locator(`.rail-btn[data-pane="${id}"]`).click();
+        } else if (id === "files")
+          await page
+            .getByRole("button", { name: "Open reading.md in Files" })
+            .first()
+            .click();
+        else await page.locator(`.rail-btn[data-pane="${id}"]`).click();
         await pane.waitFor();
         expect(await bar.count()).toBe(1);
         if (width === 412) {
@@ -347,8 +364,7 @@ export const tests: BrowserTest[] = [
     });
     const page = await context.newPage();
     await routeArtifacts(page, base);
-    await gotoRoot(page, base);
-    await showDockTab(page, "Artifacts");
+    await page.goto(`${base}#agent=${rootAgentId()}&artifact=${ARTIFACT.id}`);
     const pane = page.locator('.pane-col[data-pane="report"]');
     await pane.locator(".report-doc").waitFor();
     await pane.locator(".artifact-version-btn").click();
@@ -368,14 +384,19 @@ export const tests: BrowserTest[] = [
       "document.querySelector('.pane-powerbar-controls')?.inert",
     );
     expect(
-      await pane.locator(".pane-body").evaluate((node) => node.inert),
+      await pane
+        .locator(".pane-body")
+        .evaluate((node) => (node as HTMLElement).inert),
     ).toBe(true);
     expect(
       await page.evaluate(() =>
         String((globalThis as any).document.activeElement?.id),
       ),
     ).toBe("pane-title-report");
-    const close = page.getByRole("button", { name: "Close Artifacts" });
+    const close = page.getByRole("button", {
+      name: "Close Artifacts",
+      exact: true,
+    });
     expect(
       await close.evaluate((node) => node.closest("[inert]") === null),
     ).toBe(true);

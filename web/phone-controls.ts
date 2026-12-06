@@ -1,5 +1,5 @@
 // Phones show the conversation controls (safety, tokens, model) under the
-// title bar instead of above the composer. Scrolling the thread down by hand
+// title bar instead of below the composer. Scrolling the thread down by hand
 // slides them away; scrolling up brings them back.
 import { $ } from "./dom.js";
 

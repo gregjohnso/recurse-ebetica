@@ -8,6 +8,7 @@ import {
   contrast,
   generatePaletteColors,
   generateTheme,
+  studioPalettes,
   themePalettes,
   readTheme,
   readThemeSettings,
@@ -23,7 +24,7 @@ test("selection validates real files, preserves extra keys, and renders system C
       JSON.stringify({
         theme: "unknown",
         dark: 42,
-        light: "GitHub Light",
+        light: "One Light",
         custom: [],
       }),
     );
@@ -60,14 +61,6 @@ test("custom palettes validate independently, appear in choices, and generate se
   const custom = {
     ...themePalettes.find((p) => p.name === "Solarized Light")!,
     name: " Warm solarized ",
-    tokens: {
-      accent: "#0078d4",
-      "radius-sm": "2px",
-      "input-bg": "#31313180",
-      "content-inset": "8px",
-      "icon-radius": "999px",
-      "font-sans": '"Inter", sans-serif',
-    },
   };
   try {
     const bad = [
@@ -81,15 +74,12 @@ test("custom palettes validate independently, appear in choices, and generate se
       { ...custom, palette: custom.palette.slice(1) },
       { ...custom, background: "red" },
       { ...custom, foreground: "#fff" },
+      { ...custom, css: false },
+      { ...custom, css: "x".repeat(50_001) },
       {
         ...custom,
         palette: custom.palette.map((c, i) => (i === 5 ? "oops" : c)),
       },
-      { ...custom, tokens: [] },
-      { ...custom, tokens: { "color-scheme": "#000000" } },
-      { ...custom, tokens: { accent: "blue" } },
-      { ...custom, tokens: { "radius-sm": "2em" } },
-      { ...custom, tokens: { "font-sans": "x;}body{" } },
     ];
     await writeFile(
       path,
@@ -110,11 +100,6 @@ test("custom palettes validate independently, appear in choices, and generate se
     expect(result.problems.join(" ")).toContain("reserved or duplicated");
     expect(result.problems.join(" ")).toContain("exactly 16");
     expect(result.problems.join(" ")).toContain("#rrggbb");
-    expect(result.problems.join(" ")).toContain("tokens must be an object");
-    expect(result.problems.join(" ")).toContain("unknown token color-scheme");
-    expect(result.problems.join(" ")).toContain("token accent must be");
-    expect(result.problems.join(" ")).toContain("token radius-sm must be");
-    expect(result.problems.join(" ")).toContain("token font-sans must be");
     expect(result.custom.map((p) => p.name)).toEqual(["Warm solarized"]);
     const settings = await readThemeSettings(path);
     expect(
@@ -126,18 +111,12 @@ test("custom palettes validate independently, appear in choices, and generate se
       result.themes.find((p) => p.name === "Warm solarized"),
     ).toMatchObject({
       appearance: "light",
-      swatches: expect.arrayContaining([custom.background, "#0078d4"]),
+      swatches: expect.arrayContaining([custom.background]),
     });
     expect([result.theme, result.dark, result.light]).toEqual(
       Array(3).fill("Warm solarized"),
     );
     expect(result.css).toContain(`--bg:${custom.background}`);
-    expect(result.css).toContain("--accent:#0078d4;");
-    expect(result.css).toContain("--radius-sm:2px;");
-    expect(result.css).toContain("--input-bg:#31313180");
-    expect(result.css).toContain("--content-inset:8px");
-    expect(result.css).toContain("--icon-radius:999px");
-    expect(result.css).toContain('--font-sans:"Inter", sans-serif');
     const selected = await writeTheme(path, { theme: "system" });
     expect(selected.appearance).toBe("light");
     expect(selected.css).not.toContain("@media");
@@ -146,6 +125,38 @@ test("custom palettes validate independently, appear in choices, and generate se
     await expect(
       writeTheme(path, { custom: [{ ...custom, palette: [] }] }),
     ).rejects.toThrow("exactly 16");
+    const css = '[data-theme="composer"] { border-radius: 12px; }';
+    const styled = await writeTheme(path, {
+      theme: "Warm solarized",
+      custom: [{ ...custom, css }],
+    });
+    expect(styled.css).toBe(selected.css);
+    expect(styled.customCss).toBe(css);
+    expect(styled.version).not.toBe(selected.version);
+    expect(
+      styled.themes.find((p) => p.name === "Warm solarized")?.customCss,
+    ).toBe(css);
+    expect(JSON.parse(await readFile(path, "utf8")).custom[0].css).toBe(css);
+    const imported = await writeTheme(join(dir, "imported.json"), {
+      theme: styled.theme,
+      custom: styled.custom,
+    });
+    expect(imported.customCss).toBe(css);
+    expect(imported.version).toBe(styled.version);
+    for (const invalidCss of [false, "x".repeat(50_001)])
+      await expect(
+        writeTheme(path, { custom: [{ ...custom, css: invalidCss }] }),
+      ).rejects.toThrow("css must be a string of at most 50000 characters");
+    expect((await readTheme(path)).customCss).toBe(css);
+    const capped = await writeTheme(path, {
+      custom: [{ ...custom, css: "x".repeat(50_000) }],
+    });
+    expect(capped.customCss).toHaveLength(50_000);
+    const builtin = await writeTheme(path, { theme: "Nord" });
+    expect(builtin).not.toHaveProperty("customCss");
+    expect(builtin.themes.find((p) => p.name === "Nord")).not.toHaveProperty(
+      "customCss",
+    );
     await writeFile(
       path,
       JSON.stringify({ custom: {}, theme: "Unknown custom" }),
@@ -181,7 +192,7 @@ test("old selections migrate to one family and preserve its appearance across sa
       JSON.stringify({
         theme: "system",
         dark: "Dracula",
-        light: "GitHub Light",
+        light: "One Light",
       }),
     );
     const single = await readTheme(path);
@@ -232,18 +243,27 @@ describe("terminal palette themes", () => {
       "Catppuccin Frappé",
       "Palenight",
       "Ocean",
+      "Studio Dark",
     ]);
   });
   test("reproduces the recorded Pi generator output and palette inputs", () => {
-    expect(themePalettes).toEqual(
-      fixture.themes.map(({ name, background, foreground, palette }) => ({
-        name,
-        background,
-        foreground,
-        palette: palette.slice(0, 16),
-      })),
+    const studioNames = new Set(studioPalettes.map((p) => p.name));
+    const terminalPalettes = themePalettes.filter(
+      (p) => !studioNames.has(p.name),
     );
-    for (const palette of themePalettes) {
+    const byName = new Map(fixture.themes.map((theme) => [theme.name, theme]));
+    expect(terminalPalettes).toEqual(
+      terminalPalettes.map((palette) => {
+        const recorded = byName.get(palette.name)!;
+        return {
+          name: recorded.name,
+          background: recorded.background,
+          foreground: recorded.foreground,
+          palette: recorded.palette.slice(0, 16),
+        };
+      }),
+    );
+    for (const palette of terminalPalettes) {
       const recorded = fixture.themes.find((p) => p.name === palette.name)!;
       const { colors, appearance } = generatePaletteColors(palette);
       expect(String(appearance)).toBe(recorded.appearance);
@@ -385,13 +405,12 @@ describe("terminal palette themes", () => {
     for (const name of [
       "Material Dark",
       "Solarized Dark",
-      "GitHub Light",
+      "One Light",
       "Solarized Light",
     ])
       expect(blueWherePossible.map((p) => p.name)).toContain(name);
     expect(nearest(byName("Ocean"))).toBe(6);
-    for (const name of ["Dracula", "Monokai Pro Light"])
-      expect(nearest(byName(name)), name).toBe(6);
+    expect(nearest(byName("Dracula")), "Dracula").toBe(6);
     const custom = {
       ...byName("Tokyo Night"),
       name: "Blue page",

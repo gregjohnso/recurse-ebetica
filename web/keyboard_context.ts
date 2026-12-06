@@ -49,13 +49,12 @@ export function visibleCommentControl():
   return controls.sort((a, b) => rank(a) - rank(b))[0] ?? null;
 }
 
-export interface FocusLayers {
+interface FocusLayers {
   composer: boolean;
   rename: boolean;
   finder: boolean;
   insidePane: boolean;
   textEditor: boolean;
-  interactiveControl: boolean;
   modalLayer: boolean;
 }
 
@@ -68,6 +67,5 @@ export function classifyKeyTarget(layers: FocusLayers): KeyTarget {
   if (layers.composer) return "composer";
   if (layers.rename) return "rename";
   if (layers.textEditor) return "editor";
-  if (layers.interactiveControl) return "control";
   return "chrome";
 }

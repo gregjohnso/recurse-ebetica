@@ -1,20 +1,14 @@
 import { mkdir } from "node:fs/promises";
 type Element = any;
-declare const document: any;
 declare const Node: any;
 declare const getComputedStyle: any;
 declare const innerWidth: number;
 import { expect } from "bun:test";
-import {
-  captureErrors,
-  conversationRead,
-  gotoRoot,
-  mockConversation,
-  routeArtifacts,
-  visibleAndUncovered,
-  turn,
-  type BrowserTest,
-} from "./common";
+import { captureErrors, type BrowserTest } from "./harness";
+import { conversationRead, mockConversation, turn } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
 
 export const toolsTests: BrowserTest[] = [
   async function test_activity_prose_precedes_later_tools(browser, base) {
@@ -104,7 +98,7 @@ export const toolsTests: BrowserTest[] = [
           status: 200,
           contentType: "text/event-stream",
           body:
-            `retry: 3000\n\n` +
+            `retry: 100\n\n` +
             `id: chronology:${eventsRevision}\n` +
             "event: snapshot\n" +
             `data: ${JSON.stringify({ status: "ready", instance_id: "chronology", revision: eventsRevision, blocks: rows, older: false, newer: false })}\n\n`,
@@ -284,7 +278,7 @@ export const toolsTests: BrowserTest[] = [
             status: 200,
             contentType: "text/event-stream",
             body:
-              `retry: 3000\n\n` +
+              `retry: 100\n\n` +
               `id: streaming:${eventsRevision}\n` +
               "event: snapshot\n" +
               `data: ${JSON.stringify({ status: "ready", instance_id: "streaming", revision: eventsRevision, blocks: rows, older: false, newer: false })}\n\n`,
@@ -308,7 +302,7 @@ export const toolsTests: BrowserTest[] = [
         expect(box.whiteSpace).toBe("nowrap");
         expect(box.overflow).toBe("hidden");
         expect(box.pageOverflow).toBeLessThanOrEqual(0);
-        const panel = page.locator(".live-label");
+        const panel = page.locator(".status-bar-label");
         await panel.waitFor();
         const first = await panel.innerText();
         expect(first).toBe("Thinking");

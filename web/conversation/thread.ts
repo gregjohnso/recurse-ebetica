@@ -1,8 +1,8 @@
 // Owns thread assembly, paint state, change keys and saved reading viewports.
-// Chrome/fetch invoke paint/renderConv but never mutate presentation state.
-// Repaints hold the reader through live-reply replacement and height clamps.
+// Focused reads render the thread after updating chrome; other callers repaint.
+// Holds keep rows or bottom; unrecorded offsets release them.
 // Phone thread drags blur the field; scrolling/composer gestures do not.
-import { commentOutbox } from "../artifacts/comment-outbox.js";
+import { outboxBubbles } from "../composer/outbox.js";
 import { showModelResponse } from "../model-response.js";
 import { activeDescendantCount } from "../active-agents.js";
 import {
@@ -11,54 +11,59 @@ import {
   planVEyePress,
 } from "../thread-render/activity-boundary.js";
 import { turnGroupBlocks } from "../thread-render/turn-groups.js";
-import { updateChrome } from "./chrome.js";
-import {
-  cancelThreadBottom,
-  followThreadBottom,
-  updateScrollBtn,
-} from "./controls.js";
 import {
   activityBoundaryKey,
   backfillOldestBoundary,
   expandedActivityBoundaries,
-  prepareLiveReveal,
   revealActivityBoundary,
+  revealRowMessage,
 } from "./disclosure.js";
-import { liveBarEl, msgsEl, scrollEl } from "../dom.js";
+import { $, msgsEl, scrollEl } from "../dom.js";
+import { modelStep } from "../model-step/index.js";
 import { phoneNavigation } from "../phone-nav.js";
 import {
   BOTTOM_FOLLOW_THRESHOLD_PX,
+  cancelThreadBottom,
   captureViewport,
-  hasScrolledAwayFromBottom,
-  type SavedViewport,
+  followThreadBottom,
+  recordThreadScroll,
   shouldFollowConversationBottom,
-  type ScrollAnchorRow,
+  threadJumping,
+  threadScrolledByReader,
+  updateScrollBtn,
   withScrollAnchor,
-} from "./scroll-anchor.js";
+  writeThreadScroll,
+  type SavedViewport,
+  type ScrollAnchorRow,
+} from "../thread-scroll/index.js";
 import { renderMermaidIn } from "../mermaid.js";
 import { renderMathIn } from "../math.js";
-import { fillViewport, revealRowMessage } from "./navigation.js";
 import {
+  RETRY_QUEUED_MESSAGE_LABEL,
   acceptedOptimisticEntries,
+  canRemovePendingMessage,
   hasSendablePending,
   isDeliveryReceipt,
-  visibleOptimisticEntries,
-} from "../pending-queue/pending-message.js";
-import {
-  acceptedBubble,
+  isFailedPending,
   optPending,
-  optimisticBubble,
-  pendingBubble,
-} from "../pending-queue.js";
+  pendingMessageActions,
+  pendingMessageDismissButton,
+  pendingMessageRemoveButton,
+  recordOptimisticPending,
+  sendFailureCopy,
+  visibleOptimisticEntries,
+  type OptimisticEntry,
+} from "../pending-queue/index.js";
 import {
+  fillViewport,
   loadOlderRows,
   loaded,
   reconcile,
   renderedLogGeneration,
   rowReadStatus,
   rowThreadOlder,
-  rowThreads,
 } from "../row-thread-state.js";
+import { prepareLiveReveal, rowThreads } from "../row-thread-state/index.js";
 import {
   activeShells,
   agentSurfaceAgent,
@@ -72,23 +77,44 @@ import {
 import { contextUsageKey } from "../context/tokens.js";
 import { conversationPainted } from "../show-timing.js";
 import { state } from "../state.js";
-import { stoppingId } from "./stop.js";
+import type * as ThreadRender from "../thread-render.js";
 import {
-  activityBoundaryT,
-  pendingActionT,
-  promptBanner,
-  queuedT,
+  highlightCodeIn,
+  openCodeViewer,
+  userBubble,
+} from "../thread-render/index.js";
+import {
+  clearStatusBar,
+  queuedStatusBarT,
+  renderStatusBar,
   shellUnavailableT,
-  waitingPanelT,
-  workingT,
-} from "../thread-render.js";
-import { activityStatusKind } from "../thread-render/tool_activity.js";
+  waitingStatusBarT,
+  runningStatusBarT,
+} from "./status-bar.js";
+import { promptBanner } from "../prompt/banner.js";
 import { copyText, toolDetailStore } from "../tool_details.js";
-import { type Conversation } from "../types.js";
-import { type ViewBlock } from "../row-thread-state/view-blocks.js";
+import type { Conversation, Message } from "../types.js";
 import { type TemplateResult, html, nothing, render } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { beginCopyFeedback, copyFeedbackIsCurrent } from "./copy.js";
+import { CHECK_ICON, COPY_ERROR_ICON, COPY_ICON } from "../icons.js";
+
+type ThreadTemplates = Pick<
+  typeof ThreadRender,
+  "activityBoundaryT" | "activityMessageT" | "pendingActionT"
+>;
+let activityBoundaryT: ThreadTemplates["activityBoundaryT"];
+let activityMessageT: ThreadTemplates["activityMessageT"];
+let pendingActionT: ThreadTemplates["pendingActionT"];
+let commentOutbox: (recipient: string) => TemplateResult[];
+
+export function configureThreadTemplates(
+  templates: ThreadTemplates,
+  renderCommentOutbox: typeof commentOutbox,
+): void {
+  ({ activityBoundaryT, activityMessageT, pendingActionT } = templates);
+  commentOutbox = renderCommentOutbox;
+}
 
 const pausedImages = new WeakMap<
   HTMLImageElement,
@@ -119,32 +145,52 @@ msgsEl.addEventListener("dragstart", (event) => {
 });
 
 msgsEl.addEventListener("click", async (e) => {
-  const btn = (e.target as HTMLElement).closest<HTMLButtonElement>(".copy-btn");
+  const target = e.target as HTMLElement;
+  const expand = target.closest<HTMLButtonElement>(".code-expand-btn");
+  const wrap = expand?.closest<HTMLElement>(".code-wrap");
+  if (expand && wrap) return openCodeViewer(wrap, expand);
+  const btn = target.closest<HTMLButtonElement>(".copy-btn");
   if (!btn) return;
-  const pre = btn.parentElement?.querySelector("pre");
+  const code =
+    btn.closest<HTMLElement>(".mermaid-host")?.dataset.mermaidSource ??
+    btn.closest(".code-wrap")?.querySelector("pre")?.innerText;
   const scope =
     btn.closest<HTMLElement>("[data-copy-scope]")?.dataset.copyScope;
-  if (!pre || !scope) return;
+  if (code === undefined || !scope) return;
   const attempt = beginCopyFeedback(btn, scope);
-  btn.textContent = "Copy";
-  btn.classList.remove("copied");
-  const copied = await copyText(pre.innerText);
+  const show = (icon: string, label: string, copied = false) => {
+    btn.innerHTML = icon;
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+    btn.classList.toggle("copied", copied);
+  };
+  show(COPY_ICON, "Copy code");
+  const copied = await copyText(code);
   const currentScope = () =>
     btn.closest<HTMLElement>("[data-copy-scope]")?.dataset.copyScope;
   if (!copyFeedbackIsCurrent(attempt, btn.isConnected, currentScope())) return;
-  btn.textContent = copied ? "Copied" : "Copy failed";
-  btn.classList.toggle("copied", copied);
+  if (copied) show(CHECK_ICON, "Code copied", true);
+  else show(COPY_ERROR_ICON, "Couldn't copy code");
   setTimeout(() => {
     if (!copyFeedbackIsCurrent(attempt, btn.isConnected, currentScope()))
       return;
-    btn.textContent = "Copy";
-    btn.classList.remove("copied");
+    show(COPY_ICON, "Copy code");
   }, 1200);
 });
 
 // v tracks durable boundary keys, untoggling only eyes it opened.
 let vEyeActive = false;
 const vEyeOpened = new Set<string>();
+
+// An anchored press records its own paint as part of the press.
+let pressing = false;
+// The viewport model's thread was saved and awaits the next thread's paint.
+let left = false;
+let disclosureHold: {
+  conversation: string;
+  anchor: ScrollAnchorRow;
+  correct: () => void;
+} | null = null;
 
 // Anchors repaints on surviving keyed boundary rows or the clicked control.
 // Folding above the viewport must never move the reader's screen position.
@@ -153,16 +199,22 @@ export function anchoredPaint(
   anchor: ScrollAnchorRow | null = null,
 ): void {
   releaseBottomFollow();
+  pressing = !!anchor;
   const rows = [...msgsEl.querySelectorAll<HTMLElement>(":scope > *")];
-  withScrollAnchor(
+  const correct = withScrollAnchor(
     scrollEl,
     rows,
     () => {
       paint(conv);
-      if (anchor) cancelThreadBottom();
+      if (anchor) releaseBottomFollow();
     },
+    writeThreadScroll,
     anchor,
   );
+  if (pressing) modelStep("ViewportHolds", "Press", "thread");
+  pressing = false;
+  if (anchor && correct)
+    disclosureHold = { conversation: conv.id, anchor, correct };
 }
 
 export function toggleLatestTurnEye(): void {
@@ -228,21 +280,15 @@ window.addEventListener("recurse:tree-authoritative", () => {
 });
 
 let toolDetailConversation: string | null = null;
-// Follows a new selection or explicit jump until the reader gestures.
+// Follows the bottom across repaints until the reader gestures.
 let bottomFollowConversation: string | null = null;
-let followedScrollTop = 0;
-function scrollToBottom(): void {
-  followThreadBottom((top) => {
-    followedScrollTop = top;
-  });
-}
+const scrollToBottom = followThreadBottom;
 // Where the reader left each thread (null: at the bottom), bounded like rows.
 const savedViewports = new Map<string, SavedViewport | null>();
 const MAX_SAVED_VIEWPORTS = 100;
 type ViewportHold = SavedViewport & { conversation: string; revealed: boolean };
 // Holds a returning reader's row in place until they scroll or jump.
 let viewportHold: ViewportHold | null = null;
-let heldScrollTop = 0;
 let heldRowSearch: SavedViewport | null = null;
 type SendPin = {
   conversation: string;
@@ -253,6 +299,7 @@ type SendPin = {
 // Follows the reply's bottom only until the operator's send reaches the top.
 let sendPin: SendPin | null = null;
 export function releaseBottomFollow(): void {
+  disclosureHold = null;
   bottomFollowConversation = null;
   viewportHold = null;
   if (sendPin) sendPin.held = false;
@@ -260,10 +307,15 @@ export function releaseBottomFollow(): void {
 }
 /** Keeps repaints following a jump instead of holding it mid-scroll. */
 export function followLatestReply(): void {
+  disclosureHold = null;
   viewportHold = null;
   if (sendPin) sendPin.held = false;
   bottomFollowConversation = toolDetailConversation;
-  followedScrollTop = scrollEl.scrollTop;
+}
+/** Jump the open thread to its bottom and follow incoming updates. */
+export function scrollThreadToBottom(): void {
+  followLatestReply();
+  scrollToBottom();
 }
 const rowElement = (row: string) =>
   msgsEl.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(row)}"]`);
@@ -279,11 +331,21 @@ function sendsAfter(row: HTMLElement | null): [HTMLElement[], HTMLElement[]] {
     after.filter((bubble) => !bubble.dataset.rowId),
   ];
 }
+export function prepareOperatorSendScroll(recipient: string | null): void {
+  const conv = state.currentConv;
+  if (recipient && conv?.id === recipient) {
+    if (["running", "interrupting"].includes(conv.status))
+      scrollThreadToBottom();
+    else pinOperatorSend(recipient);
+  }
+}
+
 /**
  * Follows a send to the viewport top without scrolling past it: the newest
  * operator message after the last stored row at send time, until a queued send.
  */
 export function pinOperatorSend(conversation: string): void {
+  disclosureHold = null;
   bottomFollowConversation = null;
   viewportHold = null;
   cancelThreadBottom();
@@ -298,35 +360,7 @@ export function pinOperatorSend(conversation: string): void {
     held: true,
   };
   applySendPin();
-}
-/**
- * A send queued behind a running turn keeps the reader's view: their topmost
- * row is held in place, as on returning to a thread, until they scroll.
- */
-export function holdQueuedSend(conversation: string): void {
-  if (conversation !== toolDetailConversation) return;
-  const pin = sendPin;
-  // Invariant: A queued send freezes the current view, even before the first
-  // send reaches the top or its stored row arrives.
-  if (pin?.conversation === conversation && pin.held) {
-    pin.frozenTop = scrollEl.scrollTop;
-    return;
-  }
-  const top = scrollEl.getBoundingClientRect().top;
-  const rows = [...msgsEl.querySelectorAll<HTMLElement>("[data-row-id]")];
-  const row =
-    rows.find((element) => element.getBoundingClientRect().bottom > top) ??
-    rows.at(-1);
-  if (!row?.dataset.rowId) return;
-  bottomFollowConversation = null;
-  cancelThreadBottom();
-  viewportHold = {
-    conversation,
-    row: row.dataset.rowId,
-    offset: row.getBoundingClientRect().top - top,
-    revealed: true,
-  };
-  heldScrollTop = scrollEl.scrollTop;
+  modelStep("ViewportHolds", "Send", "thread");
 }
 /** Only reader input releases a pin, never an offset clamped by a reflow. */
 const pinHeld = () =>
@@ -337,7 +371,7 @@ function applySendPin(): void {
   const pin = sendPin;
   if (!pin || !pinHeld()) return;
   if (pin.frozenTop !== null) {
-    scrollEl.scrollTop = pin.frozenTop;
+    writeThreadScroll(pin.frozenTop);
     return;
   }
   const row = pin.row ? rowElement(pin.row) : null;
@@ -350,13 +384,13 @@ function applySendPin(): void {
     scrollEl.scrollTop +
     sent.getBoundingClientRect().top -
     scrollEl.getBoundingClientRect().top;
-  scrollEl.scrollTop = Math.max(
-    0,
-    Math.min(top, scrollEl.scrollHeight - scrollEl.clientHeight),
+  writeThreadScroll(
+    Math.max(0, Math.min(top, scrollEl.scrollHeight - scrollEl.clientHeight)),
   );
 }
 function saveViewport(id: string): void {
   if (!scrollEl.clientHeight) return;
+  if (threadScrolledByReader()) releaseBottomFollow();
   const saved =
     viewportHold?.conversation === id
       ? { row: viewportHold.row, offset: viewportHold.offset }
@@ -367,6 +401,8 @@ function saveViewport(id: string): void {
           ]);
   savedViewports.delete(id);
   savedViewports.set(id, saved);
+  if (!left) modelStep("ViewportHolds", "Leave", "thread");
+  left = true;
   for (const oldest of savedViewports.keys()) {
     if (savedViewports.size <= MAX_SAVED_VIEWPORTS) break;
     savedViewports.delete(oldest);
@@ -417,14 +453,13 @@ function applyViewportHold(): void {
   else {
     const target = heldRowElement(hold);
     if (target && viewportHold === hold)
-      scrollEl.scrollTop +=
-        target.getBoundingClientRect().top -
-        scrollEl.getBoundingClientRect().top -
-        hold.offset;
+      writeThreadScroll(
+        scrollEl.scrollTop +
+          target.getBoundingClientRect().top -
+          scrollEl.getBoundingClientRect().top -
+          hold.offset,
+      );
   }
-  // Invariant: Offsets the thread itself set (holding, clamping after a
-  // repaint, older-page compensation) are not the reader scrolling away.
-  heldScrollTop = scrollEl.scrollTop;
 }
 // Pages older history until the held row is loaded. Only exhausted history
 // (the row no longer exists) falls back to the bottom; a failed page keeps
@@ -444,7 +479,6 @@ async function pageToHeldRow(hold: ViewportHold) {
       rowThreadOlder.get(cid) !== false
     ) {
       await loadOlderRows(state.currentConv, false);
-      heldScrollTop = scrollEl.scrollTop;
       if (count() <= held) break;
       held = count();
     }
@@ -514,53 +548,153 @@ for (const event of ["touchend", "touchcancel"])
     passive: true,
   });
 
-for (const event of ["pointerdown", "touchmove", "wheel", "keydown"])
-  scrollEl.addEventListener(event, releaseBottomFollow, { passive: true });
+for (const event of [
+  "pointerdown",
+  "touchmove",
+  "wheel",
+  "keydown",
+  "recurse:reader-scroll",
+])
+  scrollEl.addEventListener(
+    event,
+    () => {
+      if (event !== "recurse:reader-scroll")
+        modelStep("ViewportHolds", "ReaderScroll", "thread");
+      releaseBottomFollow();
+    },
+    { passive: true },
+  );
 scrollEl.addEventListener(
   "scroll",
   () => {
-    // Invariant: Scroll events report the current offset, so one queued by the
-    // previous thread reads the held offset and keeps the hold.
-    if (
-      viewportHold !== null &&
-      Math.abs(scrollEl.scrollTop - heldScrollTop) > 1
-    )
-      releaseBottomFollow();
-    if (
-      bottomFollowConversation !== null &&
-      hasScrolledAwayFromBottom(
-        followedScrollTop,
-        scrollEl.scrollTop,
-        scrollEl.scrollHeight,
-        scrollEl.clientHeight,
-      )
-    )
-      releaseBottomFollow();
+    // Invariant: Scroll events report the current offset, so one queued by
+    // the previous thread reads the held offset and keeps the hold.
+    if (threadScrolledByReader()) releaseBottomFollow();
   },
   { passive: true },
 );
 
 if (typeof ResizeObserver !== "undefined") {
-  const bottomFollowResize = new ResizeObserver(() => {
+  const controls = $("#conv-controls");
+  let controlsHeight = 0;
+  const bottomFollowResize = new ResizeObserver((entries) => {
+    // Invariant: Scroll events precede layout in a frame, so an unrecorded
+    // offset seen here is the layout's clamp.
+    recordThreadScroll();
+    const height = controls?.offsetHeight ?? 0;
+    const controlsResized = height !== controlsHeight;
+    controlsHeight = height;
+    // Desktop controls can wrap in a narrow Chat window without a thread reflow.
+    if (
+      !phoneNavigation() &&
+      controlsResized &&
+      entries.every(({ target }) => target === scrollEl)
+    )
+      return;
     applySendPin();
     if (pinHeld()) return;
+    if (disclosureHold) {
+      // Invariant: Delayed window layout cannot move a pressed control; reader
+      // input, scrolls, sends and conversation changes release its anchor.
+      if (
+        disclosureHold.conversation === state.selectedId &&
+        disclosureHold.anchor.isConnected
+      ) {
+        if (scrollEl.clientHeight) disclosureHold.correct();
+        return;
+      }
+      disclosureHold = null;
+    }
     const id = bottomFollowConversation ?? viewportHold?.conversation ?? null;
     if (id === null || id !== state.selectedId || toolDetailConversation !== id)
       return;
     if (viewportHold) applyViewportHold();
     else scrollToBottom();
   });
-  bottomFollowResize.observe(msgsEl);
-  bottomFollowResize.observe(scrollEl);
+  bottomFollowResize.observe(msgsEl, { box: "content-box" });
+  bottomFollowResize.observe(scrollEl, { box: "content-box" });
+}
+
+function pendingBubble(conv: Conversation, m: Message): TemplateResult {
+  const { cancel, retry } = pendingMessageActions(conv, m);
+  const btn = canRemovePendingMessage(m)
+    ? pendingMessageRemoveButton(cancel)
+    : nothing;
+  const bubble = html`<div class="bubble">${userBubble(m.content)}</div>`;
+  const failed = isFailedPending(m);
+  // Invariant: Failed sends retain Retry under the same id and Dismiss, never
+  // auto-resend. The cancellation × belongs only to queued rows.
+  const detail = sendFailureCopy(
+    typeof m.error === "string" && m.error.trim() ? m.error.trim() : null,
+  );
+  const full =
+    typeof m.error_detail === "string" && m.error_detail.trim()
+      ? m.error_detail.trim()
+      : detail;
+  const retryBtn = html`<button
+    class="btn sm pending-retry"
+    type="button"
+    title=${RETRY_QUEUED_MESSAGE_LABEL}
+    aria-label=${RETRY_QUEUED_MESSAGE_LABEL}
+    @click=${retry}
+  >
+    Retry
+  </button>`;
+  const failure = html`<div class="pending-failure" role="alert">
+    <span class="pending-failure-text" title=${full}>${detail}</span>
+    ${retryBtn}${canRemovePendingMessage(m)
+      ? pendingMessageDismissButton(cancel)
+      : nothing}
+  </div>`;
+  const activity =
+    Boolean(m.from) ||
+    ["agent", "platform"].includes(m.origin ?? m.source ?? "");
+  if (failed && !activity)
+    return html`<div class="msg user pending failed">${bubble}${failure}</div>`;
+  if (!activity)
+    return html`<div class="msg user pending">${btn}${bubble}</div>`;
+
+  return html`<div class="msg pending agent">
+    ${activityMessageT(
+      conv,
+      { ...m, kind: "user", offset: 0 },
+      false,
+      false,
+      btn,
+    )}
+    ${failed ? failure : nothing}
+  </div>`;
+}
+
+// A faded queued bubble for a not-yet-echoed send. Current servers return the
+// durable inbox id with the enqueue response, so this can use pendingBubble's
+// remove control immediately; the id-less fallback supports an older server
+// during a rolling frontend/backend replacement.
+function optimisticBubble(
+  conv: Conversation,
+  o: OptimisticEntry,
+): TemplateResult {
+  return o.id
+    ? pendingBubble(conv, { role: "user", content: o.content, id: o.id })
+    : html`<div class="msg user pending">
+        <div class="bubble">${userBubble(o.content)}</div>
+      </div>`;
+}
+
+// A delivered bubble for an accepted send awaiting its committed row.
+function acceptedBubble(o: OptimisticEntry): TemplateResult {
+  return html`<div class="msg user">
+    <div class="bubble">${userBubble(o.content)}</div>
+  </div>`;
 }
 
 // Keys loaded turns and pending bubbles by identity to preserve their DOM.
 // Working turns remain visible before turn_start; cancelling a pending item
-// cannot transfer its hidden DOM node to a queued sibling. The live bar is
+// cannot transfer its hidden DOM node to a queued sibling. The status bar is
 // built after the thread renders: it reads which thinking the thread shows.
 function threadTemplate(
   conv: Conversation,
-): [TemplateResult, (() => TemplateResult) | null] {
+): [TemplateResult, TemplateResult | null] {
   const running = conv.status === "running" || conv.status === "interrupting";
   // Invariant: A conversation the server is deleting has no Pi history to read
   // back: its session is already retired, so say what is happening instead of
@@ -576,41 +710,6 @@ function threadTemplate(
           </div>`
         : nothing;
   const blocks = turnGroupBlocks(loaded, conv.parent ?? null);
-  // Invariant: Session offsets retain chronology when outcome markers move to
-  // their cut. Live rows follow persisted rows; ties keep incoming arrival
-  // order.
-  const position = (row: ViewBlock) =>
-    row.offset !== undefined && row.offset >= 0 ? row.offset : Infinity;
-  let latestEntry: ViewBlock | undefined;
-  let latestCompaction: ViewBlock | undefined;
-  for (const row of rowThreads.get(conv.id)?.rows ?? []) {
-    const customCompact =
-      row.kind === "marker" &&
-      row.role === "custom" &&
-      (row.meta as { compact_marker?: unknown } | null)?.compact_marker ===
-        true;
-    if (
-      row.kind === "marker" &&
-      !customCompact &&
-      !["compaction", "shell-notice", "compaction-notice"].includes(row.role)
-    )
-      continue;
-    if (!["marker", "text", "tool_call"].includes(row.kind)) continue;
-    if (!latestEntry || position(row) >= position(latestEntry))
-      latestEntry = row;
-    const related =
-      row.kind === "marker" &&
-      (row.role === "compaction" ||
-        (customCompact &&
-          (row.text === "Compacting…" ||
-            row.text.startsWith("Compaction failed:"))));
-    if (
-      related &&
-      (!latestCompaction || position(row) >= position(latestCompaction))
-    ) {
-      latestCompaction = row;
-    }
-  }
   const pending = (conv.pending || []).filter(
     (message) => !isDeliveryReceipt(message),
   );
@@ -628,51 +727,40 @@ function threadTemplate(
     (o) => acceptedBubble(o),
   );
   // Invariant: An admitted send with no live run yet (cold start, head-of-line
-  // queue, post-restart redrive) must not look dead: the queued panel shows
-  // from admission, where the working panel only starts at dispatch. Failure
+  // queue, post-restart redrive) must not look dead: the queued status bar shows
+  // from admission, where the running status bar only starts at dispatch. Failure
   // rows keep their own retry UI and never count.
   const queued =
     hasSendablePending(pending) ||
     visibleOptimisticEntries(optPending(conv.id)).length > 0;
-  const currentTurnOpen = loaded.some((turn) => turn.open);
   // Invariant: Inbox steers wait for a request boundary, not run end.
   // The run remains authoritative even between rendered response rows.
-  const queuedPanel = queued && !running;
-  const tailShells = running ? 0 : activeShells(conv).shellCount;
-  const tailAgents = running ? 0 : activeDescendantCount(state.nodes, conv.id);
-  // Invariant: Stopped with continued background work but no rendered response
-  // to hold the waiting panel (an empty thread): the panel tails the thread
-  // instead. A queued next turn owns the single live surface instead.
-  const tailWaiting =
-    !running &&
-    !queued &&
-    blocks.length === 0 &&
-    activityStatusKind(false, tailShells, tailAgents) === "waiting";
-  const liveBar = liveBlock
-    ? () => workingT(conv, liveBlock)
-    : running && !queuedPanel && !currentTurnOpen
-      ? () => workingT(conv)
-      : null;
-  const thread = html` ${promptBanner(conv)} ${piHistoryNotice}
+  // Keeping the status bar mounted for the whole run prevents the composer
+  // card and thread bottom from bouncing between tool calls and streamed text.
+  const hookRunning = Boolean(conv.running_hooks?.length);
+  const runningStatusBar =
+    hookRunning || running ? runningStatusBarT(conv) : null;
+  if (!runningStatusBar) clearStatusBar();
+  const statusBar =
+    running || hookRunning
+      ? runningStatusBar
+      : queued
+        ? queuedStatusBarT(conv)
+        : activeShells(conv).shellCount > 0 ||
+            activeDescendantCount(state.nodes, conv.id) > 0
+          ? waitingStatusBarT(conv)
+          : null;
+  const thread = html` ${promptBanner(conv, paint)} ${piHistoryNotice}
   ${repeat(
     blocks,
     (block) => `${renderedLogGeneration}:${block.key}`,
     (block, index) =>
       html`${index === acceptedBefore ? acceptedT : nothing}
-      ${activityBoundaryT(conv, block, index === last, queued)}`,
+      ${activityBoundaryT(conv, block, { current: index === last })}`,
   )}
   ${acceptedBefore < 0 ? acceptedT : nothing}
-  ${tailWaiting ? waitingPanelT(conv) : nothing}
-  ${queuedPanel ? queuedT(conv) : nothing}
-  ${running ? nothing : shellUnavailableT(conv)}
-  ${pendingActionT(
-    conv,
-    latestCompaction !== undefined &&
-      ((latestCompaction.role === "custom" &&
-        latestCompaction.text === "Compacting…") ||
-        latestCompaction === latestEntry),
-  )}
-  ${commentOutbox(conv.id)}
+  ${running ? nothing : shellUnavailableT(conv)} ${pendingActionT(conv)}
+  ${commentOutbox(conv.id)} ${outboxBubbles(conv.id)}
   ${repeat(
     pending,
     (m, i) => m.id ?? i,
@@ -683,7 +771,7 @@ function threadTemplate(
     (o) => "opt:" + o.seq,
     (o) => optimisticBubble(conv, o),
   )}`;
-  return [thread, liveBar];
+  return [thread, statusBar];
 }
 
 export function paint(conv: Conversation): void {
@@ -699,8 +787,12 @@ export function paint(conv: Conversation): void {
   const previousConversation = toolDetailConversation;
   const replacingConversation =
     previousConversation === null || previousConversation !== conv.id;
+  if (!replacingConversation && threadScrolledByReader()) releaseBottomFollow();
   if (replacingConversation) {
+    disclosureHold = null;
     if (previousConversation !== null) saveViewport(previousConversation);
+    if (left) modelStep("ViewportHolds", "Return", "thread");
+    left = false;
     const saved = savedViewports.get(conv.id);
     viewportHold = saved
       ? { ...saved, conversation: conv.id, revealed: false }
@@ -714,9 +806,6 @@ export function paint(conv: Conversation): void {
     } else sendPin = null;
     // Invariant: A bottom follow the outgoing thread queued must not land here.
     cancelThreadBottom();
-    // Invariant: The outgoing thread's offsets mean nothing here; a scroll
-    // event it queued must not read as leaving this thread's bottom.
-    followedScrollTop = 0;
   } else if (
     (bottomFollowConversation ?? conv.id) !== conv.id ||
     (viewportHold?.conversation ?? conv.id) !== conv.id
@@ -728,16 +817,22 @@ export function paint(conv: Conversation): void {
     viewportHold = null;
   }
   toolDetailConversation = conv.id;
-  prepareLiveReveal(conv);
+  prepareLiveReveal(conv, loaded, renderedLogGeneration, thread);
+  // Invariant: Mid-jump, neither a captured hold nor being near the bottom
+  // may write the offset; either write stops the smooth scroll short.
+  const jumping = threadJumping();
   const nearBottom =
+    !jumping &&
     scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <
-    BOTTOM_FOLLOW_THRESHOLD_PX;
+      BOTTOM_FOLLOW_THRESHOLD_PX;
   if (
+    !disclosureHold &&
     !viewportHold &&
     !pinHeld() &&
     !nearBottom &&
     !replacingConversation &&
-    bottomFollowConversation === null
+    bottomFollowConversation === null &&
+    !jumping
   ) {
     const saved = captureViewport(scrollEl, [
       ...msgsEl.querySelectorAll<HTMLElement>("[data-row-id]"),
@@ -746,6 +841,7 @@ export function paint(conv: Conversation): void {
       viewportHold = { ...saved, conversation: conv.id, revealed: true };
   }
   const followBottom =
+    !disclosureHold &&
     !viewportHold &&
     !pinHeld() &&
     shouldFollowConversationBottom(
@@ -754,10 +850,13 @@ export function paint(conv: Conversation): void {
       nearBottom,
       bottomFollowConversation,
     );
-  const [threadT, liveBar] = threadTemplate(conv);
+  // Invariant: Another paint must not hold above a queued bottom write.
+  if (followBottom) bottomFollowConversation = conv.id;
+  // Invariant: the thread renders before the status bar, which reads the
+  // committed thinking step recorded while building the thread template.
+  const [threadT, statusBar] = threadTemplate(conv);
   render(threadT, msgsEl);
-  render(liveBar ? liveBar() : nothing, liveBarEl);
-  liveBarEl.hidden = !liveBar;
+  renderStatusBar(statusBar);
   for (const image of msgsEl.querySelectorAll<HTMLImageElement>("img")) {
     const paused = pausedImages.get(image);
     if (!paused) continue;
@@ -769,15 +868,32 @@ export function paint(conv: Conversation): void {
   paintAgentSurface(conv);
   renderMermaidIn(msgsEl);
   renderMathIn(msgsEl);
+  highlightCodeIn(msgsEl);
+  recordThreadScroll();
   applySendPin();
   if (viewportHold) applyViewportHold();
   else if (followBottom) scrollToBottom();
   updateScrollBtn();
   fillViewport();
+  if (!pressing) modelStep("ViewportHolds", "Paint", "thread");
 }
 
-export function renderConv(conv: Conversation): void {
-  updateChrome(conv);
+// Show a just-sent message without reconciling rows, and clear openConvHash
+// so the next read re-renders and prunes it against the server view.
+export function addOptimisticPending(
+  cid: string,
+  content: string,
+  sinceOffset: number,
+  id?: string,
+): void {
+  recordOptimisticPending(cid, content, sinceOffset, id);
+  if (state.currentConv && state.currentConv.id === cid) {
+    state.openConvHash = "";
+    paint(state.currentConv);
+  }
+}
+
+export function renderThread(conv: Conversation): void {
   reconcile(conv);
   lastAgentChipKey = `${conv.id}:${activeDescendantCount(state.nodes, conv.id)}`;
   paint(conv);
@@ -805,18 +921,20 @@ export function convHash(conv: Conversation): string {
     rowReadStatus.get(conv.id),
     conv.status,
     conv.active_run,
+    conv.running_hooks,
     conv.retry_notice,
     ...contextUsageKey(conv),
     cachedContext !== undefined,
     cachedContext,
     rowThreads.get(conv.id)?.instanceId,
     rowThreads.get(conv.id)?.revision,
-    conv.compacting,
     conv.pending_actions,
     conv.provider_starting,
     conv.core_reused,
     conv.title,
     conv.muted,
+    conv.safety_off,
+    conv.safety_off_active,
     conv.safety_unavailable,
     conv.shells?.status,
     conv.shells?.agent_title,
@@ -825,7 +943,7 @@ export function convHash(conv: Conversation): string {
     conv.shells?.truncated,
     shellItems,
     activeDescendantCount(state.nodes, conv.id),
-    stoppingId === conv.id,
+    state.stopPostInFlightId === conv.id,
     (conv.pending || []).map((m) => [
       m.id,
       m.from,
@@ -847,10 +965,11 @@ export function resetVEye(): void {
 // Take and clear the tool-detail tracking for renderEmptyAgentList/renderDraft
 // in chrome.ts: closing a conversation also closes its detail view.
 export function takeToolDetailConversation(): string | null {
+  disclosureHold = null;
   const current = toolDetailConversation;
   if (current) saveViewport(current);
   toolDetailConversation = null;
-  render(nothing, liveBarEl);
-  liveBarEl.hidden = true;
+  clearStatusBar();
+  renderStatusBar(null);
   return current;
 }

@@ -1,19 +1,28 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 import { waitForPaneScroll, waitForPaneTransition } from "./pane_layout";
 import { mkdir } from "node:fs/promises";
+import { tipsForDevice } from "../../web/tips/list";
 import {
-  gotoRoot,
   postFixture,
   runBrowserTests,
-  waitForLayout,
   type BrowserTest,
-  splitDockTab,
-  showDockTab,
-} from "./common";
+  openPage,
+} from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { themeColors } from "./page_checks";
+import { type Fixture } from "./files_support";
+import { tests as dockZoom } from "./test_dock_zoom";
+import { ARTIFACT_APP_PAGE_CSP } from "../../src/artifacts";
+import { ARTIFACT_APP_SANDBOX } from "../../src/artifacts/index";
 
 export const tests: BrowserTest[] = [
+  ...dockZoom,
+  // Regression: #3207 Artifact wheel input waits for a sized, scrollable preview
   async function test_pane_chrome(browser, base) {
-    const app = await postFixture(base, "seed-artifact-app?reader=long");
+    const app = await postFixture(base, "seed-artifact-app", {
+      reader: "long",
+    });
     const observations: Array<{
       width: number;
       pane: string;
@@ -87,10 +96,6 @@ export const tests: BrowserTest[] = [
             .fill("Keep this comment bar visible");
           await page.locator(".diff-sendbar.on").waitFor();
         }
-        if (width !== 412) {
-          await splitDockTab(page, pane === "report" ? "Artifacts" : "Changes");
-          await showDockTab(page, "Chat");
-        }
         const body = page.locator(`.pane-col[data-pane="${pane}"] .pane-body`);
         const scrollerSelector =
           width === 412
@@ -104,6 +109,17 @@ export const tests: BrowserTest[] = [
             : pane === "diff"
               ? page.locator(".diff-list")
               : body;
+        if (pane === "report") {
+          await page.waitForFunction((selector) => {
+            const document = (globalThis as any).document;
+            const frame = document.querySelector("iframe.artifact-embed-page");
+            const scroller = document.querySelector(selector);
+            return (
+              !!frame?.style.height &&
+              scroller?.scrollHeight > scroller?.clientHeight
+            );
+          }, scrollerSelector);
+        }
         await waitForPaneTransition(page, `.pane-col[data-pane="${pane}"]`);
         await scroller.evaluate((node) => {
           node.scrollTop = 0;
@@ -131,14 +147,16 @@ export const tests: BrowserTest[] = [
           (node) => node.clientHeight,
         );
         const frame = page.locator("iframe.artifact-embed-page");
-        const point =
-          pane === "report"
-            ? (await frame.boundingBox())!
-            : (await scroller.boundingBox())!;
-        await page.mouse.move(
-          point.x + point.width / 2,
-          Math.min(700, point.y + 200),
-        );
+        const wheelTarget = pane === "report" ? frame : scroller;
+        const point = (await wheelTarget.boundingBox())!;
+        await wheelTarget.hover({
+          position: {
+            x: point.width / 2,
+            y: Math.min(700, point.y + 200) - point.y,
+          },
+        });
+        expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
+        console.log(JSON.stringify({ width, pane, step: "wheel-ready" }));
         await page.mouse.wheel(0, 600);
         await page.waitForFunction(
           ({ selector, mobile, pane }) => {
@@ -277,7 +295,9 @@ export const tests: BrowserTest[] = [
     }
   },
   async function test_viewport_artifact_size_is_bounded(browser, base) {
-    const app = await postFixture(base, "seed-artifact-app?reader=viewport");
+    const app = await postFixture(base, "seed-artifact-app", {
+      reader: "viewport",
+    });
     const context = await browser.newContext({
       viewport: { width: 412, height: 915 },
     });
@@ -332,7 +352,7 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction("window.__sizeMessagesComplete");
     await waitForLayout(page);
     expect((await frame.boundingBox())!.height).toBe(height);
-    expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(await frame.getAttribute("sandbox")).toBe(ARTIFACT_APP_SANDBOX);
     const query = `agent=${app.owner_agent_id}&path=index.html`;
     const original = await fetch(
       `${base}api/artifacts/${app.id}/file?${query}`,
@@ -341,9 +361,479 @@ export const tests: BrowserTest[] = [
       `${base}api/artifacts/${app.id}/page?agent=${app.owner_agent_id}`,
     );
     expect(preview.headers.get("content-security-policy")).toBe(
-      original.headers.get("content-security-policy"),
+      ARTIFACT_APP_PAGE_CSP,
     );
     expect(await original.text()).not.toContain('id="recurse-preview-size"');
+    await context.close();
+  },
+  // Feature: #3844 an app with the fill-pane meta tag fits the visible pane at every width and when expanded.
+  async function test_app_fills_visible_pane(browser, base) {
+    const app = await postFixture(base, "seed-artifact-app", {
+      reader: "fill",
+    });
+    const shots = `${process.env.RECURSE_AGENT_TMPDIR ?? "/tmp"}/shots`;
+    await mkdir(shots, { recursive: true });
+    const fits = async (page: import("playwright").Page, name: string) => {
+      const frame = page.locator(
+        "iframe.artifact-embed-page.artifact-embed-fill",
+      );
+      await frame.waitFor();
+      await waitForLayout(page);
+      const outer = await frame.evaluate((element) => {
+        const body = element.closest<HTMLElement>(".pane-body")!;
+        return {
+          frameBottom: element.getBoundingClientRect().bottom,
+          frameHeight: element.getBoundingClientRect().height,
+          paneBottom: body.getBoundingClientRect().bottom,
+          overflow: body.scrollHeight - body.clientHeight,
+        };
+      });
+      const inner = await frame
+        .contentFrame()
+        .locator("#slide")
+        .evaluate((slide) => {
+          const box = slide.getBoundingClientRect();
+          return {
+            innerHeight,
+            fitsWidth: box.right <= innerWidth + 1,
+            fitsHeight: box.bottom <= innerHeight + 1,
+          };
+        });
+      expect(
+        Math.abs(outer.frameBottom - outer.paneBottom),
+      ).toBeLessThanOrEqual(1);
+      expect(outer.overflow).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(inner.innerHeight - outer.frameHeight),
+      ).toBeLessThanOrEqual(1);
+      expect(inner).toMatchObject({ fitsWidth: true, fitsHeight: true });
+      await page.screenshot({ path: `${shots}/app-fill-${name}.png` });
+    };
+    for (const width of [1280, 390]) {
+      const context = await browser.newContext({
+        viewport: { width, height: 844 },
+      });
+      const page = await context.newPage();
+      await gotoRoot(page, base);
+      await page.locator(`a[href="#artifact=${app.id}"]`).click();
+      await fits(page, String(width));
+      if (width === 1280) {
+        await page
+          .locator("iframe.artifact-embed-page")
+          .contentFrame()
+          .locator("#slide")
+          .click();
+        await page.keyboard.press("z");
+        await page
+          .locator('.pane-col[data-pane="report"].fullscreen')
+          .waitFor();
+        await fits(page, "expanded");
+      }
+      await context.close();
+    }
+  },
+  // Regression: #3156 one phone tap keeps the Tips draft and its prompt after pane history closes.
+  async function test_tips_pane_hourly_dot(browser, base) {
+    const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+    const hour = 3_600_000;
+    const desktop = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+    });
+    await desktop.clock.install();
+    const page = await desktop.newPage();
+    const other = await desktop.newPage();
+    await gotoRoot(page, base);
+    await gotoRoot(other, base);
+    const rail = page.locator('#pane-rail-panels .rail-btn[data-pane="tips"]');
+    await rail.waitFor();
+    await other.locator('.rail-btn[data-pane="tips"]').waitFor();
+    expect(
+      await other.evaluate(() => (globalThis as any).document.visibilityState),
+    ).toBe("visible");
+    expect(
+      await page
+        .locator("#pane-rail-panels .rail-btn")
+        .last()
+        .getAttribute("data-pane"),
+    ).toBe("tips");
+    expect(await rail.getAttribute("class")).not.toContain("attention");
+    await desktop.clock.fastForward(hour / 2);
+    expect(await rail.getAttribute("class")).not.toContain("attention");
+    await desktop.clock.fastForward(hour / 2);
+    await page
+      .locator(
+        '.rail-btn.attention[data-pane="tips"][aria-label="Tips available"]',
+      )
+      .waitFor();
+    await rail.click();
+    const pane = page.locator('.pane-col[data-pane="tips"]');
+    const count = pane.locator(".tips-count");
+    const total = tipsForDevice("desktop").length;
+    await browserExpect(count).toHaveText(`1 of ${total}`);
+    expect(await pane.locator(".tip-title").textContent()).toBe(
+      "Your sidebar is a script",
+    );
+    expect(await rail.getAttribute("class")).not.toContain("attention");
+    await pane.getByRole("button", { name: "Ask a new agent" }).click();
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector("#input").value ===
+        "Change my sidebar script to group agents by project, with a Needs you section at the top.",
+    );
+    await gotoRoot(page, base);
+    await pane
+      .locator(".tip-title", { hasText: "Your sidebar is a script" })
+      .waitFor();
+    await pane.getByRole("button", { name: "Next tip" }).click();
+    await browserExpect(count).toHaveText(`2 of ${total}`);
+    expect(await pane.locator(".tip-title").textContent()).toBe(
+      "Group agents by project",
+    );
+    const hourly = pane.getByRole("switch", { name: "Show a tip every hour" });
+    await hourly.uncheck();
+    const closeTips = page.locator(
+      '#dock .dv-tab[data-dock-panel="tips"] button',
+    );
+    await closeTips.click();
+    await pane.waitFor({ state: "detached" });
+    await desktop.clock.fastForward(hour);
+    expect(await rail.getAttribute("class")).not.toContain("attention");
+    await rail.click();
+    await hourly.check();
+    await closeTips.click();
+    await pane.waitFor({ state: "detached" });
+    await desktop.clock.fastForward(hour);
+    await page.locator('.rail-btn.attention[data-pane="tips"]').waitFor();
+    await rail.click();
+    await browserExpect(count).toHaveText(`3 of ${total}`);
+    expect(await pane.locator(".tip-title").textContent()).toBe(
+      "Let agents flag you",
+    );
+    await page.bringToFront();
+    await pane.locator(".pane-body").focus();
+    for (const key of ["j", "k", "d", "u"]) await page.keyboard.press(key);
+    expect(await pane.locator(".tip-title").textContent()).toBe(
+      "Let agents flag you",
+    );
+    await page.keyboard.press("]");
+    await pane
+      .locator(".tip-title", { hasText: "Pin, snooze and archive" })
+      .waitFor();
+    await page.keyboard.press("[");
+    await pane
+      .locator(".tip-title", { hasText: "Let agents flag you" })
+      .waitFor();
+    const seen = await page.evaluate(
+      () =>
+        JSON.parse((globalThis as any).localStorage.getItem("recurse.tips"))
+          .seen,
+    );
+    await desktop.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.keyboard.press("y");
+    await pane.getByText("Tip copied.", { exact: true }).waitFor();
+    expect(
+      await page.evaluate(() =>
+        (globalThis as any).navigator.clipboard.readText(),
+      ),
+    ).toBe(
+      `${await pane.locator(".tip-title").textContent()}\n\n${await pane.locator(".tip-text").textContent()}`,
+    );
+    await page.keyboard.press("h");
+    expect(await pane.locator(".tip-card").isVisible()).toBeFalse();
+    const rows = pane.locator(".tips-all-item");
+    const ids = await rows.evaluateAll((nodes) =>
+      nodes.map((node) => node.getAttribute("data-tip")),
+    );
+    expect(ids).toHaveLength(total);
+    const cursor = pane.locator(".pane-item-cursor");
+    await page.keyboard.press("Shift+G");
+    expect(await cursor.getAttribute("data-tip")).toBe(ids.at(-1)!);
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    expect(await cursor.getAttribute("data-tip")).toBe(ids[0]);
+    await page.keyboard.press("j");
+    expect(await cursor.getAttribute("data-tip")).toBe(ids[1]);
+    await page.keyboard.press("k");
+    expect(await cursor.getAttribute("data-tip")).toBe(ids[0]);
+    await page.keyboard.press("d");
+    const scrollTop = () =>
+      pane.locator(".pane-body").evaluate((node) => node.scrollTop);
+    await browserExpect.poll(scrollTop).toBeGreaterThan(0);
+    const down = await scrollTop();
+    await page.keyboard.press("u");
+    await browserExpect.poll(scrollTop).toBeLessThan(down);
+    expect(
+      await page.evaluate(
+        () =>
+          JSON.parse((globalThis as any).localStorage.getItem("recurse.tips"))
+            .seen,
+      ),
+    ).toEqual(seen);
+    await page.keyboard.press("h");
+    const shownTip = await page.evaluate(
+      () =>
+        JSON.parse((globalThis as any).localStorage.getItem("recurse.tips"))
+          .current,
+    );
+    expect(
+      await pane.locator('.tips-all-item[tabindex="-1"]').count(),
+    ).toBeGreaterThan(1);
+    for (const width of [412, 1280]) {
+      await page.evaluate(() => {
+        const browser = globalThis as any;
+        browser.__tipsMediaChanged = false;
+        browser.matchMedia("(max-width: 700px)").addEventListener(
+          "change",
+          () =>
+            browser.requestAnimationFrame(() => {
+              browser.__tipsMediaChanged = true;
+            }),
+          { once: true },
+        );
+      });
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForFunction(() => (globalThis as any).__tipsMediaChanged);
+      if (width === 412) {
+        expect(await pane.locator(".tips-filter").count()).toBe(0);
+        expect(
+          await pane.locator('.tips-all-item[tabindex="-1"]').count(),
+        ).toBe(0);
+        const current = pane.locator('.tips-all-item[aria-current="true"]');
+        expect(await current.count()).toBe(1);
+        expect(await current.getAttribute("data-tip")).toBe(shownTip);
+        await rows.nth(0).focus();
+        await page.keyboard.press("Tab");
+        expect(
+          await rows
+            .nth(1)
+            .evaluate((node) => node === node.ownerDocument.activeElement),
+        ).toBeTrue();
+      }
+    }
+    await pane.locator(".pane-body").focus();
+    await page.keyboard.press("/");
+    const filter = pane.getByRole("searchbox", { name: "Filter tips" });
+    await filter.fill("workflows");
+    expect(await rows.count()).toBe(1);
+    await filter.press("j");
+    await pane.getByText("No tips match.", { exact: true }).waitFor();
+    await filter.fill("workflows");
+    await rows.focus();
+    await page.keyboard.press("j");
+    await page.keyboard.press("y");
+    await pane.getByText("Tip copied.", { exact: true }).waitFor();
+    const copied = await page.evaluate(() =>
+      (globalThis as any).navigator.clipboard.readText(),
+    );
+    if (shots) {
+      await mkdir(shots, { recursive: true });
+      await page.screenshot({ path: `${shots}/tips-keys-1280.png` });
+    }
+    await desktop.clearPermissions();
+    await desktop.grantPermissions([]);
+    await page.evaluate(() => {
+      const browser = globalThis as any;
+      browser.__tipsCopied = false;
+      browser.document.addEventListener(
+        "copy",
+        () =>
+          browser.requestAnimationFrame(() => {
+            browser.__tipsCopied = true;
+          }),
+        { once: true },
+      );
+    });
+    await page.keyboard.press("y");
+    await page.waitForFunction(() => (globalThis as any).__tipsCopied);
+    expect(
+      await cursor.evaluate(
+        (node) => node === node.ownerDocument.activeElement,
+      ),
+    ).toBeTrue();
+    await page.keyboard.press("Enter");
+    await pane
+      .locator(".tip-title", { hasText: "Teach agents your workflows" })
+      .waitFor();
+    expect(await pane.locator(".tip-card").isVisible()).toBeTrue();
+    expect(copied).toBe(
+      `${await pane.locator(".tip-title").textContent()}\n\n${await pane.locator(".tip-text").textContent()}`,
+    );
+    await page.locator("#input").fill("Please look into this");
+    await pane.locator(".tips-all > summary").click();
+    await pane
+      .getByRole("button", { name: "Teach agents your workflows" })
+      .click();
+    await pane.getByRole("button", { name: "Show skills" }).click();
+    await page.locator("#skill-menu.on").waitFor();
+    expect(await page.locator("#input").inputValue()).toBe(
+      "Please look into this /",
+    );
+    await desktop.close();
+
+    const phone = await browser.newContext({
+      viewport: { width: 412, height: 915 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const mobile = await phone.newPage();
+    await mobile.clock.install();
+    await gotoRoot(mobile, base);
+    const fab = mobile.locator("#pane-fab");
+    await fab.waitFor();
+    await mobile.clock.fastForward(hour);
+    await mobile
+      .locator(
+        '#pane-fab.attention[aria-label="More actions — Tips available"]',
+      )
+      .waitFor();
+    await fab.tap();
+    const item = mobile.locator("#pane-menu-panels .pane-menu-item").last();
+    expect(await item.getAttribute("data-pane")).toBe("tips");
+    expect(await item.getAttribute("class")).toContain("attention");
+    await item.tap();
+    const sheet = mobile.locator('.pane-col[data-pane="tips"]');
+    const phoneCount = sheet.locator(".tips-count");
+    const phoneTotal = tipsForDevice("phone").length;
+    await browserExpect(phoneCount).toHaveText(`1 of ${phoneTotal}`);
+    expect(await sheet.locator(".tips-filter").count()).toBe(0);
+    if (shots)
+      await mobile.screenshot({ path: `${shots}/tips-native-412.png` });
+    expect(await fab.getAttribute("class")).not.toContain("attention");
+    await sheet.getByRole("button", { name: "Ask a new agent" }).tap();
+    await mobile.waitForFunction(() => {
+      const browser = globalThis as any;
+      return (
+        browser.history.state?.recurseView?.draft &&
+        !browser.history.state?.phonePane
+      );
+    });
+    await mobile.locator(".draft-hello").waitFor();
+    expect(await mobile.locator("#input").inputValue()).toBe(
+      "Change my sidebar script to group agents by project, with a Needs you section at the top.",
+    );
+    await mobile.goBack();
+    await mobile.locator("html.phone-list").waitFor();
+    await gotoRoot(mobile, base);
+    await fab.tap();
+    await item.tap();
+    await sheet.getByRole("button", { name: "Next tip" }).tap();
+    await browserExpect(phoneCount).toHaveText(`2 of ${phoneTotal}`);
+    await sheet.getByRole("button", { name: "Previous" }).tap();
+    await browserExpect(phoneCount).toHaveText(`1 of ${phoneTotal}`);
+    await sheet.getByRole("button", { name: "Open Settings" }).tap();
+    await mobile.locator("#settings-overlay.on").waitFor();
+    await mobile.locator("#settings-close").tap();
+    await mobile.locator("#settings-overlay.on").waitFor({ state: "hidden" });
+    await sheet.locator(".tips-all > summary").tap();
+    await browserExpect(sheet.locator(".tips-all-item")).toHaveCount(
+      phoneTotal,
+    );
+    await sheet
+      .getByRole("button", { name: "Teach agents your workflows" })
+      .tap();
+    await sheet.getByRole("button", { name: "Show skills" }).tap();
+    await sheet.waitFor({ state: "detached" });
+    await mobile.locator("#skill-menu.on").waitFor();
+    expect(await mobile.locator("#input").inputValue()).toBe("/");
+    await mobile.locator("#input").fill("");
+    await fab.tap();
+    await item.tap();
+    await sheet.locator(".tips-all > summary").tap();
+    await sheet.getByRole("button", { name: "Let agents flag you" }).tap();
+    await sheet.getByRole("button", { name: "Ask this agent" }).tap();
+    await sheet.waitFor({ state: "detached" });
+    expect(await mobile.locator("#input").inputValue()).toBe(
+      "Whenever you're blocked waiting on me, tag yourself needs-you, and remove the tag once I've answered.",
+    );
+    await phone.close();
+  },
+
+  async function test_files_rail_order_and_badge(browser, base) {
+    const { context, page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+    });
+    const fixture = (await postFixture(base, "seed-files-pane")) as Fixture;
+    await page.route(`**/api/conversations/${fixture.demo}/diff*`, (route) =>
+      route.fulfill({
+        json: {
+          available: true,
+          base: "origin/main",
+          version: "files-fixture",
+          diff: "diff --git a/fixture.txt b/fixture.txt\nindex 111..222 100644\n--- a/fixture.txt\n+++ b/fixture.txt\n@@ -1 +1 @@\n-old\n+new\n",
+          truncated: false,
+          untracked: [],
+          currentPr: null,
+        },
+      }),
+    );
+    await page.goto(`${base}#agent=${fixture.demo}`, {
+      waitUntil: "domcontentloaded",
+    });
+    const filesButton = page.locator('.rail-btn[data-pane="files"]');
+    await page.locator('.rail-btn[data-pane="files"]').waitFor();
+    await page.locator('.rail-btn[data-pane="diff"]').waitFor();
+    const railIds = await page
+      .locator("#pane-rail .rail-btn")
+      .evaluateAll((buttons) =>
+        buttons.map(
+          (button) => (button as { dataset?: { pane?: string } }).dataset?.pane,
+        ),
+      );
+    expect(railIds).toContain("diff");
+    expect(railIds).toContain("files");
+    expect(railIds.indexOf("diff")).toBe(railIds.indexOf("files") + 1);
+    await filesButton.click();
+    const badgeStyle = (await page
+      .waitForFunction(
+        `(() => {
+        const button = document.querySelector(
+          '.rail-btn[data-pane="files"].active',
+        );
+        const badge = button?.querySelector('.rail-count');
+        if (!button?.isConnected || !badge?.isConnected) return null;
+        const s = getComputedStyle(badge);
+        const badgeBox = badge.getBoundingClientRect();
+        const buttonBox = button.getBoundingClientRect();
+        if (!s.backgroundColor || !s.color) return null;
+        return {
+          bg: s.backgroundColor,
+          color: s.color,
+          shadow: s.boxShadow,
+          font: s.fontSize,
+          badgeWidth: badgeBox.width,
+          badgeHeight: badgeBox.height,
+          badgeRight: badgeBox.x + badgeBox.width,
+          buttonRight: buttonBox.x + buttonBox.width,
+        };
+      })()`,
+      )
+      .then((handle) => handle.jsonValue())) as {
+      bg: string;
+      color: string;
+      shadow: string;
+      font: string;
+      badgeWidth: number;
+      badgeHeight: number;
+      badgeRight: number;
+      buttonRight: number;
+    };
+    const [bg, activeBg, text, activeText, accent] = await themeColors(
+      page,
+      "var(--count-bg)",
+      "var(--count-bg-active)",
+      "var(--count-text)",
+      "var(--count-text-active)",
+      "var(--accent)",
+    );
+    expect([bg, activeBg]).toContain(badgeStyle.bg);
+    expect([text, activeText]).toContain(badgeStyle.color);
+    expect(badgeStyle.bg + badgeStyle.color + badgeStyle.shadow).not.toContain(
+      accent.slice(4, -1),
+    );
+    expect(badgeStyle.badgeWidth >= 15).toBeTrue();
+    expect(badgeStyle.badgeHeight >= 14).toBeTrue();
+    expect(badgeStyle.badgeRight <= badgeStyle.buttonRight + 6).toBeTrue();
+    expect(errors).toEqual([]);
     await context.close();
   },
 ];

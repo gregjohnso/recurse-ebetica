@@ -2,11 +2,13 @@
 // name: polls and callbacks are presence; claims expire after 10s; sends
 // settle within 90s, and with a queue idle pollers sleep and unclaimed sends
 // queue. A plain label shared by homes is refused, listing each one's address.
+import { authMethod, isOperator } from "./request_auth";
 import { validBackendKeyName } from "../auth/backend_keys";
 import type { HomeCallbacks, KeyInfo } from "../backends/home_callbacks";
 import { keyedLabel } from "../backends/label";
 import type { RelayQueue } from "./relay_queue";
-import { jsonDictBody } from "./login";
+import { jsonDictBody } from "./request";
+import { modelStep } from "../utils";
 import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
 
 export interface RelayRequest {
@@ -19,8 +21,8 @@ export interface RelayRequest {
   interrupt: boolean;
 }
 /** Seconds a home waits before polling a sleeping instance again. */
-export const SLEEP_SECONDS = 3600;
-export interface HomeRoute {
+const SLEEP_SECONDS = 3600;
+interface HomeRoute {
   /** Home ids (backend key ids, or `operator:` ids) allowed to claim it. */
   ids: string[];
   /** Key ids registered for callback notices. */
@@ -58,6 +60,8 @@ function describe(agent: string, route: HomeRoute, key?: KeyInfo): string {
     );
   return `${agent}@${route.address} (${facts.join(", ")})`;
 }
+/** A home's RemoteRelay trace instance: its backend key's id, if it has one. */
+const traced = (id: string) => (id.startsWith("operator:") ? undefined : id);
 export interface RelayOutcome {
   state: "pending" | "delivered" | "failed" | "unconfirmed" | "queued";
   reason: string | null;
@@ -81,6 +85,8 @@ export class RelayInbox {
     }
   >();
   private readonly wakes = new Set<() => void>();
+  /** Confirmation deadline; tests shorten it without changing claims. */
+  deliveryTimeoutMs = 90_000;
   constructor(
     private readonly callbacks?: HomeCallbacks,
     private readonly queue?: RelayQueue,
@@ -227,6 +233,10 @@ export class RelayInbox {
       address: route.address,
     };
     this.rows.set(request.id, row);
+    for (const id of route.ids)
+      modelStep("RemoteRelay", "Submit", traced(id), {
+        params: { m: request.id },
+      });
     for (const wake of this.wakes) wake();
     for (const id of route.pushed)
       if (!this.homes.get(id)?.open)
@@ -238,6 +248,10 @@ export class RelayInbox {
     await new Promise<void>((resolve) => {
       const finish = () => {
         if (outcome.state === "pending" && row.claimed) {
+          for (const id of row.homes)
+            modelStep("RemoteRelay", "Unconfirm", traced(id), {
+              params: { m: request.id },
+            });
           outcome.state = "unconfirmed";
           outcome.reason =
             "the home disconnected before confirming; the message may have arrived";
@@ -250,7 +264,7 @@ export class RelayInbox {
       const check = () => {
         if (outcome.state !== "pending") finish();
       };
-      const timer = setTimeout(finish, 90_000);
+      const timer = setTimeout(finish, this.deliveryTimeoutMs);
       this.wakes.add(check);
       signal.addEventListener("abort", finish, { once: true });
       if (signal.aborted) finish();
@@ -276,14 +290,18 @@ export class RelayInbox {
       return;
     }
     const dropped = await this.queue!.add({ ...request, label: route.address });
+    for (const id of route.ids)
+      modelStep("RemoteRelay", "Queue", traced(id), {
+        params: { m: request.id },
+      });
     for (const id of dropped) this.rows.delete(id);
     outcome.state = "queued";
     outcome.reason = `queued for ${route.name}, which gets it when it next polls${dropped.length ? `; dropped the ${dropped.length} oldest queued message(s) to stay within the queue limit` : ""}`;
   }
   register(router: Router): void {
     const caller = (ex: Exchange) => {
-      const method = String(ex.state.auth_method);
-      if (!["backend-key", "cookie", "tailscale", "local"].includes(method))
+      const method = String(authMethod(ex));
+      if (!isOperator(ex, { allowBackendKey: true }))
         throw new HttpError(403, "connected home required");
       const homeId = ex.request.headers.get("x-recurse-home");
       const homeName = ex.request.headers.get("x-recurse-home-name");
@@ -352,6 +370,9 @@ export class RelayInbox {
               continue;
             bytes += Buffer.byteLength(JSON.stringify(row.request));
             if (bytes > 240 * 1024 || found.length >= 100) break;
+            modelStep("RemoteRelay", "Claim", traced(who.id), {
+              params: { m: row.request.id },
+            });
             row.claimant = who.id;
             row.claimed = Date.now();
             found.push(row.request);
@@ -378,12 +399,14 @@ export class RelayInbox {
           }
           let requests = claim();
           slept = !requests.length && this.sleepy();
-          if (slept)
+          if (slept) {
+            modelStep("RemoteRelay", "Pause", traced(who.id));
             return jsonResponse({
               requests,
               sleep_seconds: SLEEP_SECONDS,
               ...(this.checkUrl ? { check_url: this.checkUrl } : {}),
             });
+          }
           if (!requests.length && wait)
             requests = await new Promise<RelayRequest[]>((resolve) => {
               const done = (rows: RelayRequest[]) => {
@@ -429,6 +452,9 @@ export class RelayInbox {
       const row = this.rows.get(ex.params.id!);
       if (!row || row.claimant !== who.id)
         throw new HttpError(404, "request not found");
+      modelStep("RemoteRelay", "Result", traced(who.id), {
+        params: { m: row.request.id, ok: body.state === "delivered" },
+      });
       if (row.outcome.state === "pending") {
         row.outcome.state = body.state as RelayOutcome["state"];
         row.outcome.reason = (body.reason as string) ?? null;

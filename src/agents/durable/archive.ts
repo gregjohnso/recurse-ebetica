@@ -4,7 +4,9 @@
 // Search/expiry use the index; revived metadata stays for provenance.
 import { mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { retirePath } from "../../utils/trash_sweep";
+import { retirePath } from "../../utils/trash-sweep";
+import { modelStep } from "../../utils";
+import { SEARCH_FILE } from "../../search";
 import type { WorkerSqliteDatabase } from "./sqlite_worker.ts";
 
 export type ArchiveReason = "reap" | "clear" | "import";
@@ -28,13 +30,13 @@ export interface ArchivedAgent {
   origin_path?: string;
 }
 
-export const PAGE_LIMIT = 50;
+const PAGE_LIMIT = 50;
 const MAX_QUERY = 96;
 const STORE_FILES = [
   "session.sqlite",
   "session.sqlite-wal",
   "session.sqlite-shm",
-  "transcript.txt",
+  SEARCH_FILE,
   "message-search.tsv",
   "message-search-state.json",
 ];
@@ -59,12 +61,12 @@ const fromRow = ({ data, revived_as }: Row): ArchivedAgent => ({
   revived_as,
 });
 
-export function validArchiveId(id: unknown): id is string {
+function validArchiveId(id: unknown): id is string {
   return typeof id === "string" && ARCHIVE_ID_RE.test(id);
 }
 
 // LIKE pattern matching the query's characters in order, case-insensitively.
-export function subsequencePattern(query: string): string {
+function subsequencePattern(query: string): string {
   const chars = Array.from(query.replace(/\s+/g, "").slice(0, MAX_QUERY));
   return `%${chars.map((c) => (/[%_\\]/.test(c) ? `\\${c}` : c)).join("%")}%`;
 }
@@ -88,10 +90,15 @@ async function moveStore(from: string, to: string): Promise<boolean> {
   await mkdir(to, { recursive: true, mode: 0o700 });
   for (const name of STORE_FILES) {
     if (await exists(join(to, name))) continue;
-    // Spec: @tla rename tlaMove(from,to)
-    await rename(join(from, name), join(to, name)).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    });
+    const moved = await rename(join(from, name), join(to, name)).then(
+      () => true,
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return false;
+      },
+    );
+    if (moved && name === STORE_FILES[0])
+      modelStep("StoreLifecycle", "Rename", join(from, name));
   }
   return exists(join(to, STORE_FILES[0]!));
 }
@@ -250,7 +257,11 @@ export class AgentArchive {
         [join(this.root, archive_id, STORE_FILES[0]!)],
         async () => {
           if (this.held.has(archive_id)) return;
-          // Spec: @tla rename tlaMove(join(this.root,archive_id))
+          modelStep(
+            "StoreLifecycle",
+            "Retire",
+            join(this.root, archive_id, STORE_FILES[0]!),
+          );
           await retirePath(join(this.root, archive_id), trashDir);
           await db.run(
             "DELETE FROM archived_agents WHERE archive_id = ? AND revived_as IS NULL",

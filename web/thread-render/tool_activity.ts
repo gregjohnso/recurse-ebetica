@@ -3,7 +3,7 @@
 // stay bounded so long paths cannot hide the operation.
 import type { ToolCall, ToolEntry } from "../types";
 
-export interface WorkingActivityView {
+interface WorkingActivityView {
   text: string;
   title: string;
   ariaLabel: string;
@@ -23,6 +23,8 @@ const SETTLED_TOOL_PHRASES: Record<string, string> = {
   clear: "cleared context",
   compact: "compacted context",
   wait: "waited",
+  artifact: "used Artifacts",
+  recurse_settings: "used Recurse settings",
 };
 
 /** Describe safe, named tools not represented by the aggregate stat fields. */
@@ -31,20 +33,26 @@ export function namedToolSummary(tools: readonly ToolEntry[] | undefined): {
   count: number;
 } {
   const counts = new Map<string, number>();
+  let count = 0;
   for (const tool of tools || []) {
     if (tool.status === "truncated" || tool.stat.kind !== "other") continue;
-    const name = tool.name?.toLowerCase().replaceAll("-", "_");
-    if (name && (name === "publish_attachment" || SETTLED_TOOL_PHRASES[name]))
-      counts.set(name, (counts.get(name) || 0) + (tool.count ?? 1));
+    const rawName = tool.name?.toLowerCase().replaceAll("-", "_");
+    const name = rawName === "publish_attachment" ? "publish" : rawName;
+    if (!name || (name !== "publish" && !SETTLED_TOOL_PHRASES[name])) continue;
+    const calls = tool.count ?? 1;
+    const items = name === "publish" ? (tool.published_files ?? calls) : calls;
+    if (!items) continue;
+    counts.set(name, (counts.get(name) || 0) + items);
+    count += calls;
   }
   const parts = [...counts].map(([name, count]) =>
-    name === "publish_attachment"
+    name === "publish"
       ? `published ${count} file${count === 1 ? "" : "s"}`
       : count === 1
         ? SETTLED_TOOL_PHRASES[name]
         : `${SETTLED_TOOL_PHRASES[name]} ${count} times`,
   );
-  return { parts, count: [...counts.values()].reduce((sum, n) => sum + n, 0) };
+  return { parts, count };
 }
 
 const MAX_ACTIVITY_CHARS = 30;
@@ -71,8 +79,8 @@ function clipHead(value: string, limit: number): string {
 const REDACTED_THINKING =
   /^(?:\[?(?:redacted|encrypted)(?:[ _-](?:thinking|reasoning))?\]?|<encrypted>)+$/iu;
 
-// Formats thinking titles; only the live pill's available width clips.
-export function thinkingSummaryLabel(value: unknown): string {
+// Formats thinking titles; only the status bar's available width clips.
+function thinkingSummaryLabel(value: unknown): string {
   if (typeof value !== "string") return "Thinking";
   const latest = [...value.matchAll(/\*\*(.+?)\*\*/gu)].at(-1)?.[1] ?? value;
   const title = latest.replaceAll("**", "").trim();
@@ -80,23 +88,19 @@ export function thinkingSummaryLabel(value: unknown): string {
   return title;
 }
 
-// Keeps thinking prose newest-first without clipping provider text. The bounded
-// endpoint feeds layout's four-line clamp and tail anchoring.
-export function thinkingSummaryTail(value: unknown): string {
-  if (typeof value !== "string") return "";
-  const heading = [...value.matchAll(/\*\*(.+?)\*\*/gu)].at(-1);
-  const body = heading
-    ? value.slice((heading.index ?? 0) + heading[0].length)
-    : value;
-  return body.trim();
-}
-
-/** Plain prose beneath the title already shown by the live bar. */
+/** Plain prose beneath the title already shown by the status bar. */
 export function thinkingSummaryBody(value: string, title: string): string {
   const text = value.trim();
+  if (
+    text.startsWith("**") &&
+    !text.includes("\n") &&
+    text.indexOf("**", 2) < 0
+  )
+    return "";
   const heading = /^\*\*(.+?)\*\*[ \t]*(?:\r?\n|$)/u.exec(text);
   const body =
-    heading && thinkingSummaryLabel(heading[0]) === title
+    heading &&
+    (heading[0] === text || thinkingSummaryLabel(heading[0]) === title)
       ? text.slice(heading[0].length)
       : text;
   return body.replaceAll("**", "").trim();
@@ -126,6 +130,8 @@ function actionText(call: ToolCall): string {
 
 export interface LiveActivityRow {
   id?: string;
+  offset?: number;
+  thinking_key?: string;
   running?: boolean;
   name?: string | null;
   input?: string | null;
@@ -144,28 +150,27 @@ export interface LiveActivityRow {
   stop_reason?: string | null;
 }
 
-export type LiveActivityKind = "tool" | "thinking" | "starting";
+type StatusBarKind = "thinking" | "starting";
 
-export interface LiveActivityPanel {
-  kind: LiveActivityKind;
+interface StatusBarState {
+  kind: StatusBarKind;
   label: string;
   title: string;
   key: string;
-  // Tool-only name/argument split; Thinking/Starting use just the label.
-  name?: string;
-  args?: string;
   // Elapsed thinking time is rendered in its own ticking span.
   thinkingElapsedMs?: number;
-  hasThinking?: boolean;
+  thinkingRow?: LiveActivityRow;
   thinkingActive?: boolean;
 }
 
-// Shows the current turn's latest thinking title, independent of tools. Only
-// rows after its final user row qualify; old titles/tools never leak.
-export function liveActivityState(
+// Admission excludes settled history. Once the run has a thought, later
+// replies and tool rows cannot fence it off.
+export function statusBarState(
   rows: readonly LiveActivityRow[],
   promptAccepted?: boolean,
-): LiveActivityPanel {
+  selected?: LiveActivityRow | null,
+  runStart?: number | null,
+): StatusBarState {
   let turnStart = 0;
   let hasBoundary = false;
   for (let i = 0; i < rows.length; i++) {
@@ -182,14 +187,22 @@ export function liveActivityState(
       row.stop_reason !== "toolUse" &&
       Boolean(row.text?.trim() || row.stop_reason),
   );
-  const currentRunRows = currentRows.slice(lastReply + 1);
+  const currentRunRows =
+    runStart != null
+      ? rows.filter((row) => row.live || (row.offset ?? -1) >= runStart)
+      : currentRows.slice(lastReply + 1);
   const isThinking = (row: LiveActivityRow): boolean =>
+    row.kind === "text" &&
+    row.role === "assistant" &&
     Boolean(
-      row.has_thinking || row.thinking_title?.trim() || row.thinking?.trim(),
+      row.live_thinking ||
+      row.has_thinking ||
+      row.thinking_title?.trim() ||
+      row.thinking?.trim(),
     );
-  // Invariant: Settled final replies fence off the prior turn during admission;
-  // persisted thinking in an unfinished tool round survives quiet model waits.
   if (
+    runStart == null &&
+    selected === undefined &&
     promptAccepted !== undefined &&
     (!hasBoundary ||
       !currentRunRows.some(
@@ -213,27 +226,33 @@ export function liveActivityState(
           title: "Starting agent…",
           key: "starting",
         };
-  const latestThinking = [...currentRunRows].reverse().find(isThinking);
+  const latestThinking =
+    selected === undefined ? currentRunRows.findLast(isThinking) : selected;
+  const currentThinking = latestThinking?.id
+    ? (currentRunRows.find((row) => row.id === latestThinking.id) ??
+      latestThinking)
+    : latestThinking;
   const thinkingActive = Boolean(
-    latestThinking &&
-    (latestThinking.live || latestThinking.live_thinking) &&
-    (!latestThinking.stop_reason || latestThinking.stop_reason === "pending") &&
-    !latestThinking.text?.trim() &&
-    !currentRunRows
-      .slice(currentRunRows.indexOf(latestThinking) + 1)
-      .some((row) => row.kind === "tool_call"),
+    currentThinking &&
+    (currentThinking.live || currentThinking.live_thinking) &&
+    (!currentThinking.stop_reason ||
+      currentThinking.stop_reason === "pending") &&
+    !currentThinking.text?.trim() &&
+    (!currentRunRows.includes(currentThinking) ||
+      !currentRunRows
+        .slice(currentRunRows.indexOf(currentThinking) + 1)
+        .some((row) => row.kind === "tool_call")),
   );
-  const summary = thinkingSummaryLabel(
-    latestThinking?.thinking_title ?? latestThinking?.thinking,
-  );
+  const title = latestThinking?.thinking_title ?? latestThinking?.thinking;
+  const summary = thinkingSummaryLabel(title);
   const thinking =
     latestThinking && !thinkingActive && summary === "Thinking"
       ? "Waiting"
       : summary;
   const thinkingElapsedMs =
-    typeof latestThinking?.thinking_elapsed_ms === "number" &&
-    Number.isFinite(latestThinking.thinking_elapsed_ms)
-      ? Math.max(0, latestThinking.thinking_elapsed_ms)
+    typeof currentThinking?.thinking_elapsed_ms === "number" &&
+    Number.isFinite(currentThinking.thinking_elapsed_ms)
+      ? Math.max(0, currentThinking.thinking_elapsed_ms)
       : undefined;
   const hasContent = currentRunRows.some(
     (row) =>
@@ -252,7 +271,9 @@ export function liveActivityState(
       title: thinking,
       key: `thinking:${latestThinking?.id ?? currentRunRows[0]?.id ?? "current"}\0${thinking}`,
       thinkingElapsedMs,
-      ...(latestThinking ? { hasThinking: true, thinkingActive } : {}),
+      ...(latestThinking
+        ? { thinkingRow: latestThinking, thinkingActive }
+        : {}),
     };
   return {
     kind: "starting",
@@ -262,23 +283,26 @@ export function liveActivityState(
   };
 }
 
-export type ActivityStatusKind = "panel" | "summary" | "waiting";
+export type StatusBarTitleState = {
+  turnKey: string;
+  title: string;
+  shownAt: number;
+};
 
-export function activityStatusKind(
-  streaming: boolean,
-  activeShells: number,
-  activeAgents: number,
-  isLast = true,
-  queued = false,
-): ActivityStatusKind {
-  // Invariant: Only the latest boundary owns a live/Waiting surface. An
-  // admitted next turn supersedes the stopped response's Waiting panel.
-  if (!isLast) return "summary";
-  if (streaming) return "panel";
-  if (queued) return "summary";
-  if (activeShells > 0 || activeAgents > 0) return "waiting";
-  return "summary";
+/** Hold a thinking title long enough to read; leave prior state untouched. */
+export function holdStatusBarTitle(
+  previous: StatusBarTitleState | undefined,
+  turnKey: string,
+  title: string,
+  now: number,
+): { state: StatusBarTitleState; changed: boolean } {
+  if (!previous || previous.turnKey !== turnKey)
+    return { state: { turnKey, title, shownAt: now }, changed: false };
+  if (previous.title === title || now - previous.shownAt < 1500)
+    return { state: previous, changed: false };
+  return { state: { turnKey, title, shownAt: now }, changed: true };
 }
+
 // the same bounded text. Full tool details remain behind the eye disclosure.
 // A turn still waiting on its prompt says resuming when its first send reused
 // a warm core, starting when it spawned cold (or the backend predates the

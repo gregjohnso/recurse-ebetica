@@ -8,16 +8,18 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ShellRecord, ShellRegistry } from "./pi_bg_shell";
 import { bootId, procStat, sessionMemberState } from "./utils/proc_stat";
 import { PROC } from "./utils/process_table";
-import { slowSpan } from "./observability/slow_span";
+import { slowSpan } from "./observability/slow-span";
 
 import type { ProcStat } from "./utils/proc_stat";
 import { AsyncMutex, TaskSet } from "./utils/tasks";
 
 export const STOP_GRACE_MS = 2000;
 export const MAX_REPORTED_PROCESSES = 12;
-export const UNVERIFIED_IDENTITY = "unverified";
+const UNVERIFIED_IDENTITY = "unverified";
+const REAP_BACKOFF_MIN_MS = 100;
+const REAP_BACKOFF_MAX_MS = 5_000;
 
-export class ProcessRegistryUnreadable extends Error {
+class ProcessRegistryUnreadable extends Error {
   override name = "ProcessRegistryUnreadable";
 }
 
@@ -53,9 +55,9 @@ export interface OwnedProcess {
   readonly exited: Promise<number>;
 }
 
-export type Row = Record<string, unknown>;
+type Row = Record<string, unknown>;
 
-export interface ProcessLifecycleOptions {
+interface ProcessLifecycleOptions {
   registry: ShellRegistry;
   shellStateDir: string;
   procRoot?: string;
@@ -106,7 +108,7 @@ export function returncode(proc: OwnedProcess): number | null {
 
 const ALNUM = /^[\p{L}\p{N}]$/u;
 
-export function safeRegistryId(value: unknown): value is string {
+function safeRegistryId(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > 128)
     return false;
   if (value === "." || value === "..") return false;
@@ -120,7 +122,7 @@ function pyStr(value: unknown): string {
   return String(value);
 }
 
-export function recordFromBgShell(
+function recordFromBgShell(
   shell: ShellRecord,
   instanceId: string,
   cid: string | null,
@@ -171,17 +173,6 @@ function eventKey(record: Row): string {
   return `${pyStr(record.kind)}:${pyStr(record.pid)}:${pyStr(record.start_time)}`;
 }
 
-/** Stable, content-free inbox id making cleanup delivery idempotent. */
-export function deterministicNoticeKey(
-  notice: CleanupNotice,
-  targetCid: string,
-): string {
-  return createHash("sha256")
-    .update(`${notice.eventId}:${targetCid}`)
-    .digest("hex")
-    .slice(0, 24);
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Detached bash groups belong to the shell extension, not shutdown cleanup.
@@ -194,6 +185,10 @@ export class ProcessLifecycle {
   /** The subset with a live local child object. */
   readonly owned = new Map<string, [ProcessHandle, OwnedProcess]>();
   readonly reaps = new TaskSet();
+  private readonly scheduledReaps = new Map<
+    OwnedProcess,
+    ReturnType<typeof setTimeout> | undefined
+  >();
   private startupAllowsSweep = false;
   private spawnsOpen = true;
   private readonly spawnLock = new AsyncMutex();
@@ -874,10 +869,33 @@ export class ProcessLifecycle {
     await this.reaps.drain();
   }
 
-  /** TERM→KILL and forget a registered child outside the cancelled caller. */
+  /** Recheck and stop an owned child outside the cancelled caller. */
   scheduleReap(proc: OwnedProcess): boolean {
-    if (!this.isOwned(proc)) return false;
-    this.detach("process_reap", () => this.terminate(proc));
+    const handle = this.ownedHandle(proc);
+    if (!handle) return false;
+    if (this.scheduledReaps.has(proc)) return true;
+    const attempt = (delay: number) => {
+      this.scheduledReaps.set(proc, undefined);
+      void this.reaps
+        .spawn("process_reap", async () => {
+          await this.terminate(proc);
+          if (!this.isOwned(proc)) {
+            this.scheduledReaps.delete(proc);
+          } else if (this.spawnsOpen) {
+            // Idle retry timers do not hold unrelated reaps or shutdown drains.
+            const next = setTimeout(
+              () => attempt(Math.min(delay * 2, REAP_BACKOFF_MAX_MS)),
+              delay,
+            );
+            next.unref();
+            this.scheduledReaps.set(proc, next);
+          } else {
+            this.scheduledReaps.delete(proc);
+          }
+        })
+        .catch(() => undefined);
+    };
+    attempt(REAP_BACKOFF_MIN_MS);
     return true;
   }
 
@@ -971,6 +989,11 @@ export class ProcessLifecycle {
   /** Stop this generation's foreground groups; detached shells stay. */
   async shutdownCleanup(graceMs = this.termGraceMs): Promise<boolean> {
     this.spawnsOpen = false;
+    for (const [proc, pending] of this.scheduledReaps) {
+      if (pending === undefined) continue;
+      clearTimeout(pending);
+      this.scheduledReaps.delete(proc);
+    }
     const processes = await this.spawnLock.run(async () =>
       [...this.owned.values()].map(([, proc]) => proc),
     );

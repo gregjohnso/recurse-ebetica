@@ -45,7 +45,7 @@ export interface ThreadRequest {
   nativeReadOnly?: boolean;
   target?: SearchTarget;
 }
-export interface RequestTiming {
+interface RequestTiming {
   received: number;
   finished: number;
 }
@@ -57,7 +57,20 @@ export type ThreadReply = (
       ok: false;
       error: { name?: string; message: string; code?: string };
     }
-) & { timing?: RequestTiming };
+) & {
+  timing?: RequestTiming;
+  payload?: { string_bytes: number; sent: number };
+};
+
+/** SQL rows are flat; count their string bytes off-thread without encoding. */
+function stringBytes(value: unknown): number {
+  let bytes = 0;
+  for (const row of Array.isArray(value) ? value : [value])
+    if (row && typeof row === "object")
+      for (const field of Object.values(row))
+        if (typeof field === "string") bytes += Buffer.byteLength(field);
+  return bytes;
+}
 
 interface Store {
   path: string;
@@ -247,7 +260,6 @@ function execute(request: ThreadRequest): unknown {
 
 self.onmessage = (event: MessageEvent<ThreadRequest>) => {
   const request = event.data;
-  // Spec: @tla receive request
   const received = request.measureRequest
     ? performance.timeOrigin + performance.now()
     : 0;
@@ -271,6 +283,10 @@ self.onmessage = (event: MessageEvent<ThreadRequest>) => {
       received,
       finished: performance.timeOrigin + performance.now(),
     };
-  // Spec: @tla reply request
+  if (reply.ok && (request.op === "get" || request.op === "all"))
+    reply.payload = {
+      string_bytes: stringBytes(reply.value),
+      sent: performance.timeOrigin + performance.now(),
+    };
   self.postMessage(reply);
 };

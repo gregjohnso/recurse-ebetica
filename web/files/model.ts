@@ -1,22 +1,7 @@
-// Pure state transitions for paged Files metadata.
+// File identity, versions, labels and the settled-turn observer.
 import type { AgentAttachment } from "../types.js";
 
-export function filesRefreshDue(
-  running: boolean,
-  changed: boolean,
-  lastRefresh: number,
-  now: number,
-): boolean {
-  // Invariant: An idle conversation never changes under the pane, so a version
-  // change is a discrete event (turn settled, upload staged) worth one
-  // immediate reload. A running conversation churns, so it stays on the minute
-  // throttle.
-  if (!changed) return false;
-  if (!running) return true;
-  return now - lastRefresh >= 60_000;
-}
-
-export interface FileSource {
+interface FileSource {
   offset: number | null;
   message_id?: string | null;
   pending?: boolean;
@@ -25,109 +10,28 @@ export interface FileSource {
   timestamp: number | null;
 }
 
-export interface FilePreviewState {
-  status: "idle" | "loading" | "ready" | "missing" | "evicted";
-  text?: string;
-  truncated?: boolean;
-  relatedFiles?: Record<string, string>;
-  controller?: AbortController;
-}
-
 export interface SessionFile {
   key: string;
-  storage: "upload" | "published";
+  /** `path`: a file on disk, shown by path rather than from the file store. */
+  storage: "upload" | "published" | "path";
   id?: string;
   name: string;
+  source_path?: string;
+  /** Absolute path of a publication shown live from disk. */
+  path?: string;
+  image_url?: string;
+  /** Bytes outside the file store, such as an Explorer file. */
+  download_url?: string;
+  /** Audio or video bytes served inline, such as an Explorer file. */
+  media_url?: string;
   size: number;
   media_type: string;
-  preview?: "image" | "text" | "audio" | "video" | "pdf" | "none";
+  preview?: "image" | "text" | "audio" | "video" | "pdf" | "document" | "none";
   unavailable?: "copied" | "missing";
   /** Upload or publication time in epoch seconds. */
   created_at?: number;
   references: number;
   sources: FileSource[];
-}
-
-export function mergeSessionFiles(
-  target: Map<string, SessionFile>,
-  incomingFiles: SessionFile[],
-  maxFiles: number,
-  maxSources: number,
-): void {
-  for (const incoming of incomingFiles || []) {
-    if (
-      !incoming ||
-      typeof incoming.key !== "string" ||
-      !incoming.key ||
-      (target.size >= maxFiles && !target.has(incoming.key))
-    )
-      continue;
-    const prior = target.get(incoming.key);
-    if (!prior) {
-      target.set(incoming.key, {
-        ...incoming,
-        references: Math.max(0, Number(incoming.references) || 0),
-        sources: (incoming.sources || []).slice(0, maxSources),
-      });
-      continue;
-    }
-    prior.references += Math.max(0, Number(incoming.references) || 0);
-    const identities = new Set(
-      prior.sources.map(
-        (source) => `${source.offset ?? "pending"}:${source.message_id || ""}`,
-      ),
-    );
-    for (const source of incoming.sources || []) {
-      const identity = `${source.offset ?? "pending"}:${source.message_id || ""}`;
-      if (identities.has(identity) || prior.sources.length >= maxSources)
-        continue;
-      identities.add(identity);
-      prior.sources.push(source);
-    }
-    prior.sources.sort(
-      (a, b) =>
-        (a.offset ?? Number.MAX_SAFE_INTEGER) -
-        (b.offset ?? Number.MAX_SAFE_INTEGER),
-    );
-  }
-}
-
-export function ensureFilePreview(
-  previews: Map<string, FilePreviewState>,
-  key: string,
-): FilePreviewState {
-  let preview = previews.get(key);
-  if (!preview) {
-    preview = { status: "idle" };
-    previews.set(key, preview);
-  }
-  return preview;
-}
-
-export function retainFilePreview(
-  previews: Map<string, FilePreviewState>,
-  lru: string[],
-  key: string,
-  limit: number,
-  shownKeys: ReadonlySet<string> = new Set(),
-): string[] {
-  const next = lru.filter((candidate) => candidate !== key);
-  next.push(key);
-  while (next.length > limit) {
-    const index = next.findIndex((candidate) => !shownKeys.has(candidate));
-    if (index < 0) break;
-    const [oldest] = next.splice(index, 1);
-    if (!oldest) break;
-    const preview = previews.get(oldest);
-    if (!preview) continue;
-    preview.controller?.abort();
-    preview.controller = undefined;
-    preview.status = "evicted";
-    preview.text = undefined;
-    preview.truncated = undefined;
-    preview.relatedFiles = undefined;
-  }
-  return next;
 }
 
 export type FileSelection = ({ key: string } | { id: string }) & {
@@ -173,13 +77,38 @@ export function versionGroups(files: SessionFile[]): SessionFile[][] {
   return groups.sort((a, b) => newestFirst(a[0]!, b[0]!));
 }
 
+export function versionLabel(
+  file: SessionFile,
+  number: number,
+  latest: boolean,
+) {
+  const when = file.created_at
+    ? new Date(file.created_at * 1000).toLocaleString([], {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : "";
+  return [`Version ${number}`, when, latest ? "latest" : ""]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /** Markdown files render as formatted text in the detail view. */
 export function rendersAsMarkdown(file: SessionFile): boolean {
   return file.preview === "text" && /\.(?:md|markdown)$/i.test(file.name);
 }
 
-export function fileKindLabel(storage: SessionFile["storage"]) {
-  return storage === "upload" ? "Uploaded" : "Published copy";
+/** A file's type in users' words, from its extension and media kind ("PNG
+ * image", "MD file"); never a MIME type. Empty without an extension. */
+export function fileTypeLabel(name: string, mediaType: string): string {
+  const extension = /.\.([a-z0-9]{1,8})$/i.exec(name)?.[1];
+  if (!extension) return "";
+  const kind = /^(image|video|audio)\//.exec(mediaType)?.[1] ?? "file";
+  return `${extension.toUpperCase()} ${kind}`;
+}
+
+export function fileKindLabel(storage: SessionFile["storage"]): string {
+  return storage === "upload" ? "Uploaded" : "Published by agent";
 }
 
 interface WatchedTurn {
@@ -194,7 +123,7 @@ interface WatchedTurn {
 export class SettledTurnFile {
   private cid: string | null = null;
   private fresh = false;
-  private newest: string | null | undefined = undefined;
+  private baseline: string | null | undefined = undefined;
   private file: string | null = null;
 
   /** A new visit (a conversation, the draft, or nothing selected). */
@@ -202,7 +131,7 @@ export class SettledTurnFile {
     if (cid === this.cid) return;
     this.cid = cid;
     this.fresh = false;
-    this.newest = undefined;
+    this.baseline = undefined;
     this.file = null;
   }
 
@@ -215,12 +144,17 @@ export class SettledTurnFile {
     if (cid !== this.cid || !this.fresh) return;
     let turn: WatchedTurn | undefined;
     for (let index = turns.length - 1; index >= 0 && !turn; index--)
-      if (!turns[index]!.open && !turns[index]!.system) turn = turns[index];
+      if (
+        !turns[index]!.system &&
+        (this.baseline !== undefined || !turns[index]!.open)
+      )
+        turn = turns[index];
     const newest = turn?.turn_id ?? null;
-    const first = this.newest === undefined;
-    if (newest === this.newest) return;
-    this.newest = newest;
-    if (first) return;
+    if (this.baseline === undefined) {
+      this.baseline = newest;
+      return;
+    }
+    if (turn?.open || newest === this.baseline) return;
     const files = (turn?.segments ?? [])
       .flatMap((segment) => segment.assistant?.attachments ?? [])
       .filter((file) => !file.inline_media_type);
@@ -232,24 +166,4 @@ export class SettledTurnFile {
   current(cid: string): string | null {
     return cid === this.cid ? this.file : null;
   }
-}
-
-export function filesPaneAvailable(
-  initialized: boolean,
-  error: string | null,
-  visibleCount: number,
-): boolean {
-  // Invariant: Availability is known state, never optimism. An unprobed
-  // conversation offers no pane until its first snapshot resolves; a recorded
-  // error still offers it so the reader can see and retry.
-  return error !== null || (initialized && visibleCount > 0);
-}
-
-export function currentFilesRequest(
-  selectedId: string,
-  requestAgentId: string,
-  currentRequest: number,
-  request: number,
-): boolean {
-  return selectedId === requestAgentId && currentRequest === request;
 }

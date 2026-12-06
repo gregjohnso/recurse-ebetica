@@ -5,7 +5,7 @@
 import type { TreeNode } from "./types.js";
 import { descendantIds } from "./selection.js";
 
-export type ReparentReason =
+type ReparentReason =
   | "ok"
   | "noop"
   | "missing-source"
@@ -16,9 +16,10 @@ export type ReparentReason =
 export function reparentValidity(
   nodes: Record<string, TreeNode>,
   sourceId: string,
-  targetId: string,
+  targetId: string | null,
 ): ReparentReason {
   if (!sourceId || !nodes[sourceId]) return "missing-source";
+  if (targetId === null) return nodes[sourceId].parent === null ? "noop" : "ok";
   if (!targetId || !nodes[targetId]) return "missing-target";
   if (targetId === sourceId) return "self";
   if (descendantIds(nodes, sourceId).includes(targetId)) return "descendant";
@@ -26,24 +27,13 @@ export function reparentValidity(
   return "ok";
 }
 
-export type DropZone = "into" | "before" | "after";
-
-/** New parent for a drop into (child) or before/after (sibling) a row. */
-export function dropParent(
-  nodes: Record<string, TreeNode>,
-  rowId: string,
-  zone: DropZone,
-): string | null {
-  return zone === "into" ? rowId : (nodes[rowId]?.parent ?? null);
-}
-
-/** Validity of moving `sourceId` under `parent` (null: the top level). */
-export function moveValidity(
+// Whether a drop should be accepted at all (a no-op counts: releasing on the
+// current parent quietly does nothing rather than reporting an error).
+export function canDrop(
   nodes: Record<string, TreeNode>,
   sourceId: string,
-  parent: string | null,
-): ReparentReason {
-  if (parent !== null) return reparentValidity(nodes, sourceId, parent);
-  if (!sourceId || !nodes[sourceId]) return "missing-source";
-  return nodes[sourceId].parent ? "ok" : "noop";
+  targetId: string | null,
+): boolean {
+  const reason = reparentValidity(nodes, sourceId, targetId);
+  return reason === "ok" || reason === "noop";
 }

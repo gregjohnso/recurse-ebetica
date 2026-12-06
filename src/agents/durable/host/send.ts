@@ -1,3 +1,4 @@
+// @tla specs/tla/conversation/ConversationRun.tla: atomic request deduplication/admission.
 // Admit and withdraw input. Sends and cancels run in order per conversation
 // (DurableHost.serial); input that arrives while a clear waits is held for
 // the fresh storage. Model and effort changes apply only at idle boundaries.
@@ -7,60 +8,26 @@ import type {
   AgentState,
   Conversation,
   Harness,
-  SubmissionDraft,
 } from "@earendil-works/pi-durable";
-import type { DurableHost } from "../host.ts";
-import { splitPiUserText } from "../../view/session_entries";
+import type { DurableHost } from "./host.ts";
+import { splitPiUserText } from "../../view";
 import { modelRef, requireModel } from "../model_selection";
 import { WARNING } from "../../../observability/runtime_logging";
 import { writeClear } from "./clear.ts";
 import { startTitle } from "./title.ts";
 import { runtime } from "./load.ts";
-
-export interface Held {
-  requestId: string;
-  content: string;
-  images?: readonly ImageContent[];
-  note: boolean;
-}
+import { draft, type Held, reviewedOnly } from "./submission.ts";
 
 export interface SendOptions {
   note?: boolean;
   attachmentIds?: readonly string[];
   interrupt?: boolean;
-}
-
-/** One send as a submission: an input, or a note written as a user message. */
-export function draft(held: Held): SubmissionDraft {
-  const content = held.images?.length
-    ? [{ type: "text" as const, text: held.content }, ...held.images]
-    : held.content;
-  return held.note
-    ? {
-        type: "write",
-        requestId: held.requestId,
-        entry: {
-          kind: "recurse.note",
-          model: [{ role: "user", content, timestamp: Date.now() }],
-        },
-      }
-    : {
-        type: "input",
-        content,
-        requestId: held.requestId,
-        // Invariant: Only explicit operator input cuts model output; all other
-        // origins retain boundary steering. Pi treats interrupt as steer while
-        // tools run.
-        whenBusy:
-          splitPiUserText(held.content)[0] === "operator"
-            ? "interrupt"
-            : "steer",
-      };
+  onInterrupt?: (interrupted: boolean) => void;
 }
 
 /**
  * Admit one input; resolves with its request id once Durable committed it,
- * or null when the conversation is being deleted.
+ * or null when the conversation is being deleted or refuses service input.
  */
 export async function send(
   host: DurableHost,
@@ -84,13 +51,21 @@ export async function send(
     const opened = await host.open(cid);
     const { conversation } = opened;
     const clear = host.clears.get(cid);
+    const service = reviewedOnly(requestId);
     if (clear !== undefined) {
-      if (!clear.held.some((item) => item.requestId === requestId)) {
+      const existing = clear.held.some((item) => item.requestId === requestId);
+      const expectedRun = opened.row.runId;
+      if (!existing) {
         clear.held.push(held);
         await writeClear(host, cid, clear);
         if (requestId.startsWith("op:operator:"))
           host.deps.operatorMessageAdmitted?.(cid, Date.now() / 1000);
       }
+      const interrupted =
+        options.interrupt && !existing && expectedRun !== undefined
+          ? await host.stop(cid, expectedRun, opened)
+          : false;
+      options.onInterrupt?.(interrupted);
       host.deps.log("durable_send_admitted", {
         cid,
         request_id: requestId,
@@ -110,9 +85,28 @@ export async function send(
             context,
           )
         : undefined;
-    if (options.interrupt && existing === undefined) await host.stop(cid);
+    const interrupted =
+      options.interrupt && existing === undefined
+        ? await host.stop(cid)
+        : false;
+    options.onInterrupt?.(interrupted);
     const before = host.deps.load(cid);
-    const submission = await conversation.submit(draft(held), context);
+    // Invariant: Service input is checked in its own admission commit, ordered
+    // with every safety toggle commit, not by the earlier check in delivery.
+    const submission = service
+      ? await (
+          await runtime()
+        ).submitReviewed(
+          conversation,
+          draft(held),
+          () => host.safetyRequestedOff(cid),
+          context,
+        )
+      : (await conversation.submit(draft(held), context)).id;
+    if (submission === null) {
+      host.deps.log("durable_send_refused", { cid, request_id: requestId });
+      return null;
+    }
     if (operator && existing === undefined) {
       if (
         before &&
@@ -128,7 +122,7 @@ export async function send(
     host.deps.log("durable_send_admitted", {
       cid,
       request_id: requestId,
-      submission: Number(submission.id),
+      submission: Number(submission),
     });
     return requestId;
   });
@@ -189,12 +183,16 @@ export async function syncAgent(
     agent?.model?.provider === model.provider &&
     agent.model.modelId === model.modelId &&
     agent.thinkingLevel === thinkingLevel;
-  if (same(await harness.snapshot(AgentDoc, conversation.id, context))) return;
   const models = await host.models();
+  if (
+    models.getModel(model.provider, model.modelId) &&
+    same(await harness.snapshot(AgentDoc, conversation.id, context))
+  )
+    return;
   const unknown = await conversation.commit(async (tx) => {
     if ((await tx.doc(LiveDoc, conversation.id)).run !== undefined) return;
-    if (same(await tx.doc(AgentDoc, conversation.id))) return;
     if (!models.getModel(model.provider, model.modelId)) return true;
+    if (same(await tx.doc(AgentDoc, conversation.id))) return;
     await configure(tx, conversation.id, { model, thinkingLevel });
     return false;
   }, context);

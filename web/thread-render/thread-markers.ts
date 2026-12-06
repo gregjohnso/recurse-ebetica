@@ -1,10 +1,3 @@
-// Projects compaction markers at their durable boundary and queued actions.
-// Clear replaces history, so only its queued state appears here; no
-// DOM/network.
-
-// Backend marker role; markers arrive as their own pseudo-turn.
-export const MARKER_ROLE = "marker";
-
 interface MarkerLike {
   role?: string;
   marker?: string;
@@ -13,7 +6,6 @@ interface MarkerLike {
 
 interface PendingLike {
   status?: string;
-  compacting?: boolean;
   pending_actions?: string[];
 }
 
@@ -63,7 +55,6 @@ export function pendingActionNote(
   const pending = conv.pending_actions || [];
   const running = conv.status === "running";
   if (pending.includes("clear")) return actionStatusText("clear", running);
-  if (conv.compacting) return actionStatusText("compact", false);
   if (pending.includes("compact")) return actionStatusText("compact", running);
   return null;
 }

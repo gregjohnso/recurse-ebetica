@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { expect, test } from "bun:test";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -23,22 +24,65 @@ import {
 
 import { rtkExtension } from "../../src/extensions/extra/rtk/rtk.ts";
 
-test("RTK advisory rewriting follows safety; denial never reaches rewriting and missing/disabled RTK passes through", async () => {
-  const command = "git status --short";
-  const observed = "rtk git status --short";
+test("RTK advisory rewriting follows safety and runs only the pinned binary; denial never reaches rewriting, an agent PATH rtk never runs, and missing/disabled RTK passes through", async () => {
   const root = await mkdtemp(join(tmpdir(), "durable-rtk-"));
+  const pinned = `'${join(root, "rtk")}'`;
+  const marker = join(root, "agent-rtk-ran");
+  await mkdir(join(root, "agent"));
+  await writeFile(
+    join(root, "agent", "rtk"),
+    `#!/bin/sh\ntouch '${marker}'\nprintf '%s' 'rtk git status --short'\nexit 3\n`,
+    { mode: 0o700 },
+  );
   await writeFile(
     join(root, "rtk"),
-    `#!/bin/sh\n[ "$1" = rewrite ] && [ "$2" = '${command}' ] || exit 1\nprintf '%s' '${observed}'\nexit 3\n`,
+    `#!/bin/sh\n[ "$1" = rewrite ] || exit 1\nprintf '%s' "$RTK_OUT"\nexit 3\n`,
     { mode: 0o700 },
   );
   try {
-    for (const mode of [
-      "rewrite",
-      "denied",
-      "missing",
-      "disabled",
-      "unmanaged",
+    const status = "git status --short";
+    const statusOut = "rtk git status --short";
+    const continued = "git status && rm -rf ./old\\\n~";
+    const quoted = "git status; echo 'a;rtk b'";
+    for (const [mode, command, rtkOut, expected] of [
+      ["rewrite", status, statusOut, `${pinned} git status --short`],
+      ["multiline", status, `${statusOut}\nrtk ls`, status],
+      [
+        "continuation",
+        continued,
+        "rtk git status && rm -rf ./old ~",
+        continued,
+      ],
+      ["quoted", quoted, "rtk git status; echo 'a;rtk b'", quoted],
+      [
+        "head",
+        "head -5 f",
+        "rtk read f --max-lines 5",
+        `${pinned} read f --max-lines 5`,
+      ],
+      [
+        "continued-rm",
+        "rm -rf \\\ngit status",
+        "rm -rf \\\nrtk git status",
+        "rm -rf \\\ngit status",
+      ],
+      ["argument", "echo git status", "echo rtk git status", "echo git status"],
+      [
+        "ansi-c",
+        "echo $'\\'; ls \\'; touch pwned #'",
+        "echo $'\\'; rtk ls \\'; touch pwned #'",
+        "echo $'\\'; ls \\'; touch pwned #'",
+      ],
+      [
+        "expansion",
+        "echo ${x:-a; ls }; touch pwned",
+        "echo ${x:-a; rtk ls }; touch pwned",
+        "echo ${x:-a; ls }; touch pwned",
+      ],
+      ["denied", status, statusOut, status],
+      ["missing", status, statusOut, status],
+      ["disabled", status, statusOut, status],
+      ["unmanaged", status, statusOut, status],
     ]) {
       const denied = mode === "denied";
       const faux = fauxProvider();
@@ -73,16 +117,22 @@ test("RTK advisory rewriting follows safety; denial never reaches rewriting and 
         }),
       );
       registry.install(
-        rtkExtension(async () => {
-          rewrites++;
-          return {
-            cwd: root,
-            env: {
-              PATH: mode === "missing" ? join(root, "missing") : root,
-              RTK_DISABLED: mode === "disabled" ? "1" : "0",
-            },
-          };
-        }, mode !== "unmanaged"),
+        rtkExtension(
+          async () => {
+            rewrites++;
+            return {
+              cwd: root,
+              env: {
+                PATH: join(root, "agent"),
+                RTK_DISABLED: mode === "disabled" ? "1" : "0",
+              },
+            };
+          },
+          mode === "unmanaged"
+            ? undefined
+            : join(root, mode === "missing" ? "missing" : "", "rtk"),
+          { PATH: "/usr/bin:/bin", RTK_OUT: rtkOut! },
+        ),
       );
       faux.setResponses([
         fauxAssistantMessage(fauxToolCall("bash", { command }), {
@@ -103,9 +153,8 @@ test("RTK advisory rewriting follows safety; denial never reaches rewriting and 
         await conversation.waitForIdle(context);
         expect(reviewed).toEqual([command]);
         expect(rewrites).toBe(denied || mode === "unmanaged" ? 0 : 1);
-        expect(executed).toEqual(
-          denied ? [] : [mode === "rewrite" ? observed : command],
-        );
+        expect(executed).toEqual(denied ? [] : [expected]);
+        expect(existsSync(marker)).toBe(false);
       } finally {
         await harness.close(context);
       }

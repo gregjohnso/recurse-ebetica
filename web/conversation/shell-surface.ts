@@ -1,13 +1,13 @@
-// Owns shell/agent overlay state and working-activity affordances. Both chips
-// share one overlay slot, so at most one surface is open; thread paint renders
-// it.
+// Owns the background-shell and active-agent overlays. Both chips share one
+// overlay slot, so at most one surface is open; thread paint renders it.
 
 import { html, render, nothing, type TemplateResult } from "lit";
 import { state } from "../state.js";
 import {
   inputEl,
-  liveBarEl,
+  statusBarEl,
   msgsEl,
+  phoneComposerFocused,
   scrollEl,
   shellOverlayEl,
   titleEl,
@@ -21,20 +21,99 @@ import {
   shellStatusText,
   streamShellRows,
 } from "../thread-render/background-shells.js";
-import { rowThreads } from "../row-thread-state.js";
-import { paint } from "./thread.js";
-import { activeDescendants, activeAgentSummary } from "../active-agents.js";
+import { rowThreads } from "../row-thread-state/index.js";
+import {
+  activeDescendants,
+  activeAgentSummary,
+  activeDescendantCount,
+} from "../active-agents.js";
 import { guardLeaveComments } from "../comments.js";
-import { activeAgentRowT, selectAgent } from "../sidebar.js";
+import { openAgent, renderActiveAgentRow } from "../sidebar/index.js";
 import type { Conversation } from "../types.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
-import { CLOSE_ICON } from "../icons.js";
+import { CLOSE_ICON, PERSON_ICON, TERMINAL_ICON } from "../icons.js";
 
 export let shellSurfaceAgent: string | null = null;
 let shellSurfaceReturnFocus: HTMLElement | null = null;
 
 export let agentSurfaceAgent: string | null = null;
 let agentSurfaceReturnFocus: HTMLElement | null = null;
+
+type PaintThread = (conv: Conversation) => void;
+
+function liveChipKeepsFocus(event: MouseEvent): boolean {
+  return (
+    event.detail !== 0 &&
+    phoneComposerFocused() &&
+    (event.currentTarget as HTMLElement).closest("#status-bar") !== null
+  );
+}
+
+export function shellChipT(
+  conv: Conversation,
+  label: string,
+  paintThread: PaintThread,
+): TemplateResult | typeof nothing {
+  if (!label) return nothing;
+  const title = conv.shells?.agent_title || conv.title || conv.id;
+  const { shellCount } = activeShells(conv);
+  return html`<button
+    class="badge running shell-chip live"
+    type="button"
+    data-shell-chip
+    data-agent-id=${conv.id}
+    aria-controls="shell-overlay"
+    aria-expanded=${shellSurfaceAgent === conv.id ? "true" : "false"}
+    aria-label=${`${label} for ${title}`}
+    title=${`${label} for ${title}`}
+    @click=${(event: MouseEvent) => {
+      event.stopPropagation();
+      openShellSurface(
+        conv.id,
+        event.currentTarget as HTMLButtonElement,
+        paintThread,
+        !liveChipKeepsFocus(event),
+      );
+    }}
+  >
+    <span class="chip-label">${shellCount}</span>${unsafeHTML(TERMINAL_ICON)}
+  </button>`;
+}
+
+// Sibling to the shell chip: names this conversation's running subagents from
+// the tree the sidebar already polls, and opens the same overlay card listing
+// them — every row navigates like a sidebar row.
+export function agentChipT(
+  conv: Conversation,
+  label: string,
+  paintThread: PaintThread,
+): TemplateResult | typeof nothing {
+  if (!label) return nothing;
+  const title = conv.title || conv.id;
+  return html`<button
+    class="badge accent agent-chip"
+    type="button"
+    data-agent-chip
+    data-agent-id=${conv.id}
+    aria-controls="shell-overlay"
+    aria-expanded=${agentSurfaceAgent === conv.id ? "true" : "false"}
+    aria-label=${`${label} for ${title}`}
+    title=${`${label} for ${title}`}
+    @click=${(event: MouseEvent) => {
+      event.stopPropagation();
+      openAgentSurface(
+        conv.id,
+        event.currentTarget as HTMLButtonElement,
+        paintThread,
+        !liveChipKeepsFocus(event),
+      );
+    }}
+  >
+    <span class="chip-label"
+      >${activeDescendantCount(state.nodes, conv.id)}</span
+    >${unsafeHTML(PERSON_ICON)}
+  </button>`;
+}
 
 const SURFACE_GAP_PX = 8;
 const SURFACE_MARGIN_PX = 8;
@@ -59,10 +138,10 @@ function positionSurface(): void {
   const button = activeSurfaceButton();
   if (!panel || !button) return;
 
-  const anchor = button.closest<HTMLElement>(".live-panel-box") || button;
+  const anchor = button.closest<HTMLElement>(".status-bar-box") || button;
   const anchorRect = anchor.getBoundingClientRect();
   const scrollRect = scrollEl.getBoundingClientRect();
-  // Invariant: The live bar sits above the composer, below the thread; its
+  // Invariant: The status bar sits above the composer, below the thread; its
   // surface opens upward from the thread's bottom edge.
   const anchorTop = Math.min(anchorRect.top, scrollRect.bottom);
   const viewportWidth =
@@ -128,7 +207,7 @@ export function agentSurfaceOpen(): boolean {
 function agentSurfaceButton(cid: string): HTMLButtonElement | null {
   const chip = `[data-agent-chip][data-agent-id="${CSS.escape(cid)}"]`;
   return (
-    liveBarEl.querySelector<HTMLButtonElement>(chip) ??
+    statusBarEl.querySelector<HTMLButtonElement>(chip) ??
     msgsEl.querySelector<HTMLButtonElement>(chip)
   );
 }
@@ -153,12 +232,17 @@ export function closeAgentSurface(restoreFocus = true): boolean {
   return true;
 }
 
-export function openAgentSurface(cid: string, button: HTMLButtonElement): void {
+function openAgentSurface(
+  cid: string,
+  button: HTMLButtonElement,
+  paintThread: PaintThread,
+  moveFocus: boolean,
+): void {
   const current = state.currentConv;
   if (!current || current.id !== cid) return;
   if (!activeDescendants(state.nodes, cid).length) return;
   if (agentSurfaceAgent === cid) {
-    closeAgentSurface();
+    closeAgentSurface(moveFocus);
     return;
   }
   // Invariant: The two chips share the one overlay slot: opening one closes the
@@ -167,9 +251,9 @@ export function openAgentSurface(cid: string, button: HTMLButtonElement): void {
   closeAgentSurface(false);
   agentSurfaceAgent = cid;
   agentSurfaceReturnFocus = button;
-  paint(current);
+  paintThread(current);
   agentSurfaceButton(cid)?.setAttribute("aria-expanded", "true");
-  focusShellSurface();
+  if (moveFocus) focusShellSurface();
 }
 
 export function shellSurfaceOpen(): boolean {
@@ -179,7 +263,7 @@ export function shellSurfaceOpen(): boolean {
 function shellSurfaceButton(cid: string): HTMLButtonElement | null {
   const chip = `[data-shell-chip][data-agent-id="${CSS.escape(cid)}"]`;
   return (
-    liveBarEl.querySelector<HTMLButtonElement>(chip) ??
+    statusBarEl.querySelector<HTMLButtonElement>(chip) ??
     msgsEl.querySelector<HTMLButtonElement>(chip)
   );
 }
@@ -289,7 +373,7 @@ export function paintShellSurface(conv?: Conversation | null): void {
     conv.id !== shellSurfaceAgent ||
     activeShells(conv).shellCount === 0
   ) {
-    closeShellSurface();
+    closeShellSurface(shellOverlayEl.contains(document.activeElement));
     return;
   }
   render(shellSurfaceT(conv), shellOverlayEl);
@@ -305,10 +389,11 @@ function agentSurfaceT(conv: Conversation): TemplateResult | typeof nothing {
   const title = conv.title || conv.id;
   const open = (event: Event, id: string) => {
     event.preventDefault();
-    if (id !== state.selectedId && !guardLeaveComments()) return;
+    if (id !== state.selectedId && !guardLeaveComments(() => open(event, id)))
+      return;
     closeAgentSurface(false);
     state.cursorId = id;
-    selectAgent(id);
+    openAgent(id);
   };
   return html`<section
     class="dialog shell-surface agent-surface"
@@ -334,7 +419,7 @@ function agentSurfaceT(conv: Conversation): TemplateResult | typeof nothing {
     <ul class="active-agent-list">
       ${agents.map(
         ({ node, depth }) =>
-          html`<li>${activeAgentRowT(node, depth - 1, open)}</li>`,
+          html`<li>${renderActiveAgentRow(node, depth - 1, open)}</li>`,
       )}
     </ul>
   </section>`;
@@ -351,41 +436,50 @@ export function paintAgentSurface(conv?: Conversation | null): void {
     conv.id !== agentSurfaceAgent ||
     !activeDescendants(state.nodes, conv.id).length
   ) {
-    closeAgentSurface();
+    closeAgentSurface(shellOverlayEl.contains(document.activeElement));
     return;
   }
   render(agentSurfaceT(conv), shellOverlayEl);
   settleSurfacePosition();
 }
 
-export function openShellSurface(cid: string, button: HTMLButtonElement): void {
+function openShellSurface(
+  cid: string,
+  button: HTMLButtonElement,
+  paintThread: PaintThread,
+  moveFocus: boolean,
+): void {
   const current = state.currentConv;
   if (!current || current.id !== cid || activeShells(current).shellCount === 0)
     return;
   if (shellSurfaceAgent === cid) {
-    closeShellSurface();
+    closeShellSurface(moveFocus);
     return;
   }
   if (shellSurfaceAgent) closeShellSurface(false);
   if (agentSurfaceAgent) closeAgentSurface(false);
   shellSurfaceAgent = cid;
   shellSurfaceReturnFocus = button;
-  paint(current);
+  paintThread(current);
   shellSurfaceButton(cid)?.setAttribute("aria-expanded", "true");
-  focusShellSurface();
+  if (moveFocus) focusShellSurface();
 }
 
 function shellSurfaceKeydown(event: KeyboardEvent): void {
   if (!shellSurfaceAgent && !agentSurfaceAgent) return;
   const dialog = shellOverlayEl.querySelector<HTMLElement>(".shell-surface");
-  if (!dialog?.contains(event.target as Node)) return;
-  if (event.key === "Escape") {
+  if (!dialog) return;
+  const inside = dialog.contains(event.target as Node);
+  if (
+    event.key === "Escape" &&
+    (inside || (event.target === inputEl && !event.isComposing))
+  ) {
     event.preventDefault();
     event.stopPropagation();
-    if (!closeShellSurface()) closeAgentSurface();
+    if (!closeShellSurface(inside)) closeAgentSurface(inside);
     return;
   }
-  if (event.key !== "Tab") return;
+  if (!inside || event.key !== "Tab") return;
   const focusable = [
     ...dialog.querySelectorAll<HTMLElement>(
       'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
@@ -407,6 +501,9 @@ document.addEventListener("keydown", shellSurfaceKeydown, true);
 scrollEl.addEventListener("scroll", repositionSurface, { passive: true });
 window.addEventListener("resize", repositionSurface);
 window.visualViewport?.addEventListener("resize", repositionSurface);
+new ResizeObserver(repositionSurface).observe(scrollEl, {
+  box: "content-box",
+});
 document.addEventListener("click", (event) => {
   if (!shellSurfaceAgent && !agentSurfaceAgent) return;
   const target = event.target as Element | null;
@@ -415,27 +512,11 @@ document.addEventListener("click", (event) => {
     target?.closest(".shell-chip, .agent-chip")
   )
     return;
-  if (!closeShellSurface()) closeAgentSurface();
+  const active = document.activeElement;
+  const restore =
+    !active || active === document.body || shellOverlayEl.contains(active);
+  if (!closeShellSurface(restore)) closeAgentSurface(restore);
 });
-
-// The centralized keymap treats visible live tool rows as a local layer: one
-// Escape folds them and returns to Normal, never interrupting the agent.
-export function workingActivityOpen(): boolean {
-  return Boolean(
-    msgsEl.querySelector(
-      ".activity-boundary.current .activity-body.open .work-activity",
-    ),
-  );
-}
-export function closeWorkingActivity(): boolean {
-  if (!workingActivityOpen()) return false;
-  const toggle = msgsEl.querySelector<HTMLButtonElement>(
-    '.activity-boundary.current .turn-eye[aria-expanded="true"]',
-  );
-  if (!toggle) return false;
-  toggle.click();
-  return true;
-}
 
 export function activeShells(conv: Conversation) {
   const shellView = conv.shells;

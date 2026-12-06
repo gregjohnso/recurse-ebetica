@@ -1,14 +1,14 @@
+// One composer effort picker serves drafts and existing conversations.
 // Draft effort applies on creation; existing choices wait for the next turn.
-// Running turns keep launched models; each backend owns its effort ladder.
 // Unreachable choices explain why, without duplicate controls.
-// Context reuses cached tree usage; older servers use selected-view reads.
+// Context reuses tree usage for loaded history; pending Clear stays blank.
+import { backendFor } from "./backends/backend.js";
 import {
-  backendFor,
   conversationId,
   parseConversationId,
-} from "./backends/backend.js";
+} from "./backends/conversation-id/index.js";
 import { embeddedFrameHidden, state } from "./state.js";
-import { $ } from "./dom.js";
+import { $, el, phoneComposerFocused } from "./dom.js";
 import {
   conversationContextLabel,
   conversationContextSelector,
@@ -19,15 +19,25 @@ import {
 } from "./context-viewer.js";
 import { effortStepForKey } from "./keymap.js";
 import { ContextFallbackGate } from "./context/fallback.js";
-import { rowThreads, rowThreadContextKey } from "./row-thread-state.js";
-import { THINKING_ORDER, type FinderModel } from "./models/finder.js";
-import { createModelPicker } from "./models/picker.js";
+import {
+  DEFAULT_EFFORT_LEVEL,
+  EFFORT_LEVELS,
+  EFFORT_MIN_LEVEL,
+  EFFORT_MAX_LEVEL,
+  LEGACY_EFFORT_MAX_LEVEL,
+  isEffortLevel,
+} from "../src/effort_levels.js";
+import {
+  rowThreads,
+  rowThreadContextKey,
+  rowThreadClearPending,
+} from "./row-thread-state/index.js";
+import {
+  THINKING_ORDER,
+  createModelPicker,
+  type FinderModel,
+} from "./models/index.js";
 import type { Conversation, PendingModel } from "./types.js";
-
-export const EFFORT_LEVELS = [1, 2, 3, 4, 5] as const;
-export type EffortLevel = (typeof EFFORT_LEVELS)[number];
-// Fallback until the ladder loads: new agents start capable, not expensive.
-export const DEFAULT_EFFORT_LEVEL: EffortLevel = 3;
 
 interface LadderEntry {
   model: string;
@@ -52,35 +62,57 @@ interface Ladder {
   levels: Record<string, LadderEntry>;
   reachability: Record<string, LadderReachability>;
   models: LadderModel[];
-  reasoning?: string[];
 }
 
-// Fixed stop labels low through max, independent of configured reasoning.
-const EFFORT_STOP_WORDS = ["low", "medium", "high", "xhigh", "max"] as const;
-
-// Progressive picker host preserves controls across mixed shell generations.
-const controls = $("#model-controls");
 const row = $("#model-row")!;
-const compactHome = controls || row.parentElement!;
 const trigger = $<HTMLButtonElement>("#model-trigger")!;
 const triggerName = $<HTMLElement>("#model-trigger .model-name")!;
+const triggerReasoning = el("span", "effort-reasoning-text");
+triggerName.after(triggerReasoning);
 const menu = $("#model-menu")!;
 const sliderBox = $("#effort-slider")!;
+const stops = el("div", "effort-stops");
+stops.setAttribute("aria-hidden", "true");
+sliderBox.prepend(stops);
 const range = $<HTMLInputElement>("#effort-range")!;
-const value = $("#effort-value")!;
+range.min = String(EFFORT_MIN_LEVEL);
 const modelLine = $("#effort-model")!;
-const currentLine = $("#effort-current");
-const picker = createModelPicker((model, effort) => void choose(model, effort));
-menu.append(picker.element);
+const modelLineName = el("span");
+const modelLineReasoning = el("span", "effort-reasoning-text");
+modelLine.append(modelLineName, modelLineReasoning);
+const modelStatus = el("span", "sr-only");
+modelStatus.setAttribute("role", "status");
+modelLine.setAttribute("aria-hidden", "true");
+modelLine.removeAttribute("role");
+modelLine.removeAttribute("aria-live");
+modelLine.after(modelStatus);
+const picker = createModelPicker(
+  (model, effort) => void chooseModel(model, effort),
+);
+const safetyRow = $("#safety-row");
+if (safetyRow) menu.insertBefore(picker.element, safetyRow);
+else menu.append(picker.element);
 
 let mode: "draft" | "conv" = "draft";
 let conv: Conversation | null = null;
+let previewLevel: number | null = null;
+let sliderMaximum = 0;
+let touchStart: { pointerId: number; value: string } | null = null;
 let ladder: Ladder | null = null;
+let catalog: FinderModel[] | null = null;
+let shownIds: Set<string> | null = null;
+let catalogLevels: string[] | null = null;
+let menuCache: {
+  catalog: FinderModel[];
+  shown: Set<string> | null;
+  current: string | null;
+  models: FinderModel[];
+} | null = null;
 // Owns `ladder`; switching backends drops it to avoid stale draft defaults.
 let ladderLabel = "";
 let loadFailed = false;
 let retryTimer = 0;
-const saving = new Set<string>();
+const saving = new Map<string, PendingModel>();
 let contextFallbackKey: string | null = null;
 const contextFallbackGate = new ContextFallbackGate();
 /** Latest fallback reading per session; Durable keys carry the row revision. */
@@ -153,54 +185,42 @@ async function fetchContextFallback(
   }
 }
 
-function isLegacyLevel(value: unknown): boolean {
-  const level = Number(value);
+function maximumLevel(): number {
   return (
-    !Number.isInteger(level) ||
-    !(EFFORT_LEVELS as readonly number[]).includes(level)
+    EFFORT_LEVELS.findLast((level) => entryFor(level)) ??
+    (ladderLabel ? LEGACY_EFFORT_MAX_LEVEL : EFFORT_MAX_LEVEL)
   );
 }
 
-function levelOf(value: unknown, fallback: number): EffortLevel {
+function levelOf(value: unknown, fallback: number): number {
   const level = Number(value);
-  if (
-    !Number.isInteger(level) ||
-    level < EFFORT_LEVELS[0] ||
-    level > EFFORT_LEVELS[EFFORT_LEVELS.length - 1]
-  )
-    return fallback as EffortLevel;
-  return level as EffortLevel;
+  return isEffortLevel(level) && level <= maximumLevel() ? level : fallback;
 }
 
-function defaultLevel(): EffortLevel {
+function defaultLevel(): number {
   return ladder
     ? levelOf(ladder.default_level, DEFAULT_EFFORT_LEVEL)
     : DEFAULT_EFFORT_LEVEL;
 }
 
-function entryFor(level: EffortLevel): LadderEntry | null {
+function entryFor(level: number): LadderEntry | null {
   return ladder?.levels[String(level)] ?? null;
 }
 
-function reachabilityFor(level: EffortLevel): LadderReachability | null {
+function reachabilityFor(level: number): LadderReachability | null {
   return ladder?.reachability[String(level)] ?? null;
 }
 
-let catalog: FinderModel[] | null = null;
-/** Settings > Model menu's checked ids; null lists every model. */
-let shownIds: Set<string> | null = null;
-let catalogLevels: string[] | null = null;
+// Unknown legacy model names and the picker's model list load once per backend.
 let listed: Map<string, LadderModel> | null = null;
-let catalogRequested = false;
-/** Load every offered model once per backend, on first menu open or name. */
+let listRequested = false;
 function loadCatalog(): void {
-  if (catalogRequested) return;
-  catalogRequested = true;
+  if (listRequested) return;
+  listRequested = true;
   const label = ladderLabel;
-  void backendFor(conversationId(label, "ladder"))
+  void backendFor(conversationId(label, "models"))
     .api("/api/settings/model-list")
     .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null)
     .then(
       (
         body: {
@@ -210,20 +230,37 @@ function loadCatalog(): void {
         } | null,
       ) => {
         if (label !== ladderLabel) return;
-        catalog = body?.models ?? [];
-        shownIds = body?.shown ? new Set(body.shown) : null;
-        catalogLevels = body?.reasoning ?? null;
-        listed = new Map(catalog.map((m) => [m.id, m as LadderModel]));
+        const models = Array.isArray(body?.models) ? body.models : [];
+        catalog = models;
+        shownIds = Array.isArray(body?.shown) ? new Set(body.shown) : null;
+        menuCache = null;
+        catalogLevels =
+          Array.isArray(body?.reasoning) && body.reasoning.length
+            ? body.reasoning
+            : null;
+        listed = new Map(
+          models.map((m) => [
+            m.id,
+            {
+              id: m.id,
+              label: m.label,
+              context_window: m.context_window ?? undefined,
+            },
+          ]),
+        );
         render();
+        if (pickerOpen()) positionMenu();
       },
-    );
+    )
+    .catch(() => {
+      if (label !== ladderLabel) return;
+      catalog = [];
+      shownIds = null;
+      menuCache = null;
+      listed = new Map();
+      render();
+    });
 }
-let menuCache: {
-  catalog: FinderModel[];
-  shown: Set<string> | null;
-  current: string | null;
-  models: FinderModel[];
-} | null = null;
 /** The menu's models: the shown ones plus `current`, so the selection stays
  * listed. Same inputs reuse the array, so polls don't repaint. */
 function menuModels(current: string | null): FinderModel[] | null {
@@ -246,13 +283,12 @@ function menuModels(current: string | null): FinderModel[] | null {
   return menuCache.models;
 }
 function knownModel(id: string): LadderModel | null {
-  const model = listed?.get(id) ?? ladder?.models.find((m) => m.id === id);
+  const model = ladder?.models.find((m) => m.id === id) ?? listed?.get(id);
   if (!model && id && ladder) loadCatalog();
   return model ?? null;
 }
 
-/** The ladder level that runs exactly this model and reasoning, if any. */
-function ladderLevelFor(model: string, effort: string | null) {
+function ladderLevelFor(model: string, effort: string | null): number | null {
   return (
     EFFORT_LEVELS.find((level) => {
       const entry = entryFor(level);
@@ -261,8 +297,6 @@ function ladderLevelFor(model: string, effort: string | null) {
   );
 }
 
-/** A model picked from the list rather than a ladder stop: a draft's chosen
- * model, or a waiting switch whose model and reasoning match no level. */
 function explicitChoice(): { model: string; effort: string | null } | null {
   if (mode === "draft") {
     const draft = state.draft;
@@ -270,8 +304,9 @@ function explicitChoice(): { model: string; effort: string | null } | null {
       ? { model: draft.model, effort: draft.effort ?? null }
       : null;
   }
-  const pending = conv?.pending_model;
-  if (!conv || !pending?.model || pendingLevel(conv) !== null) return null;
+  if (!conv) return null;
+  const pending = pendingChoice(conv);
+  if (!pending?.model || pendingLevel(pending) !== null) return null;
   return {
     model: pending.model,
     effort:
@@ -279,16 +314,20 @@ function explicitChoice(): { model: string; effort: string | null } | null {
   };
 }
 
-/** The model and reasoning the visible owner's next message runs. */
 function currentChoice(): { model: string | null; effort: string | null } {
   const explicit = explicitChoice();
   if (explicit) return explicit;
   const level = committedLevel() ?? (mode === "draft" ? defaultLevel() : null);
   const entry = level === null ? null : entryFor(level);
   if (entry) return { model: entry.model, effort: entry.reasoning };
+  const pending = mode === "conv" && conv ? pendingChoice(conv) : null;
   return {
-    model: typeof conv?.model === "string" ? conv.model : null,
-    effort: typeof conv?.effort === "string" ? conv.effort : null,
+    model:
+      (typeof pending?.model === "string" && pending.model) ||
+      (typeof conv?.model === "string" ? conv.model : null),
+    effort:
+      (typeof pending?.effort === "string" && pending.effort) ||
+      (typeof conv?.effort === "string" ? conv.effort : null),
   };
 }
 
@@ -300,25 +339,41 @@ function modelLabel(id: string): string | null {
   return ladder && listed ? id : null;
 }
 
-function describeLevel(level: EffortLevel): string {
-  const entry = entryFor(level);
-  if (!entry) return `Level ${level}`;
-  const name = modelLabel(entry.model);
-  return name
-    ? `Level ${level}: ${name}, reasoning ${entry.reasoning}`
-    : `Level ${level}, reasoning ${entry.reasoning}`;
+const VARIANT =
+  /^(?:Claude|GPT|Gemini|Muse|Grok|Llama|Qwen|DeepSeek|Mistral)(?:[- ]?(V?\d[\d.]*))?\s+(?!(?:Mini|Nano|Flash|Lite|Pro|Max)\b)(?=[A-Z][a-z])/;
+
+/** A label without its vendor prefix, route suffix and brand: "Claude Opus
+ * 5.5" gives "Opus 5.5" and "GPT-6 Astra" gives "Astra" (version "6"). */
+function variantName(label: string): { name: string; version: string } {
+  const bare = label
+    .replace(/^[^:]{1,40}:\s+/, "")
+    .replace(/\s+\([^)]*\)$/, "");
+  const match = bare.match(VARIANT);
+  return match
+    ? { name: bare.slice(match[0].length), version: match[1] ?? "" }
+    : { name: bare, version: "" };
 }
 
-function pendingLevel(c: Conversation): EffortLevel | null {
-  const pending = c.pending_model;
+/** The effort button's short name, always a part of the full name that the
+ * accessible name and effort menu keep. A variant another listed model shares
+ * keeps its version ("GPT-6.2 Sol" reads "6.2 Sol"); "Grok 4.5" and size
+ * tiers ("Gemini 3.5 Flash") stay whole. */
+function shortModelName(label: string): string {
+  const { name, version } = variantName(label);
+  const shared = ladder?.models.some(
+    (m) => m.label && m.label !== label && variantName(m.label).name === name,
+  );
+  return shared && version ? `${version} ${name}` : name;
+}
+
+function pendingChoice(c: Conversation): PendingModel | null | undefined {
+  return saving.get(c.id) ?? c.pending_model;
+}
+
+function pendingLevel(pending: PendingModel | null | undefined): number | null {
   if (!pending) return null;
   const direct = Number(pending.level);
-  if (
-    Number.isInteger(direct) &&
-    EFFORT_LEVELS.includes(direct as EffortLevel)
-  ) {
-    return direct as EffortLevel;
-  }
+  if (isEffortLevel(direct)) return direct;
   if (!ladder || typeof pending.model !== "string") return null;
   for (const level of EFFORT_LEVELS) {
     const entry = entryFor(level);
@@ -333,11 +388,7 @@ function pendingLevel(c: Conversation): EffortLevel | null {
   return null;
 }
 
-function selectedLevel(c: Conversation): EffortLevel {
-  return pendingLevel(c) ?? levelOf(c.level, defaultLevel());
-}
-
-function pendingForLevel(level: EffortLevel): PendingModel {
+function pendingForLevel(level: number): PendingModel {
   const entry = entryFor(level);
   return {
     model: entry?.model || "",
@@ -348,7 +399,7 @@ function pendingForLevel(level: EffortLevel): PendingModel {
 
 // The committed level for the visible owner, preferring a durable pending
 // choice for existing conversations until the next composer message.
-function committedLevel(): EffortLevel | null {
+function committedLevel(): number | null {
   const explicit = explicitChoice();
   if (mode === "draft") {
     if (explicit) return ladderLevelFor(explicit.model, explicit.effort);
@@ -357,154 +408,148 @@ function committedLevel(): EffortLevel | null {
     return levelOf(stored, defaultLevel());
   }
   if (!conv) return null;
-  if (conv.pending_model) return pendingLevel(conv);
-  return isLegacyLevel(conv.level) ? null : (Number(conv.level) as EffortLevel);
+  const pending = pendingChoice(conv);
+  const level = Number(conv.level);
+  return pending ? pendingLevel(pending) : isEffortLevel(level) ? level : null;
 }
 
-// The trigger names the pending model when a switch is waiting for a message.
+function reasoningText(effort: string | undefined): string {
+  return effort && effort !== "default"
+    ? effort.charAt(0).toUpperCase() + effort.slice(1)
+    : "";
+}
+
+function choiceLabel(name: string, reasoning: string): string {
+  return reasoning ? `${name} · ${reasoning}` : name;
+}
+
+// The trigger names the pending choice when a switch is waiting for a message.
 function paintTrigger(): void {
-  let name: string;
-  const explicit = mode === "draft" ? explicitChoice() : null;
-  if (explicit) {
-    name = `${modelLabel(explicit.model) || "Model"}${explicit.effort ? ` · ${explicit.effort}` : ""}`;
-  } else if (mode === "draft" || !conv) {
-    const level = committedLevel() ?? defaultLevel();
-    const entry = entryFor(level);
-    name = `${(entry && modelLabel(entry.model)) || "Effort"} · ${EFFORT_STOP_WORDS[level - EFFORT_LEVELS[0]]}`;
-  } else if (conv.pending_model) {
-    const pending = conv.pending_model;
-    const level = pendingLevel(conv);
-    const model = pending.model || (level && entryFor(level)?.model);
-    name = (model && modelLabel(model)) || "Effort";
-  } else if (isLegacyLevel(conv.level)) {
-    const raw = typeof conv.model === "string" ? conv.model : "";
-    name = raw ? (modelLabel(raw) ?? "Effort") : "Unknown model";
-  } else {
-    const entry = entryFor(Number(conv.level) as EffortLevel);
-    name = (entry && modelLabel(entry.model)) || "Effort";
-  }
-  const pending = mode === "conv" && !!conv?.pending_model;
-  trigger.classList.toggle("pending", pending);
+  const pending = mode === "conv" && conv && pendingChoice(conv);
+  const explicit = explicitChoice();
+  const level = committedLevel();
+  const entry = entryFor(level ?? defaultLevel());
+  const model = explicit
+    ? explicit.model
+    : mode === "draft" || !conv
+      ? entry?.model
+      : pending
+        ? pending.model || (level && entry?.model)
+        : conv.model;
+  const label = model ? modelLabel(model) : null;
+  const name = label || (!model && level === null ? "Unknown model" : "Effort");
+  const effort = explicit
+    ? (explicit.effort ?? undefined)
+    : mode === "draft"
+      ? entry?.reasoning
+      : pending
+        ? pending.effort
+        : conv?.effort;
+  const reasoning = label ? reasoningText(effort) : "";
+  const choice = choiceLabel(name, reasoning);
+  const accessibleName = level === null ? choice : `Level ${level}: ${choice}`;
+  trigger.classList.toggle("pending", !!pending);
   trigger.title = pending
     ? "Switches on your next message"
-    : "Choose effort level (e or Shift+M)";
-  triggerName.textContent = name;
+    : "Choose model or effort level (e or Shift+M)";
+  triggerName.textContent = shortModelName(name);
+  triggerReasoning.textContent = reasoning ? ` ${reasoning}` : "";
   trigger.setAttribute(
     "aria-label",
-    `${name}: ${pending ? "switches on your next message; " : ""}choose effort level`,
+    `${accessibleName}: ${pending ? "switches on your next message; " : ""}choose effort level`,
   );
 }
 
-// Preview the slider's current stop: the fixed word for the stop beside the
-// slider, the stop's "model reasoning" on the bottom line, and the orange
-// fill behind the thumb. A null committed level (legacy, nothing picked yet)
-// renders a neutral track with an empty word until the first drag.
-function syncPreview(): void {
-  const stop = levelOf(range.value, NaN as unknown as number);
-  const at = EFFORT_LEVELS.includes(stop as EffortLevel)
-    ? (stop as EffortLevel)
-    : defaultLevel();
-  const entry = entryFor(at);
-  const legacyUnpicked =
-    mode === "conv" &&
-    conv &&
-    isLegacyLevel(conv.level) &&
-    sliderBox.classList.contains("legacy");
-  const legacyReasoning =
-    legacyUnpicked && typeof conv?.effort === "string" && conv.effort
-      ? conv.effort
+function syncPreview(at: number, legacyUnpicked: boolean): void {
+  const explicit = previewLevel === null ? explicitChoice() : null;
+  const recorded =
+    !explicit && mode === "conv" && conv && previewLevel === null
+      ? (pendingChoice(conv) ?? conv)
       : null;
-  value.textContent = legacyUnpicked
-    ? ""
-    : EFFORT_STOP_WORDS[at - EFFORT_LEVELS[0]];
-  range.setAttribute(
-    "aria-valuetext",
-    legacyReasoning
-      ? `${modelLabel(typeof conv?.model === "string" ? conv.model : "") ?? "Model loading"}, reasoning ${legacyReasoning}`
-      : describeLevel(at),
-  );
-  range.style.setProperty(
-    "--fill",
-    `${((at - EFFORT_LEVELS[0]) / (EFFORT_LEVELS[EFFORT_LEVELS.length - 1] - EFFORT_LEVELS[0])) * 100}%`,
-  );
+  const entry = legacyUnpicked ? null : entryFor(at);
+  const model = explicit?.model || recorded?.model || entry?.model;
+  const label = model ? modelLabel(model) : null;
+  const name = label ?? (!model && legacyUnpicked ? "Unknown model" : null);
+  const reasoning = label
+    ? reasoningText(
+        explicit
+          ? (explicit.effort ?? undefined)
+          : recorded
+            ? recorded.effort
+            : entry?.reasoning,
+      )
+    : "";
+  const choice = name && choiceLabel(name, reasoning);
+  const valueText = legacyUnpicked
+    ? (choice ?? "Model loading")
+    : `Level ${at}${choice ? `: ${choice}` : ""}`;
+  range.setAttribute("aria-valuetext", valueText);
+  const progress = legacyUnpicked
+    ? 0
+    : (at - EFFORT_MIN_LEVEL) / (Number(range.max) - EFFORT_MIN_LEVEL);
+  stops.style.setProperty("--effort-progress", String(progress));
+  for (const [i, stop] of Array.from(stops.children).entries())
+    stop.classList.toggle(
+      "filled",
+      !legacyUnpicked && i + EFFORT_MIN_LEVEL < at,
+    );
   const info = reachabilityFor(at);
   range.title = info && !info.reachable ? info.reason : "";
-  if (!ladder) {
-    modelLine.textContent = loadFailed
-      ? "Effort ladder unavailable. New agents start at level 3; retrying…"
-      : "Loading effort ladder…";
-    return;
-  }
-  const explicit = sliderBox.classList.contains("legacy")
-    ? explicitChoice()
-    : null;
-  if (explicit) {
-    const name = modelLabel(explicit.model);
-    value.textContent = "";
-    modelLine.textContent = !name
-      ? "Loading model name…"
-      : explicit.effort
-        ? `${name} ${explicit.effort}`
-        : name;
-    return;
-  }
-  // Invariant: Legacy choices stay on their stored model until the first drag.
-  // That drag previews ladder stops, never silently remaps an untouched choice.
-  if (legacyUnpicked) {
-    const rawModel =
-      typeof conv?.model === "string" ? (conv.model as string) : "";
-    const model = rawModel ? modelLabel(rawModel) : "Unknown model";
-    modelLine.textContent = !model
-      ? "Loading model name…"
-      : legacyReasoning
-        ? `${model} ${legacyReasoning}`
-        : model;
-    return;
-  }
-  const name = entry && modelLabel(entry.model);
-  modelLine.textContent = !entry
-    ? ""
-    : name
-      ? `${name} ${entry.reasoning}`
-      : "Loading model name…";
+  const text = !ladder
+    ? loadFailed
+      ? "Couldn't load effort levels. New agents start at level 3; retrying…"
+      : "Loading effort levels…"
+    : (name ?? (model ? "Loading model name…" : ""));
+  modelLineName.textContent = text;
+  modelLineReasoning.textContent = ladder && reasoning ? ` ${reasoning}` : "";
+  modelLine.hidden = !text;
+  const status = name && ladder ? valueText : text;
+  if (modelStatus.textContent !== status) modelStatus.textContent = status;
 }
 
-// Paint the slider at the committed level (or the default with a neutral
-// track for a legacy conversation), disabled while a switch is in flight or
-// a turn owns the model.
+// A legacy conversation has a neutral track until the operator chooses a stop.
 function paintSlider(disabled: boolean): void {
-  const current = committedLevel();
-  const at = current ?? defaultLevel();
-  range.value = String(at);
+  const current = previewLevel ?? committedLevel();
+  const maximum = maximumLevel();
+  if (sliderMaximum !== maximum) {
+    sliderMaximum = maximum;
+    range.max = String(maximum);
+    const levels = EFFORT_LEVELS.filter((level) => level <= maximum);
+    stops.replaceChildren(...levels.map(() => el("span")));
+  }
+  range.value = String(current ?? defaultLevel());
+  if (disabled && document.activeElement === range)
+    menu.focus({ preventScroll: true });
   range.disabled = disabled;
   sliderBox.classList.toggle("legacy", current === null);
-  if (currentLine) {
-    currentLine.hidden = mode !== "conv" || !conv?.pending_model;
-    if (!currentLine.hidden && conv) {
-      const model =
-        typeof conv.model === "string" && conv.model
-          ? (modelLabel(conv.model) ?? "…")
-          : "Unknown model";
-      currentLine.textContent = `Current: ${model}${conv.effort ? ` · ${conv.effort}` : ""}`;
-    }
-  }
-  syncPreview();
+  syncPreview(range.valueAsNumber, current === null);
   const choice = currentChoice();
   picker.paint({
     models: menuModels(choice.model),
-    levels: catalogLevels ?? ladder?.reasoning ?? THINKING_ORDER,
-    ...choice,
-    disabled: disabled || (mode === "draft" && !!state.draft?.creator),
+    levels: catalogLevels ?? THINKING_ORDER,
+    model: choice.model,
+    effort: choice.effort,
+    disabled,
   });
 }
 
 function showContextTokens(c: Conversation | null): void {
+  if (c?.backend === "durable" && rowThreadClearPending(c.id)) {
+    contextFallbackGate.reset();
+    contextFallbackKey = null;
+    showConversationContext(c, null, null);
+    return;
+  }
   if (c?.backend === "durable") {
+    const thread = rowThreads.get(c.id);
     const cached = (
       state.nodes[c.id] ?? state.sides.find((node) => node.id === c.id)
     )?.agent?.context;
     if (
       cached &&
+      (!thread ||
+        (typeof cached.session === "string" &&
+          cached.session === thread.sessionKey)) &&
       Number.isSafeInteger(cached.tokens) &&
       cached.tokens >= 0 &&
       (cached.window === null ||
@@ -561,7 +606,7 @@ function render(): void {
     const level = levelOf(stored, defaultLevel());
     // Invariant: Display the default but never stamp it: an untouched draft
     // sends no level, so its backend applies its own current default.
-    if (stored != null) draft.level = level;
+    if (stored != null && ladder) draft.level = level;
     paintTrigger();
     paintSlider(false);
     showContextTokens(null);
@@ -608,9 +653,11 @@ function useLadderOf(label: string): void {
   ladderLabel = label;
   ladder = null;
   catalog = null;
+  shownIds = null;
+  menuCache = null;
   catalogLevels = null;
   listed = null;
-  catalogRequested = false;
+  listRequested = false;
   loadFailed = false;
 }
 
@@ -620,144 +667,121 @@ export function showDraftModel(initial?: number | null): void {
     hideModel();
     return;
   }
-  const alreadyInline = draftInline();
-  menu.hidePopover();
-  if (!alreadyInline) {
-    menu.classList.remove("draft-open");
-    trigger.setAttribute("aria-expanded", "false");
-  }
-  menu.style.left = "";
-  menu.style.top = "";
-  menu.style.bottom = "";
-  menu.style.maxHeight = "";
-  const host = document.querySelector<HTMLElement>("#draft-model-host");
-  if (host) {
-    controls?.classList.remove("on");
-    host.appendChild(row);
-  } else {
-    // Invariant: Mixed-generation shells retain one usable legacy-host control
-    // when the central host is absent, never hide it.
-    compactHome.appendChild(row);
-    controls?.classList.add("on");
-  }
   row.classList.add("on");
-  showContextTokens(null);
   mode = "draft";
   conv = null;
   useLadderOf(draft.backendLabel ?? "");
-  if (initial != null && (draft.level == null || draft.level !== initial)) {
-    draft.level = levelOf(initial, defaultLevel());
-  }
+  if (isEffortLevel(initial)) draft.level = initial;
   render();
   void fetchLadder();
 }
 
-// No conversation is loaded (a draft, or an agent still being read): show no
-// effort or context metadata rather than the last agent's values.
+// Hide effort and context while no draft or conversation can be edited.
 export function hideModel(): void {
+  previewLevel = null;
   menu.hidePopover();
-  menu.classList.remove("draft-open");
   trigger.setAttribute("aria-expanded", "false");
   mode = "conv";
   conv = null;
   showContextTokens(null);
-  compactHome.appendChild(row);
-  controls?.classList.remove("on");
   row.classList.remove("on");
 }
 
 export function showConversationModel(c: Conversation | null): void {
-  if (conv?.id !== c?.id) menu.hidePopover();
-  menu.classList.remove("draft-open");
-  trigger.setAttribute("aria-expanded", String(menu.matches(":popover-open")));
-  const show = !!c;
-  if (row.parentElement !== compactHome) compactHome.appendChild(row);
-  controls?.classList.toggle("on", show);
-  row.classList.toggle("on", show);
-  showContextTokens(show ? c : null);
+  if (conv?.id !== c?.id) {
+    previewLevel = null;
+    touchStart = null;
+    menu.hidePopover();
+  }
+  trigger.setAttribute("aria-expanded", String(pickerOpen()));
+  row.classList.toggle("on", !!c);
+  showContextTokens(c);
   mode = "conv";
   conv = c || null;
   if (c) useLadderOf(parseConversationId(c.id).label);
   render();
-  if (show && !ladder) void fetchLadder();
-}
-
-// The new-agent page reveals the slider box inline under its trigger. True only
-// while the shared row sits in the draft host; the mixed-generation fallback
-// (no host) keeps popover behaviour in the composer footer.
-function draftInline(): boolean {
-  return mode === "draft" && row.parentElement?.id === "draft-model-host";
+  if (c && !ladder) void fetchLadder();
 }
 
 function pickerOpen(): boolean {
-  return draftInline()
-    ? menu.classList.contains("draft-open")
-    : menu.matches(":popover-open");
+  return menu.matches(":popover-open");
 }
 
-function closeDraftMenu(): void {
-  menu.classList.remove("draft-open");
-  trigger.setAttribute("aria-expanded", "false");
-  render();
+export function dismissEffortMenu(): boolean {
+  if (!pickerOpen()) return false;
+  menu.hidePopover();
+  return true;
 }
 
 export function openEffortMenu(): void {
   if (!row.classList.contains("on")) return;
-  // Invariant: The ladder file may have changed out-of-band (a direct file edit
-  // dispatches no event): revalidate on every open and repaint when the load
-  // lands, so the box and the trigger text track the file.
-  void fetchLadder();
-  loadCatalog();
-  if (draftInline()) {
-    menu.classList.add("draft-open");
-    trigger.setAttribute("aria-expanded", "true");
-    menu.focus();
-    return;
-  }
-  if (!menu.matches(":popover-open")) {
+  if (!pickerOpen()) {
     render();
     menu.showPopover();
   }
   menu.focus();
 }
 
-trigger.addEventListener("click", (event) => {
-  if (!draftInline()) return;
-  event.preventDefault();
-  if (pickerOpen()) {
-    closeDraftMenu();
-    trigger.focus();
-  } else {
-    openEffortMenu();
-  }
-});
+let pickerInvoker = trigger;
+let keepComposerFocus = false;
 
-menu.addEventListener("toggle", () => {
-  const open = menu.matches(":popover-open");
-  trigger.setAttribute("aria-expanded", String(open));
-  if (!open) {
-    if (mode === "draft" || conv) render();
-    return;
-  }
-  loadCatalog();
+export function effortMenuInvoker(): HTMLButtonElement {
+  return pickerInvoker.hidden ? trigger : pickerInvoker;
+}
+
+for (const invoker of [trigger, $<HTMLButtonElement>("#safety-warning")]) {
+  invoker?.addEventListener("click", (event) => {
+    if (pickerOpen()) return;
+    pickerInvoker = invoker;
+    keepComposerFocus = event.detail !== 0 && phoneComposerFocused();
+  });
+}
+
+function positionMenu(): void {
   const rect = trigger.getBoundingClientRect();
-  const card = trigger.closest("#composer-shell");
-  const top = card?.getBoundingClientRect().top ?? rect.top;
-  const above = !!card || rect.top > innerHeight / 2;
+  const inComposer = Boolean(trigger.closest("#composer-card"));
+  const composerTop = $("#composer")!.getBoundingClientRect().top;
+  const above = inComposer || rect.top > innerHeight / 2;
+  const top =
+    inComposer && composerTop >= menu.scrollHeight + 24
+      ? composerTop
+      : rect.top;
   menu.style.maxHeight = `${Math.max(0, (above ? top : innerHeight - rect.bottom) - 20)}px`;
   menu.style.left = `${Math.max(12, Math.min(rect.left + rect.width / 2 - menu.offsetWidth / 2, innerWidth - menu.offsetWidth - 12))}px`;
   menu.style.top = above ? "auto" : `${rect.bottom + 8}px`;
   menu.style.bottom = above ? `${innerHeight - top + 8}px` : "auto";
-  menu.focus();
+}
+
+menu.addEventListener("beforetoggle", (event) => {
+  previewLevel = null;
+  touchStart = null;
+  if (event instanceof ToggleEvent && event.newState === "open") {
+    loadCatalog();
+    paintSlider(!!conv && saving.has(conv.id));
+    // Direct edits to the ladder file do not dispatch a change event.
+    void fetchLadder();
+  }
+});
+
+menu.addEventListener("toggle", () => {
+  const open = pickerOpen();
+  trigger.setAttribute("aria-expanded", String(open));
+  if (!open) {
+    keepComposerFocus = false;
+    pickerInvoker = trigger;
+    if (mode === "draft" || conv) render();
+    return;
+  }
+  positionMenu();
+  if (!keepComposerFocus) menu.focus({ preventScroll: true });
 });
 
 menu.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     event.preventDefault();
     event.stopPropagation();
-    if (draftInline()) closeDraftMenu();
-    else menu.hidePopover();
-    trigger.focus();
+    effortMenuInvoker().focus({ preventScroll: true });
+    dismissEffortMenu();
     return;
   }
   if (
@@ -787,25 +811,47 @@ menu.addEventListener("keydown", (event) => {
 
 range.addEventListener("input", () => {
   if (range.disabled) return;
-  sliderBox.classList.remove("legacy");
-  syncPreview();
+  previewLevel = levelOf(range.value, defaultLevel());
+  paintSlider(false);
 });
 
-range.addEventListener("change", async () => {
-  if (range.disabled) {
-    render();
-    return;
-  }
-  const level = levelOf(range.value, NaN as unknown as number);
-  if (!EFFORT_LEVELS.includes(level as EffortLevel)) {
-    render();
-    return;
-  }
+function reselectLevel(): void {
+  if (mode === "conv" && pickerOpen() && !range.disabled)
+    range.dispatchEvent(new Event("change", { bubbles: true }));
+}
+range.addEventListener("pointerdown", (event) => {
+  if (event.pointerType === "touch" && event.isPrimary)
+    touchStart = { pointerId: event.pointerId, value: range.value };
+});
+range.addEventListener("pointercancel", (event) => {
+  if (event.pointerId === touchStart?.pointerId) touchStart = null;
+});
+range.addEventListener("pointerup", (event) => {
+  if (event.pointerId !== touchStart?.pointerId) return;
+  const unchanged = range.value === touchStart.value;
+  touchStart = null;
+  // Invariant: Native touch emits change for a changed stop, but may emit
+  // neither change nor click for an unchanged stop.
+  if (unchanged) reselectLevel();
+});
+range.addEventListener("click", (event) => {
+  if (!(event instanceof PointerEvent) || event.pointerType !== "touch")
+    reselectLevel();
+});
+range.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  range.dispatchEvent(new Event("change", { bubbles: true }));
+});
+
+async function chooseModel(model: string, effort: string): Promise<void> {
+  previewLevel = null;
+  const level = ladderLevelFor(model, effort);
   if (mode === "draft") {
     if (state.draft && !state.draft.creator) {
-      state.draft.level = level as EffortLevel;
-      state.draft.model = null;
-      state.draft.effort = undefined;
+      state.draft.model = model;
+      state.draft.effort = effort;
+      state.draft.level = level;
     }
     render();
     return;
@@ -815,56 +861,78 @@ range.addEventListener("change", async () => {
     return;
   }
   const target = conv;
-  const previous = selectedLevel(target);
-  if (level === previous && !isLegacyLevel(target.level) && !explicitChoice()) {
-    render();
-    return;
-  }
-  await saveChoice(target, { level }, pendingForLevel(level as EffortLevel));
-});
-
-/** Pick a listed model and reasoning for the draft or the shown agent. */
-async function choose(model: string, effort: string): Promise<void> {
-  if (mode === "draft") {
-    const draft = state.draft;
-    if (!draft || draft.creator) return;
-    draft.model = model;
-    draft.effort = effort;
-    draft.level = null;
-    render();
-    return;
-  }
-  if (!conv || saving.has(conv.id)) return;
-  const level = ladderLevelFor(model, effort);
-  await saveChoice(
-    conv,
-    { model, effort },
-    { model, effort, ...(level === null ? {} : { level }) },
-  );
-}
-
-/** Record the next model choice for an agent, reverting if it is refused. */
-async function saveChoice(
-  target: Conversation,
-  body: Record<string, unknown>,
-  optimistic: PendingModel,
-): Promise<void> {
-  const previousPending = target.pending_model
-    ? { ...target.pending_model }
-    : null;
-  // Invariant: Paint the choice immediately. The stored level remains untouched
-  // until a composer message is admitted; the pending value also survives a
-  // refresh.
-  target.pending_model = optimistic;
-  if (state.currentConv?.id === target.id) {
-    state.currentConv.pending_model = optimistic;
-  }
-  saving.add(target.id);
+  const optimistic: PendingModel = { model, effort, level };
+  saving.set(target.id, optimistic);
   render();
   try {
     const r = await backendFor(target.id).jpost(
       "/api/conversations/" + target.id + "/model",
-      body,
+      {
+        model,
+        effort,
+        level,
+      },
+    );
+    if (!r.ok) throw new Error(await r.text().catch(() => "switch failed"));
+    const data = (await r.json()) as {
+      model?: string;
+      effort?: string;
+      level?: number | null;
+      pending_model?: PendingModel;
+    };
+    const accepted = data.pending_model || {
+      model: data.model || optimistic.model,
+      effort: data.effort ?? effort,
+      level: data.level ?? level,
+    };
+    target.pending_model = accepted;
+    if (conv?.id === target.id) conv.pending_model = accepted;
+    if (state.currentConv?.id === target.id) {
+      state.currentConv.pending_model = accepted;
+    }
+  } catch {
+  } finally {
+    saving.delete(target.id);
+    if (mode === "conv" && conv?.id === target.id) render();
+  }
+}
+
+range.addEventListener("change", async () => {
+  if (range.disabled) {
+    render();
+    return;
+  }
+  const level = range.valueAsNumber;
+  if (!isEffortLevel(level)) {
+    render();
+    return;
+  }
+  previewLevel = null;
+  if (mode === "draft") {
+    if (state.draft && !state.draft.creator) {
+      state.draft.model = undefined;
+      state.draft.effort = undefined;
+      state.draft.level = level;
+    }
+    render();
+    return;
+  }
+  if (!conv || saving.has(conv.id)) {
+    render();
+    return;
+  }
+  const target = conv;
+  // Invariant: In-flight choices are keyed by agent so a refreshed snapshot
+  // cannot erase the preview. Only the accepted choice updates the snapshot.
+  const optimistic = pendingForLevel(level);
+  saving.set(target.id, optimistic);
+  render();
+  try {
+    const r = await backendFor(target.id).jpost(
+      "/api/conversations/" + target.id + "/model",
+      {
+        level,
+      },
     );
     if (!r.ok) throw new Error(await r.text().catch(() => "switch failed"));
     const data = (await r.json()) as {
@@ -876,44 +944,62 @@ async function saveChoice(
     const accepted = data.pending_model || {
       model: data.model || optimistic.model,
       effort: data.effort,
-      level: data.level ?? optimistic.level,
+      level: data.level ?? level,
     };
     target.pending_model = accepted;
+    if (conv?.id === target.id) conv.pending_model = accepted;
     if (state.currentConv?.id === target.id) {
       state.currentConv.pending_model = accepted;
     }
   } catch {
-    target.pending_model = previousPending;
-    if (state.currentConv?.id === target.id) {
-      state.currentConv.pending_model = previousPending;
-    }
   } finally {
     saving.delete(target.id);
-    // Invariant: The global control may now belong to another agent. Repaint
-    // only when it still shows the switch target.
-    if (mode === "conv" && conv === target) render();
+    // Invariant: Refresh may replace the object, but only the same agent
+    // still owns the visible switch.
+    if (mode === "conv" && conv?.id === target.id) render();
   }
-}
+});
 
 window.addEventListener("online", () => fetchLadder());
 window.addEventListener("recurse-auth-changed", () => {
   ladder = null;
+  catalog = null;
+  shownIds = null;
+  menuCache = null;
+  catalogLevels = null;
+  listed = null;
+  listRequested = false;
   loadFailed = false;
-  catalogRequested = false;
-  if (catalog) loadCatalog();
+  render();
+  void fetchLadder();
+});
+window.addEventListener("recurse-ladder-changed", () => {
+  ladder = null;
+  catalog = null;
+  shownIds = null;
+  menuCache = null;
+  catalogLevels = null;
+  listed = null;
+  listRequested = false;
+  loadFailed = false;
   render();
   void fetchLadder();
 });
 window.addEventListener("recurse-model-menu-changed", () => {
-  catalogRequested = false;
-  if (catalog) loadCatalog();
+  catalog = null;
+  shownIds = null;
+  menuCache = null;
+  listed = null;
+  listRequested = false;
+  render();
+  if (pickerOpen()) loadCatalog();
 });
 // Revalidates every 10s; skips hidden tabs and active/focused previews.
 const LADDER_REFRESH_MS = 10_000;
 setInterval(() => {
   if (document.hidden || embeddedFrameHidden()) return;
   if (document.activeElement === range) return;
-  if (menu.matches(":popover-open")) return;
+  if (pickerOpen()) return;
   void fetchLadder();
 }, LADDER_REFRESH_MS);
 fetchLadder();

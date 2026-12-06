@@ -1,5 +1,7 @@
-// SSE transport for focused views and tree change notices. Reads are
-// serialized and coalesced; a slow client holds at most one unread frame.
+// SSE for focused views and tree notices: serialized, coalesced reads (one
+// unread frame per slow client). Visible streams heartbeat so stalls reconnect;
+// hidden tabs close theirs. A `viewing=true` stream (conversations.ts)
+// suppresses agent-finished pushes for that conversation.
 import { HttpError } from "./router";
 
 type Read = (cursor: string | null) => Promise<readonly [number, Uint8Array]>;
@@ -10,12 +12,14 @@ async function streamEvents(
   subscribe: (wake: () => void) => () => void,
   signal: AbortSignal,
   coalesceMs: number,
+  maxAgeMs: number,
 ): Promise<readonly [number, ReadableStream<Uint8Array> | null]> {
   let dirty = false;
   let closed = false;
   let reading = false;
   let active = false;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
   let retryFiles: ReturnType<typeof setTimeout> | undefined;
   let retryDelay = 5000;
   let scheduled: ReturnType<typeof setTimeout> | undefined;
@@ -26,6 +30,7 @@ async function streamEvents(
     if (closed) return;
     closed = true;
     clearTimeout(heartbeat);
+    clearTimeout(expiry);
     clearTimeout(retryFiles);
     clearTimeout(scheduled);
     unsubscribe();
@@ -121,6 +126,8 @@ async function streamEvents(
   });
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) abort();
+  // Invariant: An abandoned request never reads, so it acknowledges nothing.
+  if (closed) return [499, null];
   let initial: readonly [number, Uint8Array];
   try {
     initial = await read(cursor);
@@ -138,6 +145,7 @@ async function streamEvents(
     start(value) {
       controller = value;
       value.enqueue(initial[1]);
+      if (maxAgeMs > 0) expiry = setTimeout(abort, maxAgeMs);
       if (dirty) schedule();
     },
     pull() {
@@ -157,13 +165,18 @@ export async function conversationEvents(
   subscribe: ((wake: () => void) => () => void) | null,
   signal: AbortSignal,
   coalesceMs = 150,
+  maxAgeMs = 0,
 ): Promise<Response> {
   const [status, body] = subscribe
-    ? await streamEvents(cursor, read, subscribe, signal, coalesceMs)
+    ? await streamEvents(cursor, read, subscribe, signal, coalesceMs, maxAgeMs)
     : await read(cursor);
   if (status !== 200 || !body) throw new HttpError(status);
+  // Invariant: Streams close their connection: Chromium otherwise keeps an
+  // aborted stream open up to 5 s to drain it, and the server keeps counting
+  // a viewer who left (specs/tla/conversation/ConversationRun.tla).
   return new Response(body as ConstructorParameters<typeof Response>[0], {
     headers: {
+      ...(subscribe ? { connection: "close" } : {}),
       "cache-control": "no-store",
       "x-accel-buffering": "no",
       ...(!subscribe

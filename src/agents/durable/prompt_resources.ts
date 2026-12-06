@@ -16,7 +16,7 @@ import {
   RECURSE_SETTINGS_SKILL,
   skillPathsForWorkdir,
 } from "../../coding_backend/skills";
-import { slowSpan } from "../../observability/slow_span";
+import { slowSpan } from "../../observability/slow-span";
 
 export interface PromptResources {
   contextFiles: Array<{ path: string; content: string }>;
@@ -93,6 +93,14 @@ async function expandContextImports(
   return output;
 }
 
+/** Resolve project instructions and Markdown imports used in prompts. */
+async function loadPromptContextFiles(cwd: string, agentDir: string) {
+  return expandContextImports(
+    loadProjectContextFiles({ cwd, agentDir }),
+    agentDir,
+  );
+}
+
 export async function loadPromptResources(
   cwd: string,
   agentDir: string,
@@ -100,10 +108,7 @@ export async function loadPromptResources(
   home?: string,
 ): Promise<PromptResources> {
   return {
-    contextFiles: await expandContextImports(
-      loadProjectContextFiles({ cwd, agentDir }),
-      agentDir,
-    ),
+    contextFiles: await loadPromptContextFiles(cwd, agentDir),
     skills: loadSkills({
       cwd,
       agentDir,

@@ -1,13 +1,16 @@
-import type { BrowserTest } from "./common";
+import type { BrowserTest } from "./harness";
 import { browserArguments, runBrowserGroups } from "./parallel";
 import { tests as remoteSidebar } from "./test_remote_sidebar";
 import { tests as sidebar } from "./test_sidebar";
+import { tests as sidebarTags } from "./test_sidebar_tags";
+import { tests as unreadSidebar } from "./test_unread_sidebar";
 import { tests as themes } from "./test_themes";
 import { tests as layoutWait } from "./test_layout_wait";
 import { tests as changes } from "./test_changes_expand";
 import { tests as header } from "./test_header";
 import { tests as activeAgents } from "./test_active_agents";
 import { tests as paneChrome } from "./test_pane_chrome";
+import { tests as dockLayout } from "./test_dock_layout";
 import { tests as paneHotkeys } from "./test_pane_hotkeys";
 import { tests as panePowerbar } from "./test_pane_powerbar";
 import { tests as commentRefresh } from "./test_comment_refresh";
@@ -17,28 +20,53 @@ import { tests as prReferences } from "./test_pr_references";
 import { tests as compact } from "./test_compact_rows";
 import { tests as failed } from "./test_failed_send_hold";
 import { tests as hold } from "./test_hold_confirm";
+import { tests as stopConfirm } from "./test_stop_confirm";
 import { tests as recovery } from "./test_recovery";
 import { tests as wake } from "./test_wake";
 import { tests as settings } from "./test_settings";
+import { tests as settingsEffortLevels } from "./test_settings_effort_levels";
+import { tests as settingsSignIn } from "./test_settings_sign_in";
+import { tests as twoFactor } from "./test_two_factor";
+import { tests as notifications } from "./test_notification_clicks";
 import { tests as remotes } from "./test_remotes";
 import { tests as settingsSync } from "./test_settings_sync";
+import { tests as settingsUpdates } from "./test_settings_updates";
+import { tests as settingsSubpages } from "./test_settings_subpages";
 import { tests as mcpSettings } from "./test_mcp_settings";
 import { tests as composer } from "./test_composer";
+import { tests as composerEffort } from "./test_composer_effort";
 import { tests as safety } from "./test_safety";
 import { tests as newAgentFocus } from "./test_new_agent_focus";
+import { tests as agentNavigation } from "./test_agent_navigation";
 import { tests as conversationTitle } from "./test_conversation_title";
+import { tests as firstLoad } from "./test_first_load";
 import { tests as mobileLayout } from "./test_mobile_layout";
+import { tests as touchFeedback } from "./test_touch_feedback";
 import { tests as panesArtifacts } from "./test_panes_artifacts";
-import { tests as panesFiles } from "./test_panes_files";
+import { tests as artifactUpdates } from "./test_artifact_updates";
+import { tests as artifactVisit } from "./test_artifact_visit";
+import { tests as artifactAppState } from "./test_artifact_app_state";
+import { tests as artifactComments } from "./test_artifact_comments";
+import { tests as artifactImageComments } from "./test_artifact_image_comments";
+import { tests as files } from "./test_files";
+import { tests as filesNavigation } from "./test_files_navigation";
+import { tests as filesViewers } from "./test_files_viewers";
+import { tests as filesDocuments } from "./test_files_documents";
+import { tests as filesComments } from "./test_files_comments";
+import { tests as explorer } from "./test_explorer";
+import { tests as fileEdit } from "./test_file_edit";
+import { tests as remoteExplorer } from "./test_remote_explorer";
 import { tests as visibleAttachments } from "./test_visible_attachments";
 import { tests as lineComments } from "./test_line_comments";
 import { tests as selectionComments } from "./test_selection_comments";
 import { tests as longSelection } from "./test_long_selection";
 import { tests as platformCommands } from "./test_platform_commands";
 import { tests as sideHistory } from "./test_side_history";
+import { tests as sideCard } from "./test_side_card";
 import { tests as waitingTakeover } from "./test_waiting_takeover";
 import { tests as steers } from "./test_steers";
 import { tests as turns } from "./test_turns";
+import { tests as focusedSettle } from "./test_focused_settle";
 import { tests as thread } from "./test_thread";
 import { tests as threadFocus } from "./test_thread_focus";
 import { tests as messageMarkdown } from "./test_message_markdown";
@@ -50,19 +78,20 @@ import { tests as providerReplay } from "./test_provider_replay";
 import { tests as imageSwipe } from "./test_image_swipe";
 import { tests as threadEdges } from "./test_thread_edges";
 import { tests as durable } from "./test_durable";
+import { tests as thinking } from "./test_thinking";
 import { tests as liveTools } from "./test_live_tools";
 import { tests as artifactCheck } from "./test_artifact_check";
-import { tests as explorer } from "./test_explorer";
 
 export const groups: Array<[string, BrowserTest[]]> = [
-  ["sidebar", sidebar],
+  ["sidebar", [...sidebar, ...unreadSidebar]],
+  ["sidebar-tags", sidebarTags],
   ["remote-sidebar", remoteSidebar],
   ["themes", themes],
   ["layout-wait", layoutWait],
   ["header", header],
   ["active-agents", activeAgents],
   ["pane-chrome", paneChrome],
-  ["pane-hotkeys", paneHotkeys],
+  ["pane-hotkeys", [...dockLayout, ...paneHotkeys]],
   ["pane-powerbar", panePowerbar],
   ["changes-expand", changes],
   ["comment-refresh", commentRefresh],
@@ -71,27 +100,49 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["pr-references", prReferences],
   ["compact-rows", compact],
   ["failed-send-hold", failed],
-  ["hold-confirm", hold],
+  ["hold-confirm", [...hold, ...stopConfirm]],
   ["recovery", recovery],
   ["wake", wake],
   ["settings", settings],
+  ["settings-effort-levels", settingsEffortLevels],
+  ["settings-sign-in", settingsSignIn],
+  ["two-factor", twoFactor],
+  ["notifications", notifications],
   ["remotes", remotes],
   ["settings-sync", settingsSync],
+  ["settings-updates", settingsUpdates],
+  ["settings-subpages", settingsSubpages],
   ["mcp-settings", mcpSettings],
-  ["composer", composer],
+  ["composer", [...composer, ...composerEffort]],
   ["safety", safety],
-  ["new-agent-focus", newAgentFocus],
+  ["new-agent-focus", [...newAgentFocus, ...agentNavigation]],
   ["conversation-title", conversationTitle],
-  ["mobile-layout", mobileLayout],
-  ["panes-artifacts", panesArtifacts],
-  ["panes-files", panesFiles],
+  ["first-load", firstLoad],
+  ["mobile-layout", [...mobileLayout, ...touchFeedback]],
+  [
+    "panes-artifacts",
+    [
+      ...panesArtifacts,
+      ...artifactUpdates,
+      ...artifactVisit,
+      ...artifactAppState,
+    ],
+  ],
+  ["artifact-comments", [...artifactImageComments, ...artifactComments]],
+  ["files", [...files, ...filesNavigation]],
+  ["files-viewers", [...filesViewers, ...filesDocuments]],
+  ["files-comments", filesComments],
+  ["explorer", explorer],
+  ["file-edit", fileEdit],
+  ["remote-explorer", remoteExplorer],
   ["visible-attachments", visibleAttachments],
   ["line-comments", lineComments],
   ["selection-comments", [...selectionComments, ...longSelection]],
-  ["platform-commands", [...platformCommands, ...sideHistory]],
+  ["platform-commands", [...platformCommands, ...sideHistory, ...sideCard]],
   ["waiting-takeover", waitingTakeover],
   ["steers", steers],
   ["turns", turns],
+  ["focused-settle", focusedSettle],
   ["thread", thread],
   ["thread-focus", threadFocus],
   ["message-markdown", messageMarkdown],
@@ -101,14 +152,20 @@ export const groups: Array<[string, BrowserTest[]]> = [
   ["image-swipe", imageSwipe],
   ["thread-edges", threadEdges],
   ["durable", durable],
+  ["thinking", thinking],
   ["model-response", modelResponse],
   ["provider-replay", providerReplay],
   ["live-tools", liveTools],
   ["artifact-check", artifactCheck],
-  ["explorer", explorer],
 ];
 if (import.meta.main) {
-  const { workers, names } = browserArguments(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(`Usage: bun tests/mobile_browser/index.ts [--workers N] [group ...]
+  RECURSE_BROWSER_SCREENSHOT_DIR=<directory> saves opt-in PNGs from supported tests.`);
+    process.exit(0);
+  }
+  const { workers, names } = browserArguments(args);
   const unknown = names.filter(
     (name) => !groups.some(([label]) => label === name),
   );

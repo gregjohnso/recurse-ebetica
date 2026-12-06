@@ -1,11 +1,12 @@
 // Reap checks topology/pins under lease, persists intent, quiesces outside.
-// Gate processes; retire files before agent databases, legacy before detach.
-// Blocked members keep rows for retry; memory detach is await-free.
-// Cancellation propagates unparked; durable fences replay at startup.
+// Processes and legacy files retire before databases and await-free detach.
+// Blocked members retry; cancellation propagates; durable fences replay.
+// Archive diagnostics allow native codes only, never exception text or paths.
 import { createHash } from "node:crypto";
 import { readdir, stat, unlink } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { AGENT_TEMP_KEY_RE } from "../../config";
+import { constants } from "node:os";
+import { AGENT_TEMP_KEY_RE } from "../../state_paths";
 import {
   ERROR,
   INFO,
@@ -18,38 +19,41 @@ import {
   MAX_REPORTED_PROCESSES,
   type ProcessBlocker,
 } from "../../process_lifecycle";
-import { retireAll } from "../../utils/trash_sweep";
+import { retireAll } from "../../utils/trash-sweep";
 import {
   Cancelled,
   abortable,
   checkAbort,
   type TaskSet,
 } from "../../utils/tasks";
-import type {
-  ConversationRecord,
-  ConversationStore,
-  ConversationStoreHooks,
-} from "../conversation_store";
-import { ServiceStorageUnavailable, activeRunId } from "../conversation_store";
-import { TreeLifecycleBusy, type TreeLifecycle } from "../mutation_guard";
+import {
+  ServiceStorageUnavailable,
+  activeRunId,
+  type ConversationRecord,
+  type ConversationStore,
+  type ServiceBindings,
+} from "../storage";
+import { TreeLifecycleBusy, type TreeLifecycle } from "../lifecycle";
+import { modelStep } from "../../utils";
 import {
   attemptOf,
   pySlice,
   type DeferredReaps,
   type ReapRequest,
-} from "../retry_schedule";
+} from "../lifecycle/retry";
 import {
   KeyError,
   type AgentNode,
   type NodeStore,
 } from "../runtime/agent_node";
 import type { AgentNodes } from "../runtime/agent_nodes";
+import type { ConfigActions } from "../runtime/config_actions";
 import type { CropOperation } from "../runtime/attachments/crop";
 
 /** Seconds one agent-store close may take inside a reap. */
-export const STORE_CLOSE_TIMEOUT = 10.0;
+const STORE_CLOSE_TIMEOUT = 10.0;
 /** Rescans of a mutating topology before the subtree parks as unstable. */
-export const REAP_RESCAN_BOUND = 3;
+const REAP_RESCAN_BOUND = 3;
 
 const TEMP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const NEVER = new AbortController().signal;
@@ -62,12 +66,12 @@ export type DoomedScan = [
 ];
 
 /** Python's RuntimeError, so logs and park reasons name the same class. */
-export class RuntimeError extends Error {
+class RuntimeError extends Error {
   override name = "RuntimeError";
 }
 
 /** The root conversation store failed to retire (Python RuntimeError). */
-export class ReapRootRetireFailed extends RuntimeError {}
+class ReapRootRetireFailed extends RuntimeError {}
 
 type SessionTuple = [ConversationRecord, Set<string>, Set<string>];
 type TempEntry = [string, string | null];
@@ -78,7 +82,7 @@ type MemberOutcome = [
   temp: TempEntry,
 ];
 
-export interface ReapPaths {
+interface ReapPaths {
   /** MSG_DIR: per-conversation ledger residue. */
   msgDir: string;
   /** TRASH_DIR. */
@@ -89,7 +93,7 @@ export interface ReapPaths {
   reviewerJournalRoot: string;
 }
 
-export interface ReapErrors {
+interface ReapErrors {
   ProcessCleanupPending: new (message: string) => Error;
   TakenOverReapBlocked: new (cid: string, title?: string | null) => Error;
 }
@@ -102,15 +106,19 @@ export interface ReapDeps {
     | "save"
     | "convRowExists"
     | "discardConvProjection"
-    | "unbindExternalKey"
-    | "unbindServiceConversation"
-    | "withPermanentDeleteStateGuard"
+    | "endRecordWrites"
+  >;
+  configActions: Pick<ConfigActions, "withConfigurationMetadataGuard">;
+  serviceBindings: Pick<
+    ServiceBindings,
+    "unbindExternalKey" | "unbindServiceConversation"
   >;
   nodes: Pick<
     AgentNodes<AgentNode, NodeStore>,
     "existing" | "node" | "dropNode"
   >;
-  lifecycle: Pick<TreeLifecycle, "guardAsync">;
+  lifecycle: Pick<TreeLifecycle, "guardAsync"> &
+    Partial<Pick<TreeLifecycle, "modelTree">>;
   /** agent_tree's reap reads (PR8). */
   tree: {
     /** May be async. */
@@ -181,17 +189,18 @@ export interface ReapDeps {
     cid: string,
     content: string,
     options: {
-      start?: boolean;
+      requestLegacyRun?: boolean;
       source?: string;
       origin?: string;
       messageId?: string;
+      nextTurnOnly?: boolean;
     },
   ): Promise<string | null>;
   /** SupervisorDelivery.deliverUpward. */
   deliverUpward(
     conv: ConversationRecord,
     content: string,
-    options: { source?: string; start?: boolean },
+    options: { source?: string; requestLegacyRun?: boolean },
   ): Promise<boolean>;
   paths: ReapPaths;
   log: RuntimeLogger;
@@ -293,23 +302,22 @@ const RETIRE_STAGES: ReadonlyArray<[string, string]> = [
   ["pi session retirement failed", "pi_session_retirement_failed"],
 ];
 
-/** The parked reason for a failed live archive: its error code, and for
- * EXDEV what the operator must fix. */
-function liveArchiveFailure(exc: unknown, code: string | null): string {
+/** A bounded archive failure without exception text or filesystem paths. */
+function liveArchiveFailure(code: string | null): string {
   if (code === "EXDEV")
-    return "live-archive failed: EXDEV, the data directory's storage refused to rename a folder; deletion resumes when folder renames work again";
-  return `live-archive failed: ${code ?? (exc instanceof Error ? exc.name : typeof exc)}`;
+    return "live-archive failed: EXDEV, storage refused a folder rename or file link; deletion resumes when storage allows it";
+  return code ? `live-archive failed: ${code}` : "live-archive failed";
 }
 
 /** A safe stage label for a failed retirement diagnostic. */
-export function retireReasonCode(reason: string): string {
+function retireReasonCode(reason: string): string {
   for (const [prefix, code] of RETIRE_STAGES)
     if (reason === prefix || reason.startsWith(prefix + ":")) return code;
   return "retirement_failed";
 }
 
 /** The parent notice for a completed subtree deletion. */
-export function deletionNotice(
+function deletionNotice(
   cid: string,
   root: ConversationRecord,
   deleted: readonly string[],
@@ -351,7 +359,7 @@ function pyStr(value: unknown): string {
 }
 
 /** The idle-stop row text, or null when nothing is reported. */
-export function stopProcessesMessage(
+function stopProcessesMessage(
   stopped: number,
   pending: number,
   convStatus: string | null,
@@ -370,6 +378,8 @@ export function stopProcessesMessage(
 export class SupervisorReap {
   /** In-flight idle-stop completions by cid/stopId (O(live intents)). */
   private readonly stopActive = new Set<string>();
+  /** Reaps started, numbering each reap as the AgentTree trace's job `j`. */
+  private reapJobs = 0;
 
   constructor(private readonly deps: ReapDeps) {}
 
@@ -425,7 +435,7 @@ export class SupervisorReap {
     await this.deps.retireToolDetails(d);
     await this.deps.pruneArtifactOwner?.(d);
     await this.retireReviewerJournal(d);
-    await this.deps.conversations.unbindServiceConversation(d);
+    await this.deps.serviceBindings.unbindServiceConversation(d);
     await this.retireLedgerResidue(d);
     await this.unlinkLockFiles(d);
   }
@@ -440,7 +450,7 @@ export class SupervisorReap {
     const key = conv.external_key;
     if (typeof principal === "string" && typeof key === "string") {
       try {
-        await this.deps.conversations.unbindExternalKey(principal, key, d);
+        await this.deps.serviceBindings.unbindExternalKey(principal, key, d);
       } catch (exc) {
         if (exc instanceof ServiceStorageUnavailable || isSystemError(exc))
           return `external key unbind failed: ${(exc as Error).message}`;
@@ -448,7 +458,7 @@ export class SupervisorReap {
       }
     }
     try {
-      await this.deps.conversations.unbindServiceConversation(d);
+      await this.deps.serviceBindings.unbindServiceConversation(d);
     } catch (exc) {
       if (isSystemError(exc))
         return `service unbind failed: ${(exc as Error).message}`;
@@ -486,9 +496,9 @@ export class SupervisorReap {
     protectedFiles: Set<string>,
     requestedBy: string | null,
   ): Promise<MemberOutcome> {
-    const { conversations, agentStore } = this.deps;
+    const { conversations, agentStore, configActions } = this.deps;
     try {
-      const outcome = await conversations.withPermanentDeleteStateGuard(
+      const outcome = await configActions.withConfigurationMetadataGuard(
         d,
         async (titleToken): Promise<MemberOutcome> => {
           const conv = conversations.load(d, { withPending: false });
@@ -516,15 +526,20 @@ export class SupervisorReap {
             );
           } catch (exc) {
             if (exc instanceof Cancelled) throw exc;
-            const code = isSystemError(exc)
-              ? (exc as NodeJS.ErrnoException).code!
-              : null;
-            logException(this.deps.log, "live_archive_failed", exc, {
+            const candidate = (exc as NodeJS.ErrnoException | null)?.code;
+            const code =
+              typeof candidate === "string" &&
+              Object.hasOwn(constants.errno, candidate)
+                ? candidate
+                : null;
+            logEvent(this.deps.log, ERROR, "live_archive_failed", {
               conversation_id: d,
-              level: ERROR,
-              fields: code === null ? {} : { error_code: code },
+              fields: {
+                error_code: code ?? "unknown",
+                error_type: exc instanceof Error ? "Error" : typeof exc,
+              },
             });
-            return [false, liveArchiveFailure(exc, code), null, tempEntry];
+            return [false, liveArchiveFailure(code), null, tempEntry];
           }
           if (!archived) return [false, "live-archive failed", null, tempEntry];
           if (!truthy(conv.reap_deferred)) conv.reap_retry_attempt = 0;
@@ -562,6 +577,9 @@ export class SupervisorReap {
             return [false, releaseFailure, null, tempEntry];
           if (!(await this.retireAgentStoreFiles(d)))
             return [false, "agent database retirement failed", null, tempEntry];
+          // Invariant: Guard-free writers stop before the forgotten agent
+          // database could be recreated by a write.
+          conversations.endRecordWrites(d);
           agentStore.forget(d);
           await this.deps.retireToolDetails(d);
           await this.retireReviewerJournal(d);
@@ -582,18 +600,23 @@ export class SupervisorReap {
     }
   }
 
-  /** Revalidate the pre-scan and fence the subtree. Fenced data or null. */
+  /**
+   * Revalidate the pre-scan, fence the subtree and persist its deletion
+   * intent. Fenced data, with the archive date when the root exists, or null.
+   */
   async reapFence(
     cid: string,
     scan: DoomedScan,
     req: ReapRequest,
     signal: AbortSignal = NEVER,
+    job = 0,
   ): Promise<
     | [
         string[],
         Set<string>,
         Set<string>,
         ConversationRecord | null,
+        string | null,
         string | null,
       ]
     | null
@@ -604,10 +627,14 @@ export class SupervisorReap {
       const fencedOut = await this.deps.lifecycle.guardAsync(
         "supervisor.reap",
         cid,
-        async () => {
+        async (token) => {
           checkAbort(signal);
+          const fence = { params: { p: token.trace?.caller, j: job } };
           const revalidated = tree.revalidateScan(current);
-          if (revalidated === null) return null;
+          if (revalidated === null) {
+            modelStep("AgentTree", "Fence", token.trace?.tree, fence);
+            return null;
+          }
           const [doomed, protectedIds, protectedFiles] = revalidated;
           if (req.by !== null && req.by !== undefined) {
             const blocker = tree.takeoverReapBlocker(doomed);
@@ -625,17 +652,40 @@ export class SupervisorReap {
           const parent = root?.parent;
           const notifyParent =
             root && truthy(parent) ? (parent as string) : null;
-          return [doomed, protectedIds, protectedFiles, root, notifyParent] as [
+          // Invariant: Every fenced member is marked as being deleted before
+          // the lease is released, so no create or move under the lease can
+          // attach an agent to it or move it out of the subtree.
+          const archiveDate =
+            root === null
+              ? null
+              : await fenced(
+                  () => this.admitDeletionIntent(doomed, req.by ?? null),
+                  signal,
+                );
+          modelStep("AgentTree", "Fence", token.trace?.tree, fence);
+          return [
+            doomed,
+            protectedIds,
+            protectedFiles,
+            root,
+            notifyParent,
+            archiveDate,
+          ] as [
             string[],
             Set<string>,
             Set<string>,
             ConversationRecord | null,
             string | null,
+            string | null,
           ];
         },
       );
       if (fencedOut !== null) return fencedOut;
-      current = await tree.doomedScan(cid);
+      const rescan = tree.doomedScan(cid);
+      modelStep("AgentTree", "Scan", this.deps.lifecycle.modelTree, {
+        params: { j: job, a: cid },
+      });
+      current = await rescan;
       checkAbort(signal);
     }
     await deferred.parkDeferredReap(current[1], {
@@ -653,7 +703,7 @@ export class SupervisorReap {
     return null;
   }
 
-  /** Persist the deletion intent before any wait or effect. */
+  /** Persist the deletion intent under the fence's lease, before any wait. */
   async admitDeletionIntent(
     doomed: readonly string[],
     requestedBy: string | null,
@@ -702,6 +752,9 @@ export class SupervisorReap {
     conv.status_reason = reason;
     conv.updated = this.deps.now();
     await this.deps.conversations.save(conv);
+    modelStep("AgentTree", "Stamp", this.deps.lifecycle.modelTree, {
+      params: { a: cid },
+    });
     return { cid, status: "deleting", reason };
   }
 
@@ -787,9 +840,10 @@ export class SupervisorReap {
     if (message === null) return;
     try {
       await this.deps.deliver(cid, message, {
-        start: false,
+        requestLegacyRun: false,
         source: "platform",
         origin: "platform",
+        nextTurnOnly: true,
         messageId: `stop-processes-${stopId}`,
       });
     } catch (exc) {
@@ -827,6 +881,7 @@ export class SupervisorReap {
   detachDeleted(
     doomed: readonly string[],
     deletedIds: readonly string[],
+    job = 0,
   ): string[] {
     const deletedSet = new Set(deletedIds);
     for (const d of doomed) {
@@ -834,6 +889,9 @@ export class SupervisorReap {
       if (!deletedSet.has(d)) continue;
       this.deps.conversations.discardConvProjection(d);
       this.deps.viewCache.drop(d);
+      modelStep("AgentTree", "Retire", this.deps.lifecycle.modelTree, {
+        params: { j: job, d },
+      });
     }
     return doomed.filter((d) => deletedSet.has(d));
   }
@@ -862,6 +920,8 @@ export class SupervisorReap {
     root: ConversationRecord | null;
     archiveDate: string;
     signal?: AbortSignal;
+    /** The reap's AgentTree model job. */
+    job?: number;
   }): Promise<[string[], TempEntry[], SessionTuple[]]> {
     const { cid, doomed, requestedBy, notifyParent, root, archiveDate } = args;
     const signal = args.signal ?? NEVER;
@@ -984,7 +1044,7 @@ export class SupervisorReap {
           `root conversation store failed to retire: ${d} (${reason})`,
         );
     }
-    const deleted = this.detachDeleted(doomed, deletedIds);
+    const deleted = this.detachDeleted(doomed, deletedIds, args.job);
     if (
       notifyParent &&
       notifyParent !== requestedBy &&
@@ -997,7 +1057,7 @@ export class SupervisorReap {
           this.deps.deliverUpward(
             root,
             deletionNotice(cid, root, deleted, sessions),
-            { source: "report", start: false },
+            { source: "report", requestLegacyRun: false },
           ),
         signal,
       );
@@ -1073,26 +1133,33 @@ export class SupervisorReap {
       fields: { requester_id: requester },
     });
     const req: ReapRequest = { cid, by: requestedBy };
-    const scan = await tree.doomedScan(cid);
+    const job = ++this.reapJobs;
+    const scanning = tree.doomedScan(cid);
+    modelStep("AgentTree", "Scan", this.deps.lifecycle.modelTree, {
+      params: { j: job, a: cid },
+    });
+    const scan = await scanning;
     checkAbort(signal);
     if (requestedBy !== null) {
       const blocker = tree.takeoverReapBlocker(scan[1]);
       if (blocker !== null)
         throw new this.deps.errors.TakenOverReapBlocked(...blocker);
     }
-    const fencedOut = await this.reapFence(cid, scan, req, signal);
+    const fencedOut = await this.reapFence(cid, scan, req, signal, job);
     if (fencedOut === null) return [];
-    const [doomed, protectedIds, protectedFiles, root, notifyParent] =
-      fencedOut;
-    if (root === null) {
+    const [
+      doomed,
+      protectedIds,
+      protectedFiles,
+      root,
+      notifyParent,
+      archiveDate,
+    ] = fencedOut;
+    if (root === null || archiveDate === null) {
       await fenced(() => this.retireOrphanFiles(cid), signal);
       agentTemp.markTrashDrainDue();
       return [];
     }
-    const archiveDate = await fenced(
-      () => this.admitDeletionIntent(doomed, requestedBy),
-      signal,
-    );
     let result: [string[], TempEntry[], SessionTuple[]];
     try {
       result = await this.reapRetire({
@@ -1105,6 +1172,7 @@ export class SupervisorReap {
         root,
         archiveDate,
         signal,
+        job,
       });
     } catch (exc) {
       if (
@@ -1242,20 +1310,6 @@ function pyIntStrict(value: unknown): number | null {
   if (typeof value === "string" && /^\s*[+-]?\d+\s*$/.test(value))
     return Number(value.trim());
   return null;
-}
-
-/**
- * The store hooks this PR closes: safeRemoveTempKey (agent_temp) and
- * dropNode (agent_nodes.drop_node).
- */
-export function reapStoreHooks(
-  agentTemp: { safeRemoveTempKey(key: string): Promise<boolean> },
-  nodes: Pick<AgentNodes<AgentNode, NodeStore>, "dropNode">,
-): Pick<ConversationStoreHooks, "safeRemoveTempKey" | "dropNode"> {
-  return {
-    safeRemoveTempKey: (key) => agentTemp.safeRemoveTempKey(key),
-    dropNode: (cid) => nodes.dropNode(cid),
-  };
 }
 
 export function reapTempSeams(inputs: {

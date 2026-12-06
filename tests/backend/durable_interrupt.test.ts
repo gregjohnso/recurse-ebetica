@@ -8,6 +8,7 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai";
 import { DurableHost } from "../../src/agents/durable/host";
+import type { DeliverOptions } from "../../src/agents/supervisor/delivery";
 import {
   registerConversationRoutes,
   type ConversationsRoutesDeps,
@@ -44,10 +45,14 @@ function world() {
   const router = new Router();
   registerConversationRoutes(router, {
     store: { load: () => record },
+    requireActionReady: () => undefined,
     durable: host,
     delivery: {
-      deliver: (cid: string, text: string) =>
-        host.send(cid, text, crypto.randomUUID()),
+      deliver: (cid: string, text: string, options?: DeliverOptions) =>
+        host.send(cid, text, crypto.randomUUID(), {
+          interrupt: options?.interrupt,
+          onInterrupt: options?.onInterrupt,
+        }),
       requestRun: () => undefined,
     },
   } as unknown as ConversationsRoutesDeps);
@@ -94,6 +99,52 @@ test("idle interrupt delivers the message but reports no running turn stopped", 
     expect(JSON.stringify(view.blocks)).toContain("start fresh");
     expect(JSON.stringify(view.blocks)).toContain("fresh reply");
   } finally {
+    await host.close();
+  }
+});
+
+test("an operator message sent mid-reply waits for the reply; Stop then Send cuts at once", async () => {
+  const { host, faux, deliver } = world();
+  const first = held(fauxAssistantMessage("whole first reply"));
+  const second = held(fauxAssistantMessage("cut second reply"));
+  const requests: string[] = [];
+  const recorded =
+    (step: typeof first.step): typeof first.step =>
+    (request, ...rest) => {
+      requests.push(JSON.stringify(request.messages));
+      return typeof step === "function" ? step(request, ...rest) : step;
+    };
+  faux.setResponses([
+    recorded(first.step),
+    recorded(second.step),
+    recorded(async () => fauxAssistantMessage("after stop")),
+  ]);
+  try {
+    await host.send("c1", "first", "r1");
+    await first.started;
+    await host.send(
+      "c1",
+      "[recurse-origin: operator]\nmid-reply note",
+      "op:operator::k2",
+    );
+    first.release();
+    await second.started;
+    expect(requests[1]).toContain("whole first reply");
+    expect(requests[1]!.indexOf("whole first reply")).toBeLessThan(
+      requests[1]!.indexOf("mid-reply note"),
+    );
+    const response = await deliver("stop and send");
+    expect(await response.json()).toMatchObject({ interrupted: true });
+    await until(async () =>
+      JSON.stringify((await host.view("c1")).blocks).includes("after stop"),
+    );
+    await until(idle(host));
+    expect(requests[2]).toContain("stop and send");
+    expect(requests[2]).not.toContain("cut second reply");
+    expect(faux.state.callCount).toBe(3);
+  } finally {
+    first.release();
+    second.release();
     await host.close();
   }
 });

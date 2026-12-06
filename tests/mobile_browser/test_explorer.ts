@@ -1,769 +1,1446 @@
 import { expect } from "bun:test";
-import { join } from "node:path";
-import type { Page } from "playwright";
+import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import { retire } from "../../src/utils/trash";
+import type { BrowserContext, Locator, Route } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 import {
-  captureErrors,
+  editExplorerHtml,
+  explorerRow,
+  openExplorer,
+  seedExplorerWorkspace,
+} from "./explorer_support";
+import {
+  expectHtmlSourceFallback,
+  expectInlineSeries,
+  expectPhoneTapArea,
+  htmlModes,
+  watchExplorerPreview,
+  watchResourceHints,
+} from "./fixtures/html_preview";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  openPage,
   postFixture,
   runBrowserTests,
-  showAgentList,
+  screenshot,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { expectHitCorners, answerDialog } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
 
-const focused = (page: Page, path: string) =>
-  page.waitForFunction(
-    `document.activeElement?.getAttribute("data-path") === ${JSON.stringify(path)}`,
-  );
-
-const dockLayout = (page: Page) =>
-  page.evaluate(() =>
-    [...(globalThis as any).document.querySelectorAll(".dv-groupview")]
-      .map((group: any) =>
-        [...group.querySelectorAll(".dv-tab")].map((tab: any) =>
-          tab.textContent.trim(),
-        ),
-      )
-      .sort(),
-  );
-
-const conversationReads = (page: Page, cid: string): string[] => {
-  const reads: string[] = [];
-  page.on("request", (request) => {
-    if (
-      request.headers()["x-recurse-trace"] &&
-      request.url().includes(`/api/conversations/${cid}`)
-    )
-      reads.push(request.url());
-  });
-  return reads;
-};
+async function expectCompactHeader(pane: Locator, content: string) {
+  const layout = await pane.evaluate((element, content) => {
+    const box = (selector: string) =>
+      element.querySelector(selector)!.getBoundingClientRect();
+    const bar = element.querySelector(".explorer-filebar")!;
+    const back = box(".explorer-back");
+    return {
+      oneRow: [...bar.children].every(
+        (child) => child.getBoundingClientRect().top < back.bottom,
+      ),
+      barGap: box(".explorer-filebar").top - box(".pane-head").bottom,
+      contentGap: box(content).top - back.bottom,
+      control: back.height,
+    };
+  }, content);
+  expect(layout.oneRow).toBe(true);
+  expect(layout.barGap).toBeLessThan(layout.control);
+  expect(layout.contentGap).toBeLessThan(layout.control);
+}
 
 export const tests: BrowserTest[] = [
-  // Feature: #0 A reply links to the current workspace file, not a snapshot.
-  async function test_reply_workspace_file_link(browser, base) {
-    const { cid, cwd } = await postFixture(base, "seed-explorer");
-    const path = join(cwd, "README.md");
-    const original = await Bun.file(path).text();
-    for (const width of [390, 1280]) {
-      const phone = width === 390;
-      const page = await browser.newPage({
-        viewport: { width, height: 844 },
-        isMobile: phone,
-        hasTouch: phone,
+  async function explorer_pages_previews_and_fuzzy_search(browser, base, data) {
+    await using hints = await watchResourceHints();
+    const temporary = await mkdtemp(join(data, "data", "browser-explorer-"));
+    try {
+      const probe = `${base}explorer-html-probe/`;
+      const {
+        root,
+        otherRoot,
+        source,
+        htmlPath,
+        htmlSource: originalHtml,
+        complexPath,
+        complex,
+      } = await seedExplorerWorkspace(temporary, probe, hints.origin);
+      let htmlSource = originalHtml;
+      const other = await postFixture(base, "seed-model-selection-error", {
+        agent: "explorer-other",
+        model: "fauxordinary/faux-1",
+        workdir: otherRoot,
       });
-      try {
-        await page.goto(`${base}#agent=${cid}`);
-        const reply = page.locator("#messages .msg.assistant .content");
-        await reply.getByRole("link", { name: "README", exact: true }).click();
-        const tab = page.locator(
-          phone ? '.pane-col[data-pane="file:README.md"]' : ".dv-tab",
-          { hasText: "README.md" },
-        );
-        const article = page.getByRole("article", { name: "README.md" });
-        await article.getByRole("heading", { name: "Demo project" }).waitFor();
-        expect(await tab.count()).toBe(1);
-        expect(await page.locator(".agent-attachment-item").count()).toBe(0);
-        await Bun.write(path, "# Updated workspace file\n");
-        if (phone)
-          await page.getByRole("button", { name: "Close README.md" }).click();
-        await reply.getByRole("link", { name: "open it again" }).click();
-        await article
-          .getByRole("heading", { name: "Updated workspace file" })
-          .waitFor();
-        expect(await tab.count()).toBe(1);
-      } finally {
-        await Bun.write(path, original);
-        await page.close();
-      }
-    }
-  },
-  // Feature: #5 Workspace files and published copies share the viewer at both screen sizes.
-  async function test_shared_file_viewer(browser, base) {
-    const { cid, cwd } = await postFixture(base, "seed-explorer");
-    const path = join(cwd, "README.md");
-    const original = await Bun.file(path).text();
-    const { demo } = await postFixture(base, "seed-published-versions");
-    for (const width of [390, 1280]) {
-      const page = await browser.newPage({
-        viewport: { width, height: 844 },
-        isMobile: width === 390,
-        hasTouch: width === 390,
-      });
-      try {
-        await page.goto(`${base}#agent=${cid}`);
-        if (width === 390) await page.locator("#pane-fab").click();
-        await page
-          .locator(
-            `${width === 390 ? ".pane-menu-item" : ".rail-btn"}[data-pane="explorer"]`,
-          )
-          .click();
-        await page.locator('#explorer [data-path="README.md"]').click();
-        const viewer = (name: string) =>
-          page.locator(".explorer-preview", {
-            has: page.locator(`article[aria-label="${name}"]`),
-          });
-        const live = viewer("README.md");
-        await live.locator("h1").waitFor();
-        expect(
-          await live.locator(".explorer-preview-meta").innerText(),
-        ).toContain("Live file");
-        await live.getByRole("button", { name: "Copy path" }).waitFor();
-        await Bun.write(path, original.replace("Demo project", "Newer README"));
-        await live.getByRole("button", { name: "Refresh file" }).click();
-        await live.getByRole("heading", { name: "Newer README" }).waitFor();
-        const download = (host: ReturnType<typeof viewer>) =>
-          host
-            .locator(".explorer-preview-bar")
-            .getByRole("link", { name: "Download" });
-        expect(await download(live).getAttribute("href")).toContain(
-          "/tree/raw",
-        );
-        await live.getByRole("link", { name: "guide" }).click();
-        await viewer("guide.md")
-          .getByRole("heading", { name: "Explorer guide" })
-          .waitFor();
-        await page.goto(`${base}#agent=${demo}`);
-        await page
-          .getByRole("button", { name: "Open report.md in Files" })
-          .first()
-          .click();
-        const saved = viewer("report.md");
-        await saved.locator("h1").waitFor();
-        expect(
-          await saved.locator(".explorer-preview-meta").innerText(),
-        ).toContain("Published copy");
-        await saved.getByRole("button", { name: "Jump to message" }).waitFor();
-        expect(
-          await saved.getByRole("button", { name: "Refresh file" }).count(),
-        ).toBe(0);
-        expect(await download(saved).getAttribute("href")).toContain(
-          "/attachments/",
-        );
-        const options = saved.getByLabel("File options", { exact: true });
-        await options.click();
-        const versions = saved.getByRole("combobox", { name: "Version" });
-        await versions.selectOption({ index: 0 });
-        await saved.getByRole("heading", { name: "Draft 3" }).waitFor();
-        if (width === 390) {
-          await page.getByRole("button", { name: "All files" }).click();
-          await page
-            .locator('.pane-body[data-pane="files"] .files-card')
-            .waitFor();
-        }
-      } finally {
-        await Bun.write(path, original);
-        await page.close();
-      }
-    }
-  },
-  // Feature: #0 Visible live Markdown updates after a same-size edit.
-  async function test_live_markdown_preview(browser, base) {
-    const { cid, cwd } = await postFixture(base, "seed-explorer");
-    const path = join(cwd, "README.md");
-    const guide = join(cwd, "docs", "guide.md");
-    const original = await Bun.file(path).text();
-    const originalGuide = await Bun.file(guide).text();
-    for (const width of [390, 1280]) {
-      const phone = width === 390;
-      const page = await browser.newPage({
-        viewport: { width, height: 844 },
-        isMobile: phone,
-        hasTouch: phone,
-      });
-      try {
-        await page.goto(`${base}#agent=${cid}`);
-        if (phone) await page.locator("#pane-fab").click();
-        await page
-          .locator(
-            `${phone ? ".pane-menu-item" : ".rail-btn"}[data-pane="explorer"]`,
-          )
-          .click();
-        await page.locator('#explorer [data-path="README.md"]').click();
-        const article = page.getByRole("article", { name: "README.md" });
-        await article.getByRole("heading", { name: "Demo project" }).waitFor();
-        await Bun.write(path, original.replace("Demo project", "Newer README"));
-        await article
-          .getByRole("heading", { name: "Newer README" })
-          .waitFor({ timeout: 5000 });
-        await article.getByRole("link", { name: "guide" }).click();
-        const guideView = page.getByRole("article", { name: "guide.md" });
-        await guideView
-          .getByRole("heading", { name: "Explorer guide" })
-          .waitFor();
-        await article.waitFor({ state: "hidden" });
-        let hiddenReads = 0;
-        page.on("request", (request) => {
-          const url = new URL(request.url());
-          if (
-            url.pathname.endsWith("/tree/file") &&
-            url.searchParams.get("path") === "README.md"
-          )
-            hiddenReads++;
+      for (const width of [1280, 412]) {
+        const fixture = await postFixture(base, "seed-model-selection-error", {
+          agent: `explorer-demo-${width}`,
+          model: "fauxordinary/faux-1",
+          workdir: root,
         });
-        await Bun.write(
-          guide,
-          originalGuide.replace("Explorer guide", "Explorer notes"),
-        );
-        await guideView
-          .getByRole("heading", { name: "Explorer notes" })
-          .waitFor({ timeout: 5000 });
-        expect(hiddenReads).toBe(0);
-      } finally {
-        await page.close();
-        await Bun.write(path, original);
-        await Bun.write(guide, originalGuide);
+        const { context, page } = await openPage(browser, {
+          viewport: { width, height: 915 },
+          touch: width === 412,
+          ...(width === 1280
+            ? { permissions: ["clipboard-read", "clipboard-write"] }
+            : {}),
+        });
+        try {
+          hints.watch(page);
+          const boundary = await watchExplorerPreview(page, probe);
+          const requests: string[] = [];
+          page.on("request", (request) => {
+            if (request.url().includes(`/conversations/${fixture.agent}/tree`))
+              requests.push(request.url());
+          });
+          await page.goto(`${base}#agent=${fixture.agent}`, {
+            waitUntil: "domcontentloaded",
+          });
+          await page
+            .locator("#conv-title", { hasText: "Choose a model" })
+            .waitFor();
+          expect(requests).toHaveLength(0);
+          await openExplorer(page, width);
+          let pane = page.locator('.pane-col[data-pane="explorer"]');
+          const tree = pane;
+          const fileFor = (path: string) =>
+            width === 1280
+              ? page.locator(".pane-col.file-tab").filter({
+                  has: page.locator(".explorer-filename", { hasText: path }),
+                })
+              : tree;
+          let nextFile = "";
+          await pane
+            .getByRole("button", { name: "Show more", exact: true })
+            .waitFor();
+          expect(requests).toHaveLength(1);
+          expect(
+            await page.evaluate(
+              () =>
+                (globalThis as any).document.activeElement?.id ===
+                "explorer-search",
+            ),
+          ).toBe(width === 1280);
+          expect(await pane.locator(".explorer-row").count()).toBe(48);
+          await pane
+            .getByRole("button", { name: "Show more", exact: true })
+            .click();
+          await page.waitForFunction(
+            "document.querySelectorAll('.explorer-row').length > 48",
+          );
+          expect(requests).toHaveLength(2);
+          if (width === 1280) {
+            const rows = pane.locator(".explorer-row:not(:disabled)");
+            const paths = await rows.evaluateAll((nodes) =>
+              nodes.map((node) => node.getAttribute("data-path")),
+            );
+            const cursor = pane.locator(".pane-item-cursor");
+            const before = requests.length;
+            await pane
+              .getByRole("combobox", { name: "Search files" })
+              .press("Escape");
+            expect(await cursor.getAttribute("data-path")).toBe(paths[0]);
+            await page.keyboard.press("j");
+            expect(await cursor.getAttribute("data-path")).toBe(paths[1]);
+            await page.keyboard.press("k");
+            expect(await cursor.getAttribute("data-path")).toBe(paths[0]);
+            await page.keyboard.press("Shift+G");
+            expect(await cursor.getAttribute("data-path")).toBe(paths.at(-1)!);
+            await page.keyboard.press("g");
+            await page.keyboard.press("g");
+            expect(await cursor.getAttribute("data-path")).toBe(paths[0]);
+            await page.keyboard.press("Control+i");
+            expect(await cursor.getAttribute("data-path")).toBe(paths[0]);
+            expect(
+              await cursor.evaluate(
+                (node) => node === node.ownerDocument.activeElement,
+              ),
+            ).toBeTrue();
+            await page.keyboard.press("y");
+            await pane.getByText("Path copied.", { exact: true }).waitFor();
+            expect(
+              await page.evaluate(() =>
+                (globalThis as any).navigator.clipboard.readText(),
+              ),
+            ).toBe(`${root}/${paths[0]}`);
+            expect(requests).toHaveLength(before);
+            expect(await pane.locator(".explorer-source").count()).toBe(0);
+            for (const viewport of [412, 1280]) {
+              await page.evaluate(() => {
+                const browser = globalThis as any;
+                browser.__explorerResized = false;
+                browser.matchMedia("(max-width: 700px)").addEventListener(
+                  "change",
+                  () =>
+                    browser.requestAnimationFrame(() => {
+                      browser.__explorerResized = true;
+                    }),
+                  { once: true },
+                );
+              });
+              await page.setViewportSize({ width: viewport, height: 915 });
+              await page.waitForFunction(
+                () => (globalThis as any).__explorerResized,
+              );
+              if (viewport === 412) {
+                expect(
+                  await pane
+                    .locator(".pane-item-cursor, .explorer-row[tabindex='-1']")
+                    .count(),
+                ).toBe(0);
+                await rows.nth(0).focus();
+                await page.keyboard.press("Tab");
+                expect(
+                  await rows
+                    .nth(1)
+                    .evaluate(
+                      (node) => node === node.ownerDocument.activeElement,
+                    ),
+                ).toBeTrue();
+              }
+            }
+            await rows.nth(0).focus();
+            await page.keyboard.press("/");
+            const search = pane.getByRole("combobox", { name: "Search files" });
+            expect(
+              await search.evaluate(
+                (node) => node === node.ownerDocument.activeElement,
+              ),
+            ).toBeTrue();
+            await search.press("j");
+            expect(await search.inputValue()).toBe("j");
+            await search.fill("");
+          }
+          const env = pane.locator('.explorer-row[data-path=".env"]');
+          await browserExpect(env).toBeEnabled();
+          await env.click();
+          const envFile = fileFor(".env");
+          await browserExpect(envFile.locator(".explorer-source")).toHaveText(
+            "fixture only\n",
+          );
+          if (width === 1280)
+            await page
+              .locator(".dv-tab", { hasText: ".env" })
+              .getByRole("button", { name: "Close .env", exact: true })
+              .click();
+          else
+            await envFile
+              .getByRole("button", { name: "Back to files", exact: true })
+              .click();
+          const src = pane.locator(".explorer-row", { hasText: "src" });
+          if (width === 1280) {
+            await src.focus();
+            await page.keyboard.press("l");
+          } else await src.click();
+          await pane
+            .locator(".explorer-row", { hasText: "application.ts" })
+            .waitFor();
+          expect(
+            requests.filter(
+              (url) => new URL(url).searchParams.get("path") === "src",
+            ),
+          ).toHaveLength(1);
+          if (width === 1280) {
+            await pane
+              .locator(".explorer-row", { hasText: "application.ts" })
+              .focus();
+            await page.keyboard.press("h");
+            expect(await src.getAttribute("aria-expanded")).toBe("false");
+            expect(
+              await pane
+                .locator(".explorer-row", { hasText: "application.ts" })
+                .count(),
+            ).toBe(0);
+            await page.keyboard.press("l");
+            const application = pane.locator(".explorer-row", {
+              hasText: "application.ts",
+            });
+            await application.waitFor();
+            const files = await pane
+              .locator(".explorer-row[data-file]:not(:disabled)")
+              .evaluateAll((nodes) =>
+                nodes.map((node) => node.getAttribute("data-path")!),
+              );
+            nextFile = files[files.indexOf("src/application.ts") + 1]!;
+            await application.focus();
+            await page.keyboard.press("]");
+            expect(
+              await pane.locator(".pane-item-cursor").getAttribute("data-path"),
+            ).toBe(nextFile);
+            await page.keyboard.press("[");
+            expect(
+              await pane.locator(".pane-item-cursor").getAttribute("data-path"),
+            ).toBe("src/application.ts");
+          }
+          await screenshot(page, `explorer/${width}-tree`);
+          if (width === 1280) await page.keyboard.press("l");
+          else
+            await pane
+              .locator(".explorer-row", { hasText: "application.ts" })
+              .click();
+          pane = fileFor("src/application.ts");
+          await pane
+            .locator(".explorer-source", { hasText: "Read-only file preview" })
+            .waitFor();
+          expect(
+            await pane.locator(".explorer-source").textContent(),
+          ).toHaveLength(16 * 1024);
+          if (width === 1280) {
+            const tab = page.locator(".dv-tab", { hasText: "application.ts" });
+            expect(await tab.count()).toBe(1);
+            expect(
+              await tab.evaluate((node) =>
+                [
+                  ...node.closest(".dv-groupview")!.querySelectorAll(".dv-tab"),
+                ].map((item) => item.getAttribute("data-dock-panel")),
+              ),
+            ).toContain("chat");
+            expect(
+              await tree
+                .locator('.explorer-row[data-path="src/application.ts"]')
+                .count(),
+            ).toBe(1);
+            const original = await pane.locator(".pane-body").elementHandle();
+            const reselected = page.waitForResponse(
+              (response) =>
+                response.url().includes("/tree/file?") &&
+                new URL(response.url()).searchParams.get("path") ===
+                  "src/application.ts",
+            );
+            await tree
+              .locator('.explorer-row[data-path="src/application.ts"]')
+              .click();
+            expect((await reselected).ok()).toBeTrue();
+            await tree
+              .getByText("Loading file…", { exact: true })
+              .waitFor({ state: "hidden" });
+            expect(await tab.count()).toBe(1);
+            expect(
+              await pane
+                .locator(".pane-body")
+                .evaluate((node, saved) => node === saved, original),
+            ).toBeTrue();
+          }
+          await screenshot(page, `explorer/${width}-preview`);
+          if (width === 1280) {
+            const body = pane.locator(".pane-body");
+            const before = requests.length;
+            await body.focus();
+            await page.keyboard.press("j");
+            await page.keyboard.press("k");
+            await page.keyboard.press("d");
+            const down = await body.evaluate((node) => node.scrollTop);
+            expect(down).toBeGreaterThan(0);
+            await page.keyboard.press("u");
+            expect(await body.evaluate((node) => node.scrollTop)).toBeLessThan(
+              down,
+            );
+            await page.keyboard.press("Shift+G");
+            expect(
+              await body.evaluate((node) => node.scrollTop),
+            ).toBeGreaterThan(down);
+            await page.keyboard.press("g");
+            await page.keyboard.press("g");
+            expect(await body.evaluate((node) => node.scrollTop)).toBe(0);
+            await browserExpect(pane.locator(".explorer-filename")).toHaveText(
+              join(root, "src/application.ts"),
+            );
+            expect(requests).toHaveLength(before);
+            await context.clearPermissions();
+            await context.grantPermissions([]);
+            await page.evaluate(() => {
+              const browser = globalThis as any;
+              browser.__explorerCopied = false;
+              browser.document.addEventListener(
+                "copy",
+                () =>
+                  browser.requestAnimationFrame(() => {
+                    browser.__explorerCopied = true;
+                  }),
+                { once: true },
+              );
+            });
+            await page.keyboard.press("y");
+            await page.waitForFunction(
+              () => (globalThis as any).__explorerCopied,
+            );
+            expect(
+              await body.evaluate(
+                (node) => node === node.ownerDocument.activeElement,
+              ),
+            ).toBeTrue();
+            await context.grantPermissions([
+              "clipboard-read",
+              "clipboard-write",
+            ]);
+            expect(
+              await page.evaluate(() =>
+                (globalThis as any).navigator.clipboard.readText(),
+              ),
+            ).toBe(`${root}/src/application.ts`);
+            const htmlTail = (url: Pick<URL, "pathname" | "searchParams">) =>
+              url.pathname.endsWith("/tree/file") &&
+              url.searchParams.get("path")?.endsWith("/page.html") === true &&
+              url.searchParams.has("offset");
+            const release = Promise.withResolvers<void>();
+            await page.route(htmlTail, async (route) => {
+              await release.promise;
+              await route.continue();
+            });
+            const conflict = page.waitForResponse((response) =>
+              htmlTail(new URL(response.url())),
+            );
+            const next = fileFor(nextFile);
+            try {
+              await Promise.all([
+                page.waitForRequest((request) =>
+                  htmlTail(new URL(request.url())),
+                ),
+                page.keyboard.press("]"),
+              ]);
+              await browserExpect(
+                next.getByText("Loading preview…", { exact: true }),
+              ).toBeVisible();
+              await browserExpect(
+                next.getByRole("button", { name: "Source", exact: true }),
+              ).toHaveCount(0);
+              await browserExpect(next.locator(".explorer-source")).toHaveCount(
+                0,
+              );
+              await browserExpect(next.locator(".report-bar")).toHaveCount(0);
+              await browserExpect(next.locator("iframe")).toHaveCount(0);
+              htmlSource = editExplorerHtml(htmlSource);
+              await writeFile(htmlPath, htmlSource);
+            } finally {
+              release.resolve();
+            }
+            expect((await conflict).status()).toBe(409);
+            await browserExpect(next.getByRole("alert")).toContainText(
+              "the file changed; reopen it",
+            );
+            await browserExpect(next.locator("iframe")).toHaveCount(0);
+            await page.unroute(htmlTail);
+            await next
+              .getByRole("button", { name: "Retry", exact: true })
+              .click();
+            const nextRendered = next.frameLocator(
+              ".explorer-html-preview iframe",
+            );
+            await nextRendered
+              .getByRole("heading", { name: "Explorer HTML preview" })
+              .waitFor();
+            await nextRendered
+              .getByText("Changed between reads", { exact: true })
+              .waitFor();
+            await next
+              .getByRole("button", { name: "Source", exact: true })
+              .press("Enter");
+            const nextSource = next.locator(".explorer-source code");
+            await nextSource.waitFor();
+            expect(await nextSource.textContent()).toBe(htmlSource);
+            await next
+              .getByRole("button", { name: "Preview", exact: true })
+              .press("Enter");
+            await nextRendered
+              .getByText("End of file", { exact: true })
+              .waitFor();
+            await browserExpect(next.locator(".explorer-filename")).toHaveText(
+              join(root, nextFile),
+            );
+            expect(
+              await page
+                .locator(".dv-tab", { hasText: "application.ts" })
+                .count(),
+            ).toBe(1);
+            await page.keyboard.press("[");
+            await pane
+              .locator(".explorer-source", {
+                hasText: "Read-only file preview",
+              })
+              .waitFor();
+          }
+          if (width === 1280) {
+            const switchTo = async (agent: string) => {
+              await page.locator(`.agent[data-id="${agent}"]`).click();
+              await page.waitForURL(`${base}#agent=${agent}`);
+              await page
+                .locator("#conv-freshness:not(.on)")
+                .waitFor({ state: "attached" });
+            };
+            const returned = async () => {
+              await switchTo(fixture.agent);
+              await pane
+                .locator(".explorer-source", {
+                  hasText: "Read-only file preview",
+                })
+                .waitFor();
+            };
+            const neighbour = page.locator(".dv-tab", {
+              hasText: nextFile.split("/").at(-1)!,
+            });
+            const neighbourId = await neighbour.getAttribute("data-dock-panel");
+            const missing = page
+              .locator(`.pane-col[data-pane="${neighbourId}"]`)
+              .getByText("File unavailable.", { exact: true });
+            await page.reload();
+            await pane
+              .locator(".explorer-source", {
+                hasText: "Read-only file preview",
+              })
+              .waitFor();
+            expect(await neighbour.count()).toBe(1);
+            await switchTo(other.agent);
+            expect(
+              await page
+                .locator(".dv-tab", { hasText: "application.ts" })
+                .count(),
+            ).toBe(0);
+            await returned();
+            expect(await neighbour.count()).toBe(1);
+            await rename(
+              join(root, nextFile),
+              join(root, nextFile + ".missing"),
+            );
+            await switchTo(other.agent);
+            await returned();
+            await missing.waitFor({ state: "attached" });
+            expect(await neighbour.count()).toBe(1);
+            expect(
+              await page.locator(".dv-tab", { hasText: "Explorer" }).count(),
+            ).toBe(1);
+            await page.reload();
+            await pane
+              .locator(".explorer-source", {
+                hasText: "Read-only file preview",
+              })
+              .waitFor();
+            await missing.waitFor({ state: "attached" });
+            expect(await neighbour.count()).toBe(1);
+            await page.waitForFunction(
+              ({ owner, key }) => {
+                const storage = (globalThis as any).localStorage;
+                return Object.keys(storage).some((slot) => {
+                  if (
+                    !slot.startsWith(
+                      "recurse.conversationUiState.local.v1.slot.",
+                    )
+                  )
+                    return false;
+                  const record = JSON.parse(storage.getItem(slot));
+                  if (record.owner !== owner) return false;
+                  const panels =
+                    record.panes?.["window-layout"]?.value?.panels || {};
+                  return Object.values(panels).some(
+                    (panel: any) =>
+                      panel.params?.file?.source === "explorer" &&
+                      panel.params.file.key === key,
+                  );
+                });
+              },
+              { owner: fixture.agent, key: JSON.stringify([root, nextFile]) },
+            );
+            await rename(
+              join(root, nextFile + ".missing"),
+              join(root, nextFile),
+            );
+            await switchTo(other.agent);
+            await returned();
+            expect(await neighbour.count()).toBe(1);
+            const src = await explorerRow(tree, "src");
+            expect(await src.getAttribute("aria-expanded")).toBe("false");
+            await src.click();
+            await tree
+              .locator('.explorer-row[data-path="src/application.ts"]')
+              .waitFor();
+            const savedId = await pane.getAttribute("data-pane");
+            const alias = await postFixture(
+              base,
+              "seed-model-selection-error",
+              {
+                agent: "explorer-alias",
+                model: "fauxordinary/faux-1",
+                workdir: root,
+              },
+            );
+            await switchTo(alias.agent);
+            await page.reload();
+            await page
+              .locator(`.agent.selected[data-id="${alias.agent}"]`)
+              .waitFor();
+            const selectApplication = async () => {
+              await openExplorer(page, width);
+              const folder = await explorerRow(tree, "src");
+              if ((await folder.getAttribute("aria-expanded")) === "false")
+                await folder.click();
+              await tree
+                .locator('.explorer-row[data-path="src/application.ts"]')
+                .click();
+              await tree
+                .getByText("Loading file…", { exact: true })
+                .waitFor({ state: "hidden" });
+            };
+            await selectApplication();
+            await pane
+              .locator(".explorer-source", {
+                hasText: "Read-only file preview",
+              })
+              .waitFor();
+            expect(await pane.getAttribute("data-pane")).not.toBe(savedId);
+            await returned();
+            const restoredBody = await pane
+              .locator(".pane-body")
+              .elementHandle();
+            await selectApplication();
+            expect(await fileFor("src/application.ts").count()).toBe(1);
+            expect(await pane.getAttribute("data-pane")).toBe(savedId);
+            expect(
+              await pane
+                .locator(".pane-body")
+                .evaluate((node, saved) => node === saved, restoredBody),
+            ).toBeTrue();
+            expect(
+              await pane
+                .locator(".explorer-filebar")
+                .getByRole("button", { name: "Back to files", exact: true })
+                .count(),
+            ).toBe(0);
+          }
+          await dispatchArtifactSelection(
+            page,
+            width === 412 ? "touch" : "mouse",
+            "return",
+            pane.locator(".report-doc"),
+          );
+          const popover = page.locator(".report-comment-popover");
+          const reply = `Explorer comment ${width} received`;
+          const note = `Explain this return.\nReply only ${reply}`;
+          await popover.locator("textarea").fill(note);
+          await popover
+            .getByRole("button", { name: "Comment", exact: true })
+            .click();
+          await pane.locator(".report-comment").waitFor();
+          expect(await pane.locator("mark.report-cmark").textContent()).toBe(
+            "return",
+          );
+          if (width === 1280) {
+            await pane.locator(".pane-body").focus();
+            await page.keyboard.press("h");
+            expect(
+              await tree
+                .locator('.explorer-row[data-path="src/application.ts"]')
+                .count(),
+            ).toBe(1);
+            await page
+              .locator(".dv-tab", { hasText: "application.ts" })
+              .getByRole("button", {
+                name: "Close application.ts",
+                exact: true,
+              })
+              .click();
+            await answerDialog(page, "Keep comments");
+          } else {
+            await pane
+              .locator(".explorer-filebar")
+              .getByRole("button", { name: "Back to files", exact: true })
+              .click();
+            await answerDialog(page, "Keep comments");
+          }
+          expect(await pane.locator(".report-comment").isVisible()).toBe(true);
+          const cachedBody = await pane.locator(".pane-body").elementHandle();
+          const beforeClose = requests.length;
+          await pane.locator(".explorer-source").focus();
+          await page.keyboard.press("Escape");
+          await pane.waitFor({ state: "detached" });
+          let beforeReopen = beforeClose;
+          if (width === 1280) {
+            const paths = await tree
+              .locator('.explorer-row[data-path^="notes-"]')
+              .evaluateAll((nodes) =>
+                nodes
+                  .map((node) => node.getAttribute("data-path")!)
+                  .slice(0, 33),
+              );
+            expect(paths).toHaveLength(33);
+            for (const path of paths) {
+              await tree.locator(`.explorer-row[data-path="${path}"]`).click();
+              const preview = fileFor(path).locator(".explorer-source");
+              await preview.waitFor();
+              expect(await preview.textContent()).toBe(
+                await readFile(join(root, path), "utf8"),
+              );
+              await page
+                .locator(".dv-tab", { hasText: path })
+                .getByRole("button", { name: `Close ${path}`, exact: true })
+                .click();
+              await fileFor(path).waitFor({ state: "detached" });
+            }
+            expect(requests).toHaveLength(beforeClose + paths.length);
+            beforeReopen = requests.length;
+          }
+          await openExplorer(page, width);
+          if (width === 1280)
+            await tree
+              .locator('.explorer-row[data-path="src/application.ts"]')
+              .click();
+          await pane.locator(".report-comment").waitFor();
+          expect(requests).toHaveLength(
+            beforeReopen + (width === 1280 ? 1 : 0),
+          );
+          expect(
+            await pane
+              .locator(".pane-body")
+              .evaluate((node, saved) => node === saved, cachedBody),
+          ).toBeTrue();
+          expect(await pane.locator("mark.report-cmark").textContent()).toBe(
+            "return",
+          );
+          await pane
+            .getByRole("button", { name: "Load more", exact: true })
+            .click();
+          await page.waitForFunction(
+            (node) => (node?.textContent?.length || 0) > 16384,
+            await pane.locator(".explorer-source").elementHandle(),
+          );
+          expect(await pane.locator(".explorer-source").textContent()).toBe(
+            source.slice(0, 32 * 1024),
+          );
+          expect(await pane.locator("mark.report-cmark").textContent()).toBe(
+            "return",
+          );
+          const bodyWidth = await pane
+            .locator(".pane-body")
+            .evaluate((body) => ({
+              scroll: body.scrollWidth,
+              client: body.clientWidth,
+            }));
+          expect(bodyWidth.scroll).toBeLessThanOrEqual(bodyWidth.client);
+          await screenshot(page, `explorer/${width}-comments`);
+          const downloading = page.waitForEvent("download");
+          await pane.getByRole("link", { name: "Download file" }).click();
+          const download = await downloading;
+          expect(download.suggestedFilename()).toBe("application.ts");
+          const downloaded = await download.path();
+          expect(downloaded).not.toBeNull();
+          expect(await readFile(downloaded!, "utf8")).toBe(source);
+          const delivered = page.waitForRequest((request) =>
+            request
+              .url()
+              .endsWith(`/api/conversations/${fixture.agent}/deliver`),
+          );
+          await pane
+            .getByRole("button", { name: "Submit comments", exact: true })
+            .click();
+          const start = source.indexOf("return");
+          expect((await delivered).postDataJSON().content).toBe(
+            `Comments on file "application.ts" (path: ${root}/src/application.ts):\n\n- line 2, chars ${start}-${start + "return".length}:\n> return\n${note}`,
+          );
+          await page
+            .locator("#messages .msg.assistant")
+            .filter({ hasText: reply })
+            .waitFor();
+          await openExplorer(page, width);
+          pane = tree;
+          if (width === 412) await (await explorerRow(pane, "src")).click();
+          await pane
+            .locator(".explorer-row", { hasText: "application.ts" })
+            .waitFor();
+          expect(await pane.locator(".report-comment").count()).toBe(0);
+          const input = pane.getByRole("combobox", { name: "Search files" });
+          await input.fill("appts");
+          await pane
+            .locator(".explorer-result", { hasText: "src/application.ts" })
+            .waitFor();
+          expect(
+            await pane.locator(".explorer-result mark").count(),
+          ).toBeGreaterThan(0);
+          const unicode = pane.locator(".explorer-result", {
+            hasText: "😀app-types.ts",
+          });
+          await unicode.waitFor();
+          expect(
+            (await unicode.locator("mark").allTextContents())
+              .join("")
+              .toLowerCase(),
+          ).toBe("appts");
+          expect(
+            await pane
+              .locator(".explorer-result", { hasText: "node_modules" })
+              .count(),
+          ).toBe(0);
+          for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+            await input.dispatchEvent("keydown", {
+              key: "Escape",
+              bubbles: true,
+              ...composition,
+            });
+            expect(await pane.isVisible()).toBe(true);
+            expect(await input.inputValue()).toBe("appts");
+          }
+          await input.press("ArrowDown");
+          expect(
+            await pane
+              .locator('.explorer-result[aria-selected="true"]')
+              .count(),
+          ).toBe(1);
+          await input.press("ArrowUp");
+          if (width === 1280) {
+            const paths = await pane
+              .locator(".explorer-result")
+              .evaluateAll((nodes) =>
+                nodes.map((node) => node.getAttribute("data-path")),
+              );
+            const before = requests.length;
+            await pane.locator(".explorer-result").first().focus();
+            await page.keyboard.press("j");
+            expect(
+              await pane.locator(".pane-item-cursor").getAttribute("data-path"),
+            ).toBe(paths[1]);
+            expect(
+              await pane
+                .locator('.explorer-result[aria-selected="true"]')
+                .getAttribute("data-path"),
+            ).toBe(paths[1]);
+            await page.keyboard.press("k");
+            expect(
+              await pane.locator(".pane-item-cursor").getAttribute("data-path"),
+            ).toBe(paths[0]);
+            await page.keyboard.press("y");
+            await pane.getByText("Path copied.", { exact: true }).waitFor();
+            expect(
+              await page.evaluate(() =>
+                (globalThis as any).navigator.clipboard.readText(),
+              ),
+            ).toBe(paths[0]);
+            expect(requests).toHaveLength(before);
+            expect(await pane.locator(".explorer-source").count()).toBe(0);
+            await page.keyboard.press("h");
+            expect(await input.inputValue()).toBe("");
+            await page.keyboard.press("/");
+            await input.fill("appts");
+            await pane
+              .locator(".explorer-result", { hasText: "src/application.ts" })
+              .waitFor();
+          }
+          await screenshot(page, `explorer/${width}-search`);
+          const selected = await input.getAttribute("aria-activedescendant");
+          const selectedPath = selected
+            ? await tree.locator(`#${selected}`).getAttribute("data-path")
+            : "src/application.ts";
+          await input.press("Enter");
+          pane = fileFor(selectedPath!);
+          await pane.locator(".explorer-source").waitFor();
+          if (width === 1280)
+            await page.locator(".dv-tab", { hasText: "Explorer" }).click();
+          else
+            await pane
+              .locator(".explorer-filebar")
+              .getByRole("button", { name: "Back to files", exact: true })
+              .click();
+          pane = tree;
+          await pane
+            .getByRole("combobox", { name: "Search files" })
+            .press("Escape");
+          expect(
+            await pane
+              .getByRole("combobox", { name: "Search files" })
+              .inputValue(),
+          ).toBe("");
+          await pane
+            .locator(".explorer-row", { hasText: "application.ts" })
+            .waitFor();
+          const complexPane = fileFor(complexPath);
+          await expectHtmlSourceFallback(
+            complexPane,
+            complexPane.locator(".explorer-source"),
+            complex,
+            () =>
+              tree.locator(`.explorer-row[data-path="${complexPath}"]`).click(),
+          );
+          if (width === 1280)
+            await page
+              .getByRole("button", {
+                name: "Close z-complex.html",
+                exact: true,
+              })
+              .click();
+          else
+            await complexPane
+              .locator(".explorer-filebar")
+              .getByRole("button", { name: "Back to files", exact: true })
+              .click();
+          hints.expectQuiet();
+          await tree
+            .locator('.explorer-row[data-path="src/page.html"]')
+            .click();
+          pane = fileFor("src/page.html");
+          const htmlCode = pane.locator(".explorer-source");
+          const rendered = pane.frameLocator(".explorer-html-preview iframe");
+          await rendered.getByText("End of file", { exact: true }).waitFor();
+          const { source: sourceMode, preview: previewMode } = htmlModes(pane);
+          await browserExpect(previewMode).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          );
+          if (width === 412) {
+            await expectPhoneTapArea(sourceMode);
+            await expectPhoneTapArea(previewMode);
+          }
+          await sourceMode.click();
+          await htmlCode.waitFor();
+          expect(await htmlCode.textContent()).toBe(htmlSource);
+          await browserExpect(sourceMode).toHaveAttribute(
+            "aria-pressed",
+            "true",
+          );
+          expect(
+            await pane.locator(".explorer-html-preview iframe").count(),
+          ).toBe(0);
+          await dispatchArtifactSelection(
+            page,
+            width === 412 ? "touch" : "mouse",
+            "Explorer HTML preview",
+            pane.locator(".report-doc"),
+          );
+          const htmlNote = "Keep this heading.";
+          await popover.locator("textarea").fill(htmlNote);
+          await popover
+            .getByRole("button", { name: "Comment", exact: true })
+            .click();
+          await pane.locator(".report-comment").waitFor();
+          expect(
+            await pane.locator(".report-comment textarea").inputValue(),
+          ).toBe(htmlNote);
+          const sourceNode = await htmlCode.elementHandle();
+          const beforeToggle = requests.length;
+          await previewMode.click();
+          const frame = pane.locator(".explorer-html-preview iframe");
+          await rendered
+            .getByRole("heading", {
+              name: "Explorer HTML preview",
+              exact: true,
+            })
+            .waitFor();
+          await expectInlineSeries(rendered);
+          const summary = rendered.getByText("Chart data prepared");
+          await browserExpect(summary).toHaveAttribute(
+            "data-parent",
+            "blocked",
+          );
+          await browserExpect(
+            rendered.locator("link[rel=preconnect]"),
+          ).toHaveCount(0);
+          await browserExpect(
+            rendered.getByTitle("Nested preview"),
+          ).toHaveAttribute("src", `${probe}frame.html`);
+          await boundary.submitForm(rendered);
+          expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
+          expect(await frame.getAttribute("referrerpolicy")).toBe(
+            "no-referrer",
+          );
+          expect(
+            await frame.evaluate(
+              (element) =>
+                "contentDocument" in element &&
+                element.contentDocument === null,
+            ),
+          ).toBe(true);
+          boundary.expectNoRequests();
+          expect(await htmlCode.isVisible()).toBe(false);
+          expect(await pane.locator(".report-comment").isVisible()).toBe(false);
+          expect(requests).toHaveLength(beforeToggle);
+          const beforeHtmlReopen = requests.length;
+          await previewMode.focus();
+          await page.keyboard.press("Escape");
+          await pane.waitFor({ state: "detached" });
+          await openExplorer(page, width);
+          if (width === 1280)
+            await tree
+              .locator('.explorer-row[data-path="src/page.html"]')
+              .click();
+          await rendered
+            .getByRole("heading", {
+              name: "Explorer HTML preview",
+              exact: true,
+            })
+            .scrollIntoViewIfNeeded();
+          await screenshot(page, `explorer/${width}-html-preview`);
+          const afterReopen = requests.length;
+          expect(requests.slice(beforeHtmlReopen, afterReopen)).toEqual(
+            width === 1280
+              ? [
+                  `${base}api/conversations/${fixture.agent}/tree/file?path=${encodeURIComponent("src/page.html")}`,
+                ]
+              : [],
+          );
+          await sourceMode.click();
+          await pane.locator(".report-comment").waitFor();
+          expect(await sourceNode!.evaluate((node) => node.isConnected)).toBe(
+            true,
+          );
+          expect(await htmlCode.textContent()).toBe(htmlSource);
+          expect(await pane.locator("mark.report-cmark").textContent()).toBe(
+            "Explorer HTML preview",
+          );
+          expect(
+            await pane.locator(".report-comment textarea").inputValue(),
+          ).toBe(htmlNote);
+          expect(requests).toHaveLength(afterReopen);
+          await pane.locator(".report-comment").scrollIntoViewIfNeeded();
+          await screenshot(page, `explorer/${width}-html-source-comments`);
+          if (width === 1280) {
+            await page
+              .locator(".dv-tab", { hasText: "page.html" })
+              .getByRole("button", { name: "Close page.html", exact: true })
+              .click();
+            await answerDialog(page, "Discard");
+            await pane.waitFor({ state: "detached" });
+            const notes = await tree
+              .locator('.explorer-row[data-path^="notes-"]')
+              .evaluateAll((nodes) =>
+                nodes.map((node) => node.getAttribute("data-path")!),
+              );
+            const slots = 8 - (await page.locator(".file-tab").count());
+            expect(slots).toBeGreaterThan(0);
+            expect(notes.length).toBeGreaterThan(slots);
+            for (const path of notes.slice(0, slots)) {
+              await tree.locator(`.explorer-row[data-path="${path}"]`).click();
+              const preview = fileFor(path).locator(".explorer-source");
+              await preview.waitFor();
+              expect(await preview.textContent()).toBe(
+                await readFile(join(root, path), "utf8"),
+              );
+            }
+            expect(await page.locator(".file-tab").count()).toBe(8);
+            await tree
+              .locator(`.explorer-row[data-path="${notes[slots]}"]`)
+              .click();
+            await tree
+              .getByText("Close a file tab before opening another.", {
+                exact: true,
+              })
+              .waitFor();
+            expect(await page.locator(".file-tab").count()).toBe(8);
+            for (const path of notes.slice(0, slots)) {
+              const tab = page.locator(".dv-tab", { hasText: path });
+              await tab.hover();
+              await tab
+                .getByRole("button", { name: `Close ${path}`, exact: true })
+                .click();
+              await tab.waitFor({ state: "detached" });
+            }
+            await page.locator('.dv-tab[data-dock-panel="chat"]').click();
+          } else {
+            await pane
+              .locator(".explorer-filebar")
+              .getByRole("button", { name: "Back to files", exact: true })
+              .click();
+            await answerDialog(page, "Discard");
+          }
+          pane = tree;
+          if (width === 412) {
+            await pane
+              .getByRole("button", { name: "Close Explorer", exact: true })
+              .click();
+            await pane.waitFor({ state: "hidden" });
+          }
+          boundary.expectNoRequests();
+          boundary.expectDenials();
+          hints.expectQuiet();
+        } finally {
+          await context.close();
+        }
       }
-    }
-  },
-  // Regression: #0 Refresh rereads a changed image at the same path.
-  async function test_refresh_live_image(browser, base) {
-    const { cid, cwd } = await postFixture(base, "seed-explorer");
-    const path = join(cwd, "docs", "plot.png");
-    const original = await Bun.file(path).bytes();
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 844 },
-    });
-    try {
-      await page.goto(`${base}#agent=${cid}`);
-      await page.locator("#pane-rail-panels [data-pane=explorer]").click();
-      await page.locator('#explorer [data-path="docs"]').click();
-      await page.locator('#explorer [data-path="docs/plot.png"]').click();
-      await page.waitForFunction(
-        "document.querySelector('img.explorer-image')?.naturalWidth === 1",
-      );
-      await Bun.write(path, Bun.file(join(cwd, "docs", "wide.png")));
-      await page.getByRole("button", { name: "Refresh file" }).click();
-      await page.waitForFunction(
-        "document.querySelector('img.explorer-image')?.naturalWidth > 1",
-      );
     } finally {
-      await Bun.write(path, original);
-      await page.close();
+      retire(temporary, join(tmpdir(), ".trash"));
     }
   },
-  // Regression: #5 The phone version picker stays inside the screen and above the image.
-  async function test_file_options_over_image(browser, base) {
-    const { demo } = await postFixture(base, "seed-portrait-versions");
-    const width = 320;
-    const page = await browser.newPage({
-      viewport: { width, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
+  // Regression: #3713 use focusable figures and stable touch targets; #3705 preview and edit Markdown.
+  async function test_explorer_markdown_previews_and_edits(browser, base) {
+    const root = await mkdtemp(join(tmpdir(), "browser-explorer-markdown-"));
     try {
-      await page.goto(`${base}#agent=${demo}`);
-      await page.locator("#pane-fab").tap();
-      await page.locator('.pane-menu-item[data-pane="files"]').tap();
-      const pane = page.locator('.pane-col[data-pane="files"]');
-      await pane.getByRole("button", { name: "Open reading.md" }).tap();
-      await pane.getByRole("button", { name: "Next file" }).tap();
-      await pane.locator(".image-zoom-viewport").waitFor();
-      const options = pane.getByLabel("File options", { exact: true });
-      await options.tap();
-      const menu = pane.locator(".pane-powerbar-menu");
-      const bounds = (await menu.boundingBox())!;
-      expect(bounds.x).toBeGreaterThanOrEqual(0);
-      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
-      const versions = menu.getByRole("combobox", { name: "Version" });
-      await versions.tap({ trial: true });
-      expect((await versions.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      await versions.selectOption({ index: 1 });
-      await pane.getByText("Version 1 of 2", { exact: false }).waitFor();
+      const path = "docs/guide.md";
+      const title = "Workspace guide";
+      const text = `# ${title}\n\n**Results** from the sample run. [Run notes](summary.md)\n\n<!--\n${"Sample run notes.\n".repeat(950)}-->\n\n![Sample chart](chart.svg)\n`;
+      await mkdir(join(root, "docs"));
+      await writeFile(join(root, "docs/summary.md"), "# Run summary\n");
+      await writeFile(
+        join(root, "docs/chart.svg"),
+        `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"><rect width="320" height="120" rx="8" fill="#1b435a"/><path d="M20 94h280" stroke="#b5d5e7"/><path d="M36 94V72h44v22m24 0V58h44v36m24 0V45h44v49m24 0V26h44v68" fill="#77c9b6"/></svg>`,
+      );
+      for (const width of [1280, 390]) {
+        const phone = width === 390;
+        await writeFile(join(root, path), text);
+        const { agent } = await postFixture(base, "seed-file-edit", {
+          agent: `explorer-markdown-${width}`,
+          workdir: root,
+        });
+        const { context, page } = await openPage(browser, {
+          viewport: { width, height: 915 },
+          touch: phone,
+        });
+        try {
+          await page.goto(`${base}#agent=${agent}`);
+          await openExplorer(page, width);
+          const activate = (control: ReturnType<typeof page.locator>) =>
+            phone ? control.tap() : control.click();
+          const tree = page.locator('.pane-col[data-pane="explorer"]');
+          const row = (name: string) =>
+            tree.locator(`.explorer-row[data-path="${name}"]`);
+          const file = (name: string) =>
+            phone
+              ? tree
+              : page.locator(".pane-col.file-tab", {
+                  has: page.locator(".explorer-filename", { hasText: name }),
+                });
+          await activate(row("docs"));
+          await activate(row(path));
+          const guide = file(path);
+          const heading = guide.getByRole("heading", {
+            name: title,
+            exact: true,
+          });
+          await browserExpect(heading).toBeVisible();
+          const image = guide.getByRole("button", {
+            name: "Open image: Sample chart",
+            exact: true,
+          });
+          await browserExpect(image).toBeVisible();
+          await browserExpect(image).toHaveAttribute("src", /\/path-image\?/);
+          const viewer = page.getByRole("dialog", { name: "Image viewer" });
+          if (phone) await image.tap();
+          else {
+            await image.click();
+            expect(await viewer.count()).toBe(0);
+            await image.dblclick();
+          }
+          const original = viewer.locator("img.files-image");
+          await browserExpect(original).toHaveAttribute("alt", "chart.svg");
+          await original.evaluate((node) =>
+            (node as HTMLImageElement).decode(),
+          );
+          await screenshot(page, `explorer/${width}-markdown-figure`);
+          await page.keyboard.press("Escape");
+          await viewer.waitFor({ state: "detached" });
+          await page.waitForFunction(
+            () => !(globalThis as any).history.state?.imagePopout,
+          );
+          await browserExpect(
+            guide.getByText("Run notes", { exact: true }),
+          ).toBeVisible();
+          await browserExpect(
+            guide.getByRole("link", { name: "Run notes" }),
+          ).toHaveCount(0);
+          const modes = guide.getByRole("group", { name: "Markdown view" });
+          const source = modes.getByRole("button", { name: "Source" });
+          const preview = modes.getByRole("button", { name: "Preview" });
+          await browserExpect(preview).toHaveAttribute("aria-pressed", "true");
+          if (phone) {
+            await expectHitCorners(source);
+            await expectHitCorners(preview);
+            await expectHitCorners(
+              guide.getByRole("button", { name: "Back to files" }),
+            );
+            await expectHitCorners(
+              guide.getByRole("link", { name: "Download file" }),
+            );
+            await expectCompactHeader(guide, ".explorer-markdown h1");
+          }
+          await screenshot(page, `${width}-markdown-preview`);
+          const code = guide.locator(".explorer-source code");
+          await activate(source);
+          await browserExpect(source).toHaveAttribute("aria-pressed", "true");
+          await browserExpect(heading).toBeHidden();
+          expect(await code.textContent()).toBe(text);
+          if (!phone) {
+            const comment = "Explain the sample run";
+            await dispatchArtifactSelection(
+              page,
+              "mouse",
+              title,
+              guide.locator(".explorer-source"),
+            );
+            const draft = page.locator(".report-comment-popover:not([hidden])");
+            await draft.locator("textarea").fill(comment);
+            await draft
+              .getByRole("button", { name: "Comment", exact: true })
+              .click();
+            await guide.locator(".report-comment").waitFor();
+            await activate(preview);
+            await image.focus();
+            await browserExpect(image).toBeFocused();
+            await page.keyboard.press("Control+Enter");
+            expect(await viewer.count()).toBe(0);
+            await page.keyboard.press("Enter");
+            await viewer.waitFor();
+            await page.keyboard.press("Escape");
+            await viewer.waitFor({ state: "detached" });
+            await browserExpect(image).toBeFocused();
+            await page.waitForFunction(
+              () => !(globalThis as any).history.state?.imagePopout,
+            );
+            await activate(source);
+            await browserExpect(
+              guide.locator(".report-comment-input"),
+            ).toHaveValue(comment);
+            await guide.locator(".report-comment-del").click();
+          }
+
+          const files = tree.getByRole("button", {
+            name: "Back to files",
+            exact: true,
+          });
+          if (phone) await activate(files);
+          else await openExplorer(page, width);
+          await activate(row("docs/summary.md"));
+          await browserExpect(
+            file("docs/summary.md").getByRole("heading", {
+              name: "Run summary",
+            }),
+          ).toBeVisible();
+          if (phone) {
+            await activate(files);
+            await activate(row(path));
+            await browserExpect(heading).toBeVisible();
+            await browserExpect(preview).toHaveAttribute(
+              "aria-pressed",
+              "true",
+            );
+          } else {
+            await page
+              .getByRole("tab", { name: "guide.md", exact: true })
+              .click();
+            await browserExpect(source).toHaveAttribute("aria-pressed", "true");
+            await activate(preview);
+            await browserExpect(heading).toBeVisible();
+          }
+          await activate(
+            guide.getByRole("button", { name: "Edit", exact: true }),
+          );
+          const editor = guide.getByRole("textbox", { name: "File text" });
+          await browserExpect(editor).toHaveValue(text);
+          if (phone) await expectCompactHeader(guide, ".explorer-editor");
+          await screenshot(page, `${width}-markdown-edit`);
+          const edited = text.replace(title, "Updated workspace guide");
+          await editor.fill(edited);
+          await activate(
+            guide.getByRole("button", { name: "Save", exact: true }),
+          );
+          await browserExpect(
+            guide.getByText("Saved.", { exact: true }),
+          ).toBeVisible();
+          expect(await readFile(join(root, path), "utf8")).toBe(edited);
+          if (phone) await activate(preview);
+          else await preview.press("Enter");
+          await browserExpect(
+            guide.getByRole("heading", { name: "Updated workspace guide" }),
+          ).toBeVisible();
+          if (!phone) await browserExpect(preview).toBeFocused();
+          if (phone)
+            await activate(
+              tree.getByRole("button", { name: "Close Explorer", exact: true }),
+            );
+          else
+            await page.getByRole("tab", { name: "Chat", exact: true }).click();
+          await browserExpect(
+            page
+              .locator("#messages .msg.assistant")
+              .filter({ hasText: "Acknowledged." }),
+          ).toBeVisible();
+        } finally {
+          await context.close();
+        }
+      }
     } finally {
-      await page.close();
+      retire(root, join(tmpdir(), ".trash"));
     }
   },
-  // Feature: #0 Explorer HTML files render in the offline sandbox, with their source a toggle away
-  async function test_explorer_html_page(browser, base) {
-    const { cid } = await postFixture(base, "seed-explorer");
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await page.goto(`${base}#agent=${cid}`, { waitUntil: "domcontentloaded" });
-    await page.locator("#conv-title", { hasText: "Explorer demo" }).waitFor();
-    await page.locator('#pane-rail-panels [data-pane="explorer"]').click();
-    const tree = page.locator("#explorer .explorer-tree");
-    await tree.locator('[role="treeitem"][data-path="docs"]').click();
-    await tree.locator('[data-path="docs/page.html"]').click();
-    const tab = page.locator(".dock-panel", {
-      has: page.locator(".explorer-view-toggle"),
-    });
-    const frame = tab.locator("iframe.report-embed");
-    await frame.waitFor();
-    expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
-    expect(await frame.getAttribute("srcdoc")).toStartWith(
-      '<meta http-equiv="Content-Security-Policy" content="default-src \'none\';',
-    );
-    await page
-      .frameLocator(".dock-panel iframe.report-embed")
-      .locator("h1", { hasText: "Rendered page" })
-      .waitFor();
-    if (process.env.RECURSE_SCREENSHOT_DIR)
-      await page.screenshot({
-        path: `${process.env.RECURSE_SCREENSHOT_DIR}/explorer-html.png`,
+  // Feature: #3251 opening Explorer focuses search, whose results update lazily.
+  async function test_explorer_search_is_focused_and_lazy(browser, base) {
+    const root = await mkdtemp(join(tmpdir(), "browser-explorer-lazy-"));
+    let context: BrowserContext | undefined;
+    let testFailed = false;
+    try {
+      for (const name of [
+        "alpha-one.ts",
+        "alpha-two.ts",
+        "beta.ts",
+        "gamma.ts",
+      ])
+        await writeFile(join(root, name), `${name}\n`);
+      const { agent } = await postFixture(base, "seed-model-selection-error", {
+        agent: "explorer-lazy",
+        model: "fauxordinary/faux-1",
+        workdir: root,
       });
-    await tab.getByRole("button", { name: "Source" }).click();
-    expect(await frame.count()).toBe(0);
-    await tab
-      .locator("pre.report-doc", { hasText: '<h1 id="t">Static page</h1>' })
-      .waitFor();
-    await tab.getByRole("button", { name: "Preview" }).click();
-    await frame.waitFor();
-    await page.locator(".dv-tab", { hasText: "Explorer" }).click();
-    await tree.locator('[data-path="docs/plot.md"]').click();
-    const figure = page.locator(
-      '.dock-panel .files-markdown img[alt="Plot"]:not([hidden])',
-    );
-    await figure.waitFor();
-    const wide = page.locator(
-      '.dock-panel .files-markdown img[alt="Wide"]:not([hidden])',
-    );
-    await wide.waitFor();
-    const share = await wide.evaluate((image) => {
-      const column = image.closest(".files-markdown")!;
-      const style = (globalThis as any).getComputedStyle(column);
-      const inner =
-        column.clientWidth -
-        parseFloat(style.paddingLeft) -
-        parseFloat(style.paddingRight);
-      return image.getBoundingClientRect().width / inner;
-    });
-    expect(share).toBeCloseTo(0.5, 2);
-    await figure.dblclick();
-    const viewer = page.locator("dialog.image-popout");
-    const shown = viewer.locator(".files-detail img.files-image");
-    await shown.waitFor();
-    expect(await viewer.locator(".files-name").innerText()).toBe("plot.png");
-    expect(await shown.getAttribute("src")).toContain("/tree/raw");
-    expect(
-      await viewer.getByRole("button", { name: "Open in Files" }).count(),
-    ).toBe(0);
-    await page.keyboard.press("Escape");
-    await viewer.waitFor({ state: "detached" });
-    expect(
-      errors.filter((error) => !error.includes("directive 'navigate-to'")),
-    ).toEqual([]);
-    await context.close();
-  },
-  // Feature: #0 the Explorer browses and previews the conversation's working folder
-  async function test_explorer_desktop_and_phone(browser, base) {
-    const { cid } = await postFixture(base, "seed-explorer");
-    const desktop = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await desktop.newPage();
-    const errors = captureErrors(page);
-    await page.goto(`${base}#agent=${cid}`, { waitUntil: "domcontentloaded" });
-    await page.locator("#conv-title", { hasText: "Explorer demo" }).waitFor();
-    await page.locator('#pane-rail-panels [data-pane="explorer"]').waitFor();
-    const rail = await page
-      .locator("#pane-rail > *")
-      .evaluateAll((nodes) =>
-        nodes.map((node) => node.id || node.getAttribute("data-pane") || ""),
-      );
-    expect(rail.indexOf("share-link-btn")).toBe(rail.length - 2);
-    expect(rail.slice(-1)).toEqual(["pane-rail-panels"]);
-    const panels = page.locator("#pane-rail-panels .rail-btn[data-pane]");
-    expect(await panels.first().getAttribute("data-pane")).toBe("explorer");
-    await panels.first().click();
-    expect(await page.locator("#agent-list").isVisible()).toBe(true);
-    const tree = page.locator("#explorer .explorer-tree");
-    const docs = tree.locator('[role="treeitem"][data-path="docs"]');
-    await docs.waitFor();
-    expect(
-      await tree.locator('[data-path="build.log"]').getAttribute("class"),
-    ).toContain("ignored");
-    expect(
-      await tree
-        .locator('[role="treeitem"]')
-        .evaluateAll((rows) =>
-          rows.map((row) => row.getAttribute("data-path")),
+      const opened = await openPage(browser, {
+        viewport: { width: 1280, height: 800 },
+      });
+      context = opened.context;
+      const { page, errors } = opened;
+      await page.goto(`${base}#agent=${agent}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page
+        .locator("#conv-title", { hasText: "Choose a model" })
+        .waitFor();
+      await openExplorer(page, 1280);
+      const pane = page.locator('.pane-col[data-pane="explorer"]');
+      const search = pane.getByRole("combobox", { name: "Search files" });
+      await pane.locator('.explorer-row[data-path="beta.ts"]').waitFor();
+      expect(
+        await search.evaluate(
+          (node) => node === node.ownerDocument.activeElement,
         ),
-    ).toEqual([".git", "docs", ".gitignore", "build.log", "README.md"]);
-    await docs.click();
-    const guide = tree.locator('[data-path="docs/guide.md"]');
-    await guide.waitFor();
-    await docs.press("ArrowRight");
-    await focused(page, "docs/guide.md");
-    const groups = page.locator(".dv-groupview");
-    const tabs = page.locator(".dv-tab");
-    expect(await dockLayout(page)).toEqual([["Chat"], ["Explorer"]]);
-    const chatGroup = (await groups.first().boundingBox())!;
-    await tabs.filter({ hasText: "Explorer" }).dragTo(page.locator("body"), {
-      targetPosition: {
-        x: chatGroup.x + chatGroup.width / 2,
-        y: chatGroup.y + chatGroup.height / 2,
-      },
-    });
-    await page.waitForFunction(
-      () =>
-        (globalThis as any).document.querySelectorAll(".dv-groupview")
-          .length === 1,
-    );
-    expect(await dockLayout(page)).toEqual([["Chat", "Explorer"]]);
-    await guide.press("Enter");
-    const pane = page.locator('.pane-col[data-pane="explorer"]');
-    const guideTab = tabs.filter({ hasText: "guide.md" });
-    const guideDoc = page.locator(".dock-panel h1", {
-      hasText: "Explorer guide",
-    });
-    await guideDoc.waitFor();
-    expect(await dockLayout(page)).toEqual([["Chat", "Explorer", "guide.md"]]);
-    expect(
-      await guideTab
-        .locator(
-          'xpath=self::*[@title="docs/guide.md"] | .//*[@title="docs/guide.md"]',
-        )
-        .count(),
-    ).toBe(1);
-    expect(await guideDoc.locator("xpath=..").locator("li").count()).toBe(2);
-    const explorerTab = tabs.filter({ hasText: "Explorer" });
-    await explorerTab.click();
-    await docs.waitFor();
-    const edgeDrop = async (tab: typeof tabs, x: number, y: number) => {
-      const count = await groups.count();
-      await tab.dragTo(page.locator("body"), { targetPosition: { x, y } });
-      await page.waitForFunction(
-        (count) =>
-          (globalThis as any).document.querySelectorAll(".dv-groupview")
-            .length ===
-          count + 1,
-        count,
-      );
-    };
-    const whole = (await groups.first().boundingBox())!;
-    await edgeDrop(explorerTab, whole.x + 12, whole.y + whole.height / 2);
-    expect(await dockLayout(page)).toEqual([
-      ["Chat", "guide.md"],
-      ["Explorer"],
-    ]);
-    expect(await pane.isVisible()).toBe(true);
-    await guide.press("h");
-    await focused(page, "docs");
-    await docs.press("h");
-    expect(await guide.count()).toBe(0);
-    const readme = tree.locator('[data-path="README.md"]');
-    await readme.click();
-    const readmeDoc = page.locator(".dock-panel h1", {
-      hasText: "Demo project",
-    });
-    await readmeDoc.waitFor();
-    expect(await dockLayout(page)).toEqual([
-      ["Chat", "guide.md", "README.md"],
-      ["Explorer"],
-    ]);
-    await guideTab.click();
-    await guideDoc.waitFor();
-    expect(await readmeDoc.isVisible()).toBe(false);
-    await readme.click();
-    await readmeDoc.waitFor();
-    expect(await tabs.count()).toBe(4);
-    const reloads = conversationReads(page, cid);
-    await page.locator(".agent.selected", { hasText: "Explorer demo" }).click();
-    await page.waitForFunction(
-      () => (globalThis as any).document.activeElement?.id === "input",
-    );
-    expect(await page.locator("#input").isVisible()).toBe(true);
-    expect(await readmeDoc.isVisible()).toBe(false);
-    expect(
-      await page.locator(".dv-tab.dv-active-tab", { hasText: "Chat" }).count(),
-    ).toBe(1);
-    expect(reloads).toEqual([]);
-    await tabs.filter({ hasText: "README.md" }).click();
-    await readmeDoc.waitFor();
-    await panels.first().click();
-    await page.locator("#explorer").waitFor({ state: "detached" });
-    expect(await dockLayout(page)).toEqual([["Chat", "guide.md", "README.md"]]);
-    await panels.first().click();
-    await docs.waitFor();
-    expect(await dockLayout(page)).toEqual([
-      ["Chat", "guide.md", "README.md"],
-      ["Explorer"],
-    ]);
-    const files = (await groups.first().boundingBox())!;
-    await explorerTab.dragTo(page.locator("body"), {
-      targetPosition: { x: files.x + 12, y: files.y + files.height / 2 },
-    });
-    await page.waitForFunction(
-      (left) =>
-        [...(globalThis as any).document.querySelectorAll(".dv-groupview")]
-          .find((group: any) => group.textContent.includes("Explorer"))
-          ?.getBoundingClientRect().left <
-        left + 20,
-      files.x,
-    );
-    const readmeBox = (await readmeDoc.boundingBox())!;
-    const filesGroup = (await groups
-      .filter({ has: tabs.filter({ hasText: "README.md" }) })
-      .boundingBox())!;
-    await guideTab.click();
-    await guideDoc.waitFor();
-    await edgeDrop(
-      guideTab,
-      filesGroup.x + filesGroup.width / 2,
-      filesGroup.y + filesGroup.height - 30,
-    );
-    expect(await guideDoc.isVisible()).toBe(true);
-    await readmeDoc.waitFor();
-    await tree.locator('[data-path=".gitignore"]').click();
-    const ignoreTab = tabs.filter({ hasText: ".gitignore" });
-    await ignoreTab.waitFor();
-    expect(await groups.count()).toBe(3);
-    expect(
-      await groups
-        .filter({ has: tabs.filter({ hasText: "README.md" }) })
-        .filter({ has: ignoreTab })
-        .count(),
-    ).toBe(1);
-    if (process.env.RECURSE_SCREENSHOT_DIR)
-      await page.screenshot({
-        path: `${process.env.RECURSE_SCREENSHOT_DIR}/dock-split.png`,
-      });
-    const heights = await page.evaluate(() => {
-      const document = (globalThis as any).document;
-      const height = (selector: string) =>
-        document.querySelector(selector).getBoundingClientRect().height;
-      return [height("#agent-list .agent.selected"), height("#dock .dv-tab")];
-    });
-    expect(Math.abs(heights[0] - heights[1])).toBeLessThan(0.5);
-    const arranged = await dockLayout(page);
-    await page.waitForFunction(() =>
-      Object.values((globalThis as any).localStorage).some((value) =>
-        String(value).includes("file:.gitignore"),
-      ),
-    );
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await ignoreTab.waitFor();
-    expect(await dockLayout(page)).toEqual(arranged);
-    await page.locator(".agent", { hasText: "Agent" }).first().click();
-    await ignoreTab.waitFor({ state: "detached" });
-    expect(await dockLayout(page)).toEqual([["Chat"]]);
-    await page.locator(".agent", { hasText: "Explorer demo" }).click();
-    await ignoreTab.waitFor();
-    expect(await dockLayout(page)).toEqual(arranged);
-    await ignoreTab.hover();
-    await ignoreTab.locator(".dv-default-tab-action").click();
-    await guideTab.hover();
-    await guideTab.locator(".dv-default-tab-action").click();
-    await guideTab.waitFor({ state: "detached" });
-    expect(await tabs.count()).toBe(3);
-    const chatTab = tabs.filter({ hasText: "Chat" });
-    const input = page.locator("#input");
-    await chatTab.click();
-    await input.fill("draft survives the move");
-    await input.press("ArrowLeft");
-    await edgeDrop(
-      chatTab,
-      readmeBox.x + readmeBox.width - 12,
-      readmeBox.y + readmeBox.height / 2,
-    );
-    expect(await input.inputValue()).toBe("draft survives the move");
-    expect(await input.isVisible()).toBe(true);
-    expect(
-      await page.evaluate(() => {
-        const doc = (globalThis as any).document;
-        return [doc.activeElement?.id, doc.activeElement?.selectionStart];
-      }),
-    ).toEqual(["input", 22]);
-    expect(await readmeDoc.isVisible()).toBe(true);
-    if (process.env.RECURSE_SCREENSHOT_DIR)
-      await page.screenshot({
-        path: `${process.env.RECURSE_SCREENSHOT_DIR}/dock-chat.png`,
-      });
-    await chatTab.hover();
-    await chatTab.locator(".dv-default-tab-action").click();
-    await chatTab.waitFor({ state: "detached" });
-    expect(await input.isVisible()).toBe(false);
-    const chatButton = page.locator("#chat-btn");
-    expect(await chatButton.getAttribute("aria-pressed")).toBe("false");
-    await page.locator("body").press("i");
-    await chatTab.waitFor();
-    await page.waitForFunction(
-      () => (globalThis as any).document.activeElement?.id === "input",
-    );
-    expect(await input.inputValue()).toBe("draft survives the move");
-    await chatTab.hover();
-    await chatTab.locator(".dv-default-tab-action").click();
-    await chatTab.waitFor({ state: "detached" });
-    await chatButton.click();
-    await chatTab.waitFor();
-    await input.waitFor();
-    await page.waitForFunction(
-      () => (globalThis as any).document.activeElement?.id === "input",
-    );
-    await panels.first().click();
-    await page.locator("#explorer").waitFor({ state: "detached" });
-    await page.locator("body").press("E");
-    await docs.waitFor();
-    await tree.locator('[data-path=".gitignore"]').click();
-    await ignoreTab.waitFor();
-    const ignoreText = page.locator(".dock-panel pre.report-doc", {
-      hasText: "*.log",
-    });
-    await ignoreText.waitFor();
-    const span = await ignoreText.evaluate((pre: any) => {
-      const node = pre.ownerDocument.createTreeWalker(pre, 4).nextNode();
-      const range = pre.ownerDocument.createRange();
-      range.setStart(node, 0);
-      range.setEnd(node, 5);
-      const rect = range.getBoundingClientRect();
-      return {
-        left: rect.left,
-        right: rect.right,
-        y: (rect.top + rect.bottom) / 2,
+      ).toBeTrue();
+      const shown = () =>
+        pane
+          .locator(".explorer-result")
+          .evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute("data-path")),
+          );
+      await page.keyboard.type("alpha");
+      await pane
+        .locator('.explorer-result[data-path="alpha-two.ts"]')
+        .waitFor();
+      expect((await shown()).sort()).toEqual(["alpha-one.ts", "alpha-two.ts"]);
+      const held = {
+        gamma: Promise.withResolvers<Route>(),
+        beta: Promise.withResolvers<Route>(),
       };
-    });
-    await page.mouse.move(span.left + 1, span.y);
-    await page.mouse.down();
-    await page.mouse.move(span.right - 1, span.y, { steps: 8 });
-    await page.mouse.up();
-    const popover = page.locator(".report-comment-popover");
-    await popover.waitFor();
-    await popover.locator("textarea").fill("Why ignore logs?");
-    await popover.getByRole("button", { name: "Comment" }).click();
-    const filePanel = page.locator(".dock-panel", {
-      has: page.locator("pre.report-doc", { hasText: "*.log" }),
-    });
-    await filePanel.locator(".report-comment").waitFor();
-    const delivered = page.waitForRequest((request) =>
-      request.url().endsWith(`/api/conversations/${cid}/deliver`),
-    );
-    await filePanel.getByRole("button", { name: "Submit comments" }).click();
-    expect((await delivered).postDataJSON().content).toMatch(
-      /^Comments on file "\.gitignore" \(path: \/\S+\/\.gitignore\):\n\n- line 1, chars 0-5:\n> \*\.log\nWhy ignore logs\?$/,
-    );
-    await page.addInitScript(() => {
-      const storage = (globalThis as any).localStorage;
-      for (const key of Object.keys(storage)) {
-        const raw = String(storage.getItem(key));
-        if (raw.includes('"grid"'))
-          storage.setItem(key, raw.replaceAll('"grid"', '"grip"'));
-      }
-    });
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator(".dv-tab", { hasText: "Chat" }).waitFor();
-    await page.locator(".dv-tab", { hasText: "Explorer" }).waitFor();
-    expect(await dockLayout(page)).toEqual([["Chat"], ["Explorer"]]);
-    expect(errors).toEqual([]);
-    await desktop.close();
-
-    const phone = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const mobile = await phone.newPage();
-    const phoneErrors = captureErrors(mobile);
-    await mobile.goto(`${base}#agent=${cid}`, {
-      waitUntil: "domcontentloaded",
-    });
-    await mobile.locator("#conv-title", { hasText: "Explorer demo" }).waitFor();
-    await mobile.locator("#pane-fab").click();
-    await mobile.locator('#pane-menu-panels [data-pane="explorer"]').click();
-    const phoneReadme = mobile.locator('#explorer [data-path="README.md"]');
-    await phoneReadme.click();
-    const phonePane = mobile.locator('.pane-col[data-pane="explorer"]');
-    const readmeTab = mobile.locator('.pane-col[data-pane="file:README.md"]');
-    await readmeTab.locator("h1", { hasText: "Demo project" }).waitFor();
-    expect(await phonePane.count()).toBe(0);
-    await readmeTab.locator("a", { hasText: "guide" }).click();
-    const phoneGuide = mobile.locator(
-      '.pane-col[data-pane="file:docs/guide.md"]',
-    );
-    await phoneGuide.locator("h1", { hasText: "Explorer guide" }).waitFor();
-    await mobile.locator("#pane-fab").click();
-    await mobile
-      .locator("#pane-menu-panels .pane-menu-item", { hasText: "README.md" })
-      .click();
-    await readmeTab.locator("h1", { hasText: "Demo project" }).waitFor();
-    await readmeTab
-      .getByRole("button", { name: "Close README.md", exact: true })
-      .click();
-    await phoneReadme.waitFor();
-    await mobile.locator("#pane-fab").click();
-    expect(
-      await mobile
-        .locator("#pane-menu-panels .pane-menu-item")
-        .allTextContents(),
-    ).toContain("guide.md");
-    await mobile.locator("#pane-fab").click();
-    await mobile.locator("#menu-btn").click();
-    await phonePane.waitFor({ state: "hidden" });
-    await showAgentList(mobile);
-    const phoneReloads = conversationReads(mobile, cid);
-    await mobile
-      .locator(".agent.selected", { hasText: "Explorer demo" })
-      .click();
-    await mobile.locator("html:not(.phone-list) #sidebar[inert]").waitFor({
-      state: "attached",
-    });
-    expect(
-      await mobile
-        .locator("#conv-title", { hasText: "Explorer demo" })
-        .isVisible(),
-    ).toBe(true);
-    expect(await phonePane.isVisible()).toBe(false);
-    expect(phoneReloads).toEqual([]);
-    expect(phoneErrors).toEqual([]);
-    await phone.close();
-  },
-
-  // Feature: #0 a closed window reopens where it was, by its tab or the rail
-  async function test_dock_reopens_where_closed(browser, base) {
-    const { cid } = await postFixture(base, "seed-explorer");
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await page.goto(`${base}#agent=${cid}`, { waitUntil: "domcontentloaded" });
-    const button = page.locator('#pane-rail-panels [data-pane="explorer"]');
-    await button.click();
-    const explorer = page.locator(".dv-tab", { hasText: "Explorer" });
-    await explorer.waitFor();
-    const left = (name: string) =>
-      page.evaluate(
-        (name) =>
-          [...(globalThis as any).document.querySelectorAll(".dv-groupview")]
-            .find((group: any) => group.textContent.includes(name))
-            .getBoundingClientRect().left,
-        name,
+      const searchPath = `**/api/conversations/${agent}/tree/search?*`;
+      await page.route(searchPath, (route) => {
+        const query = new URL(route.request().url()).searchParams.get("q");
+        if (query === "gamma" || query === "beta") held[query].resolve(route);
+        else void route.continue();
+      });
+      await search.fill("gamma");
+      const gamma = await held.gamma.promise;
+      expect((await shown()).sort()).toEqual(["alpha-one.ts", "alpha-two.ts"]);
+      expect(await pane.getByText(/Searching/).count()).toBe(0);
+      expect(await pane.locator(".explorer-row").count()).toBe(0);
+      const gammaDropped = page.waitForEvent("requestfailed", {
+        predicate: (request) => request === gamma.request(),
+      });
+      await search.fill("beta");
+      const beta = await held.beta.promise;
+      expect((await shown()).sort()).toEqual(["alpha-one.ts", "alpha-two.ts"]);
+      await pane.locator('.explorer-result[data-path="alpha-two.ts"]').focus();
+      await beta.continue();
+      await pane.locator('.explorer-result[data-path="beta.ts"]').waitFor();
+      const betaSet = await shown();
+      expect(betaSet[0]).toBe("beta.ts");
+      expect(betaSet).not.toContain("alpha-two.ts");
+      expect(
+        await pane
+          .locator(".explorer-result.pane-item-cursor")
+          .evaluate((node) => [
+            node === node.ownerDocument.activeElement,
+            node.getAttribute("data-path"),
+          ]),
+      ).toEqual([true, "beta.ts"]);
+      await gamma.continue().catch(() => {});
+      expect((await gammaDropped).failure()?.errorText).toContain(
+        "ERR_ABORTED",
       );
-    const chat = (await page.locator(".dv-groupview").first().boundingBox())!;
-    await explorer.dragTo(page.locator("body"), {
-      targetPosition: { x: chat.x + 12, y: chat.y + chat.height / 2 },
+      expect(await shown()).toEqual(betaSet);
+      await page.unroute(searchPath);
+      await search.press("Enter");
+      await page
+        .locator(".pane-col.file-tab .explorer-source", {
+          hasText: "beta.ts",
+        })
+        .waitFor();
+      await search.press("Escape");
+      expect(await search.inputValue()).toBe("");
+      await pane.locator('.explorer-row[data-path="beta.ts"]').waitFor();
+      await search.press("Escape");
+      expect(
+        await pane
+          .locator(".explorer-row.pane-item-cursor")
+          .evaluate((node) => node === node.ownerDocument.activeElement),
+      ).toBeTrue();
+      expect(errors).toEqual([]);
+    } catch (error) {
+      testFailed = true;
+      throw error;
+    } finally {
+      const cleanupErrors: unknown[] = [];
+      try {
+        await context?.close();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      try {
+        retire(root, join(tmpdir(), ".trash"));
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      if (cleanupErrors.length) {
+        const message = "Explorer lazy search cleanup failed";
+        if (testFailed) console.error(message, ...cleanupErrors);
+        else if (cleanupErrors.length === 1) throw cleanupErrors[0];
+        else throw new AggregateError(cleanupErrors, message);
+      }
+    }
+  },
+  // Regression: #3195 copy the opened file's folder, not an older tree root.
+  async function test_explorer_copy_uses_opened_working_folder(browser, base) {
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 1280, height: 915 },
+      permissions: ["clipboard-read", "clipboard-write"],
     });
-    await page.waitForFunction(() => {
-      const groups = [
-        ...(globalThis as any).document.querySelectorAll(".dv-groupview"),
-      ];
-      const at = (name: string) =>
-        groups
-          .find((group: any) => group.textContent.includes(name))
-          ?.getBoundingClientRect().left;
-      return at("Explorer") < at("Chat");
-    });
-    const placed = await left("Explorer");
-    expect(placed).toBeLessThan(await left("Chat"));
-    await explorer.hover();
-    await explorer.locator(".dv-default-tab-action").click();
-    await explorer.waitFor({ state: "detached" });
-    await button.click();
-    await explorer.waitFor();
-    expect(await dockLayout(page)).toEqual([["Chat"], ["Explorer"]]);
-    expect(await left("Explorer")).toBeCloseTo(placed, 0);
-    await button.click();
-    await explorer.waitFor({ state: "detached" });
-    await page.reload({ waitUntil: "domcontentloaded" });
-    await page.locator(".dv-tab", { hasText: "Chat" }).waitFor();
-    await button.click();
-    await explorer.waitFor();
-    expect(await left("Explorer")).toBeCloseTo(placed, 0);
-    expect(await left("Explorer")).toBeLessThan(await left("Chat"));
-    expect(errors).toEqual([]);
-    await context.close();
+    const roots = new Set<string>();
+    try {
+      const first = await postFixture(base, "seed-changes-base");
+      await page.goto(`${base}#agent=${first.cid}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await openExplorer(page, 1280);
+      const pane = page.locator('.pane-col[data-pane="explorer"]');
+      await page.waitForFunction(() =>
+        (globalThis as any).document
+          .querySelector(".explorer-root")
+          ?.getAttribute("title"),
+      );
+      const firstRoot = (await pane
+        .locator(".explorer-root")
+        .getAttribute("title"))!;
+      expect(firstRoot).toMatch(/\/(?:changes-base|pi-seed-cwd)-[^/]+$/);
+      roots.add(firstRoot);
+      await writeFile(join(firstRoot, "a.txt"), "First working folder\n");
+      await pane
+        .getByRole("button", { name: "Refresh working folder" })
+        .click();
+      const row = pane.locator('.explorer-row[data-path="a.txt"]');
+      await row.waitFor();
+      await postFixture(base, "seed-changes-base");
+      const listing = await page.request.get(
+        `${base}api/conversations/${first.cid}/tree`,
+      );
+      expect(listing.ok()).toBeTrue();
+      const secondRoot: string = (await listing.json()).root;
+      expect(secondRoot).toMatch(/\/(?:changes-base|pi-seed-cwd)-[^/]+$/);
+      expect(secondRoot).not.toBe(firstRoot);
+      roots.add(secondRoot);
+      await writeFile(join(secondRoot, "a.txt"), "Second working folder\n");
+      expect(await pane.locator(".explorer-root").getAttribute("title")).toBe(
+        firstRoot,
+      );
+      await row.focus();
+      await page.keyboard.press("l");
+      const file = page.locator(".pane-col.file-tab");
+      await file
+        .locator(".explorer-source", { hasText: "Second working folder" })
+        .waitFor();
+      await page.keyboard.press("y");
+      await file.getByText("Path copied.", { exact: true }).waitFor();
+      expect(
+        await page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.readText(),
+        ),
+      ).toBe(`${secondRoot}/a.txt`);
+    } finally {
+      await context.close();
+      for (const root of roots) retire(root, join(dirname(root), ".trash"));
+    }
   },
 ];
-
 if (import.meta.main) await runBrowserTests([["explorer", tests]]);

@@ -12,32 +12,31 @@ import {
   unlink,
 } from "node:fs/promises";
 import { basename, dirname, parse } from "node:path";
+import { slowSpan } from "./slow-span";
 
-export const LOG_MAX_BYTES = 5 * 1024 * 1024;
-export const LOG_BACKUP_COUNT = 4;
-export const LOGGER_NAME = "recurse";
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+const LOG_BACKUP_COUNT = 4;
+const LOGGER_NAME = "recurse";
 export const DEBUG = 10;
 export const INFO = 20;
 export const WARNING = 30;
 export const ERROR = 40;
+const UNKNOWN_ROUTE = ":unknown";
+
+/** `/api/x/{cid}` and `/static/{path:path}` → log-safe `:param` segments. */
+export function templateRoute(template: string | null): string {
+  if (template === null || !template.startsWith("/")) return UNKNOWN_ROUTE;
+  return template.replace(/\{([\p{L}\p{N}_]+)(:[^}]*)?\}/gu, ":$1");
+}
 
 const EVENT_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const FIELD_RE = /^[a-z][a-z0-9_]{0,63}$/;
 const SAFE_VALUE_RE = /^[A-Za-z0-9_.:@/+,-]{1,200}$/;
 
-export interface ExceptionFrame {
+interface ExceptionFrame {
   readonly filename: string;
   readonly line: number;
   readonly name: string;
-}
-
-export interface ExceptionDiagnostic {
-  readonly type_name: string;
-  readonly message?: unknown;
-  readonly frames?: readonly ExceptionFrame[];
-  readonly cause?: ExceptionDiagnostic | null;
-  readonly context?: ExceptionDiagnostic | null;
-  readonly suppress_context?: boolean;
 }
 
 export interface RuntimeLogRecord {
@@ -55,7 +54,7 @@ export interface LogSink {
 }
 
 /** Python-compatible safe scalar/container rendering for log fields. */
-export function safeValue(value: unknown): string {
+function safeValue(value: unknown): string {
   if (value === null || value === undefined) return "-";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") {
@@ -87,7 +86,7 @@ export function recordMessage(
 }
 
 // Python exception type-name policy for serializable diagnostic descriptors.
-export function typeName(error: unknown): string {
+function typeName(error: unknown): string {
   let name = "unknown_exception";
   if (error instanceof Error) name = error.name || error.constructor.name;
   else if (isObject(error) && typeof error.type_name === "string") {
@@ -294,7 +293,11 @@ export class RotatingFileSink implements LogSink {
 
   write(record: RuntimeLogRecord): void {
     if (this.closed) return;
-    const bytes = `${formatRecord(record)}\n`;
+    const bytes = slowSpan(
+      "log_record_format",
+      undefined,
+      () => `${formatRecord(record)}\n`,
+    );
     this.queue = this.queue.then(async () => {
       if (this.failure !== undefined) return;
       try {
@@ -316,22 +319,28 @@ export class RotatingFileSink implements LogSink {
   }
 
   private async append(text: string): Promise<void> {
-    const boundedText = boundRecordText(text, this.maxBytes);
+    const boundedText = slowSpan("log_record_bound", undefined, () =>
+      boundRecordText(text, this.maxBytes),
+    );
     const incomingBytes = Buffer.byteLength(boundedText, "utf8");
     let currentBytes = 0;
     try {
-      currentBytes = (await stat(this.path)).size;
+      currentBytes = (
+        await slowSpan("log_stat_call", undefined, () => stat(this.path))
+      ).size;
     } catch (error) {
       if (!isMissingFile(error)) throw error;
     }
     if (currentBytes + incomingBytes >= this.maxBytes) {
       await this.rotate();
     }
-    await appendFile(this.path, boundedText, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await chmod(this.path, 0o600);
+    await slowSpan("log_append_call", undefined, () =>
+      appendFile(this.path, boundedText, {
+        encoding: "utf8",
+        mode: 0o600,
+      }),
+    );
+    await slowSpan("log_chmod_call", undefined, () => chmod(this.path, 0o600));
   }
 
   private async rotate(): Promise<void> {
@@ -340,7 +349,9 @@ export class RotatingFileSink implements LogSink {
       const destination = `${this.path}.${index}`;
       await removeIfPresent(destination);
       try {
-        await rename(source, destination);
+        await slowSpan("log_rotate_call", undefined, () =>
+          rename(source, destination),
+        );
       } catch (error) {
         if (!isMissingFile(error)) throw error;
       }
@@ -457,7 +468,7 @@ function isMissingFile(error: unknown): boolean {
 
 async function removeIfPresent(path: string): Promise<void> {
   try {
-    await unlink(path);
+    await slowSpan("log_unlink_call", undefined, () => unlink(path));
   } catch (error) {
     if (!isMissingFile(error)) throw error;
   }

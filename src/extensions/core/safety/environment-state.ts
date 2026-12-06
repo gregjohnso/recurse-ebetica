@@ -10,7 +10,7 @@ const MAX_NAME = 128;
 export const MAX_FILE = 65_536;
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const LINE = /^export ([A-Za-z_][A-Za-z0-9_]*)=('(?:[^'\r\n]|'"'"')*')$/;
-export type EnvironmentOverride = { name: string; value: string; line: string };
+type EnvironmentOverride = { name: string; value: string; line: string };
 
 function uid(): number {
   const value = process.getuid?.();
@@ -27,8 +27,9 @@ export function shellQuote(value: string): string {
   return "'" + value.replaceAll("'", "'\"'\"'") + "'";
 }
 
-export function parseEnvironmentOverrides(
+function parseEnvironmentOverrides(
   contents: string,
+  strict = false,
 ): Map<string, EnvironmentOverride> {
   if (Buffer.byteLength(contents) > MAX_FILE)
     throw new Error("Environment override state is too large.");
@@ -42,12 +43,14 @@ export function parseEnvironmentOverrides(
         value: quoted.slice(1, -1).replaceAll(`'"'"'`, "'"),
         line,
       });
+    } else if (strict && line !== "") {
+      throw new Error("Environment override state has other shell code.");
     }
   }
   return overrides;
 }
 
-export function fixedPath(env: NodeJS.ProcessEnv): string | undefined {
+function fixedPath(env: NodeJS.ProcessEnv): string | undefined {
   const path = env.RECURSE_AGENT_ENV_FILE;
   const scratch = env.RECURSE_AGENT_TMPDIR;
   if (!path || !scratch || !isAbsolute(path) || !isAbsolute(scratch))
@@ -71,15 +74,13 @@ async function validateDirectory(path: string): Promise<void> {
   }
 }
 
-export async function readOverrides(
-  path: string,
-): Promise<Map<string, EnvironmentOverride>> {
+async function readText(path: string): Promise<string> {
   await validateDirectory(path);
   let info;
   try {
     info = await lstat(path);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
   }
   if (
@@ -93,10 +94,16 @@ export async function readOverrides(
   }
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    return parseEnvironmentOverrides(await handle.readFile("utf8"));
+    return await handle.readFile("utf8");
   } finally {
     await handle.close();
   }
+}
+
+async function readOverrides(
+  path: string,
+): Promise<Map<string, EnvironmentOverride>> {
+  return parseEnvironmentOverrides(await readText(path));
 }
 
 export async function readEnvironmentOverrides(
@@ -104,4 +111,26 @@ export async function readEnvironmentOverrides(
 ): Promise<Map<string, EnvironmentOverride>> {
   const path = fixedPath(env);
   return path ? readOverrides(path) : new Map();
+}
+
+/**
+ * The names `env.sh` overrides, or undefined when the shell could source
+ * anything else from it (another path, or a line that is not a plain export).
+ */
+export async function plainEnvironmentOverrides(
+  env: NodeJS.ProcessEnv,
+): Promise<{ names: string[]; path?: string; text?: string } | undefined> {
+  if (!env.RECURSE_AGENT_ENV_FILE) return { names: [] };
+  const path = fixedPath(env);
+  if (!path) return undefined;
+  try {
+    const text = await readText(path);
+    return {
+      names: [...parseEnvironmentOverrides(text, true).keys()],
+      path,
+      text,
+    };
+  } catch {
+    return undefined;
+  }
 }

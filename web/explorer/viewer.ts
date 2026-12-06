@@ -1,0 +1,1107 @@
+// One file viewer per pane body, shared by inline Explorer and file tabs.
+// Draft text stays in memory and the save request; the agent sees only the path.
+import { html, nothing, render, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
+import { live } from "lit/directives/live.js";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { backendFor } from "../backends/index.js";
+import { openFileTab, openPane } from "../panes.js";
+import { copyText } from "../tool_details.js";
+import { highlightSource } from "../source-preview.js";
+import {
+  fileViewModes,
+  HTML_OFFLINE_NOTE,
+  HTML_PREVIEW_FAILED,
+  isHtmlFile,
+  PREVIEW_TOO_LARGE,
+} from "../html-file-view.js";
+import { renderDocumentMarkdown } from "../document-markdown.js";
+import { sendOperatorMessage } from "../conversation/index.js";
+import {
+  claimComments,
+  commentRendering,
+  createCommentState,
+  currentCommentKey,
+  discardCurrent,
+  dropComments,
+  pendingFor,
+  reanchor,
+  renderComments,
+  syncSelectionDraft,
+  type CommentPane,
+} from "../artifacts/index.js";
+import { commentMount } from "../comments/selection-draft/index.js";
+import { installBoxComments } from "../comments/box/index.js";
+import {
+  detailImage,
+  mountViewers,
+  previewTemplate,
+  releaseViewers,
+  syncDrawButton,
+} from "../files/index.js";
+import { drawOn } from "../image-preview/index.js";
+import type { SessionFile } from "../files/model.js";
+import { BACK_ICON, FILE_DOWNLOAD_ICON, PEN_ICON } from "../icons.js";
+import { askToConfirm } from "../confirm-dialog.js";
+import type { PaneCacheDef, PaneNavigation } from "../types.js";
+import type { ExplorerPreview } from "../../src/web/explorer_io.js";
+import { absolutePath, endpoint, read } from "./io.js";
+
+interface ExplorerElement extends HTMLElement {
+  _rs?: CommentPane["_rs"];
+}
+export interface Viewer {
+  cid: string;
+  element: ExplorerElement;
+  readonly root: string;
+  file: string | null;
+  tabId?: string;
+  filePaths: string[];
+  notice: string;
+  preview?: ExplorerPreview;
+  previewText: string;
+  formattedPreview: boolean;
+  formattedLoading?: "open" | "switch";
+  htmlFrameFailed?: boolean;
+  markdownRender?: AbortController;
+  tabSeed?: ExplorerPreview;
+  previewError: string;
+  previewLoading: boolean;
+  previewRequest?: AbortController;
+  /** Editor text; `editBase` is the opened version, null for a new file. */
+  editing: boolean;
+  draft: string;
+  editBase: string | null;
+  saving: boolean;
+  saveError: string;
+  conflict: boolean;
+  pathExpanded: boolean;
+  disposed: boolean;
+  repaint: () => void;
+  listedPaths: () => string[];
+}
+const viewers = new WeakMap<HTMLElement, Viewer>();
+const boxComments = new WeakSet<HTMLElement>();
+const MAX_PREVIEW = 256 * 1024;
+const previewFormat = (path: string) =>
+  isHtmlFile(path)
+    ? "HTML"
+    : /\.(?:md|markdown)$/i.test(path)
+      ? "Markdown"
+      : null;
+export const phone = matchMedia("(max-width: 700px)");
+
+const filePath = (view: Viewer, path = view.file!): string =>
+  view.root ? absolutePath(view.root, path) : path;
+export const visiblePath = (path: string): string =>
+  path.replace(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu,
+    (char) =>
+      `\\u${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`,
+  );
+const unsaved = new Set<string>();
+const draftKey = (view: Viewer): string => `${view.cid}\n${filePath(view)}`;
+
+let askingDiscard = false;
+const dropDraft = (view: Viewer): void => {
+  unsaved.delete(draftKey(view));
+  Object.assign(view, { editing: false, draft: "", saveError: "" });
+};
+
+/** Unsaved text asks first and returns false; Discard drops it, then `retry`. */
+function closeEditor(
+  view: Viewer | undefined,
+  retry: () => void,
+  canLeave = () => true,
+): boolean {
+  if (!view?.editing) return canLeave();
+  if (view.draft !== (view.editBase === null ? "" : view.previewText)) {
+    if (askingDiscard) return false;
+    askingDiscard = true;
+    void askToConfirm({
+      title: `Discard your unsaved changes to ${visiblePath(view.file!)}?`,
+      keep: "Keep editing",
+      confirm: "Discard",
+    }).then((discard) => {
+      askingDiscard = false;
+      if (!discard || !view.editing) return;
+      dropDraft(view);
+      retry();
+    });
+    return false;
+  }
+  if (!canLeave()) return false;
+  dropDraft(view);
+  return true;
+}
+
+export function hasUnsaved(cid: string, path: string): boolean {
+  return unsaved.has(`${cid}\n${path}`);
+}
+
+export function guardViewerClose(
+  element: HTMLElement,
+  preserveComments: boolean,
+  retry: () => void,
+  leaveComments = () =>
+    !(element as ExplorerElement)._rs ||
+    discardCurrent(element as CommentPane, retry),
+): boolean {
+  const view = viewers.get(element);
+  return closeEditor(
+    view,
+    () => {
+      view?.repaint();
+      retry();
+    },
+    () => preserveComments || leaveComments(),
+  );
+}
+
+export async function openFile(view: Viewer, path: string): Promise<void> {
+  if (phone.matches) return loadFile(view, path);
+  view.previewRequest?.abort();
+  const controller = new AbortController();
+  view.previewRequest = controller;
+  view.notice = "Loading file…";
+  view.repaint();
+  try {
+    const preview = await read<ExplorerPreview>(
+      view.cid,
+      endpoint(view.cid, "/file", { path }),
+      controller.signal,
+    );
+    if (controller.signal.aborted || view.disposed) return;
+    const paths = view.file ? view.filePaths : view.listedPaths();
+    const opened = openFileTab(
+      "explorer",
+      JSON.stringify([preview.root, preview.path]),
+      { cid: view.cid, preview, paths },
+    );
+    view.notice = opened ? "" : "Close a file tab before opening another.";
+  } catch (error) {
+    if (!controller.signal.aborted)
+      view.notice =
+        error instanceof Error ? error.message : "Could not open file.";
+  } finally {
+    if (!controller.signal.aborted) view.repaint();
+  }
+}
+
+async function loadFile(
+  view: Viewer,
+  path: string,
+  more = false,
+): Promise<void> {
+  if (!more && !closeEditor(view, () => void loadFile(view, path, more)))
+    return;
+  if (
+    !more &&
+    view.element._rs &&
+    !discardCurrent(
+      view.element as CommentPane,
+      () => void loadFile(view, path),
+    )
+  )
+    return;
+  if (!more) {
+    if (!view.file) view.filePaths = view.listedPaths();
+    view.notice = "";
+    view.file = path;
+    view.preview = undefined;
+    view.previewText = "";
+    view.formattedPreview = false;
+    view.htmlFrameFailed = false;
+  }
+  await loadPreview(view, path, more ? "source" : "initial");
+}
+
+async function loadPreview(
+  view: Viewer,
+  path: string,
+  stage: "source" | "initial" | "remaining" | "switch",
+): Promise<void> {
+  view.previewRequest?.abort();
+  const controller = new AbortController();
+  view.previewRequest = controller;
+  view.previewError = "";
+  view.formattedLoading =
+    stage === "source" || !previewFormat(path)
+      ? undefined
+      : stage === "switch"
+        ? "switch"
+        : "open";
+  view.previewLoading = true;
+  view.repaint();
+  try {
+    if (stage === "source" || stage === "initial")
+      await readFileChunk(view, path, controller.signal);
+    if (view.formattedLoading)
+      await completeFormattedPreview(view, path, controller.signal);
+  } catch (error) {
+    if (!controller.signal.aborted)
+      view.previewError =
+        error instanceof Error ? error.message : "Could not open file.";
+  } finally {
+    if (!controller.signal.aborted) {
+      view.previewLoading = false;
+      view.formattedLoading = undefined;
+      view.repaint();
+    }
+  }
+}
+
+async function readFileChunk(view: Viewer, path: string, signal: AbortSignal) {
+  const query: Record<string, string> = { path: filePath(view, path) };
+  const previous = view.preview;
+  if (previous && previous.next !== null) {
+    query.offset = String(previous.next);
+    query.version = previous.version;
+  }
+  const preview = await read<ExplorerPreview>(
+    view.cid,
+    endpoint(view.cid, "/file", query),
+    signal,
+  );
+  if (signal.aborted || view.disposed) return;
+  if (view.tabId && preview.root !== view.root)
+    throw new Error("Working folder changed. Reopen the file from Explorer.");
+  if (
+    preview.next !== null &&
+    (preview.next <= Number(query.offset ?? 0) || preview.next >= preview.size)
+  )
+    throw new Error("Couldn’t load the complete file for preview.");
+  view.preview = pdfAsFile(preview);
+  view.previewText += view.preview.text ?? "";
+}
+
+async function completeFormattedPreview(
+  view: Viewer,
+  path: string,
+  signal: AbortSignal,
+) {
+  while (!signal.aborted && !view.disposed) {
+    const item = view.preview;
+    if (item?.kind !== "text" || item.size > MAX_PREVIEW) return;
+    if (item.next === null) {
+      view.formattedPreview = true;
+      return;
+    }
+    await readFileChunk(view, path, signal);
+  }
+}
+
+function continueFormattedPreview(view: Viewer, path: string) {
+  view.formattedLoading = undefined;
+  const item = view.preview;
+  if (!previewFormat(path) || item?.kind !== "text" || item.size > MAX_PREVIEW)
+    return;
+  if (item.next === null) view.formattedPreview = true;
+  else void loadPreview(view, path, "remaining");
+}
+
+async function startEditing(view: Viewer): Promise<void> {
+  while (view.preview?.kind === "text" && view.preview.next !== null) {
+    await loadFile(view, view.file!, true);
+    if (view.previewError || view.disposed) return;
+  }
+  const item = view.preview;
+  if (!item?.canonicalPath || item.kind === "binary") return;
+  Object.assign(view, {
+    editing: true,
+    draft: item.kind === "missing" ? "" : view.previewText,
+    editBase: item.kind === "missing" ? null : item.version,
+    saveError: "",
+    conflict: false,
+    notice: "",
+    formattedPreview: false,
+  });
+  view.repaint();
+  view.element.querySelector<HTMLElement>(".explorer-editor")?.focus();
+}
+
+async function saveFile(view: Viewer, overwrite = false): Promise<void> {
+  if (view.saving || !view.editing) return;
+  const query: Record<string, string> = {
+    path: filePath(view),
+    canonicalPath: view.preview!.canonicalPath,
+  };
+  if (view.editBase) query.version = view.editBase;
+  if (overwrite) query.overwrite = "true";
+  const text = view.draft;
+  Object.assign(view, { saving: true, saveError: "", conflict: false });
+  view.repaint();
+  try {
+    const { response, data } = await backendFor(view.cid).apiJson<
+      ExplorerPreview & { detail?: unknown }
+    >(endpoint(view.cid, "/file", query), {
+      method: "PUT",
+      headers: { "content-type": "text/plain;charset=utf-8" },
+      body: text,
+    });
+    if (!response.ok) {
+      view.conflict =
+        response.status === 409 &&
+        [
+          "The file changed on disk since you opened it.",
+          "A file with this name already exists.",
+        ].includes(String(data.detail));
+      view.saveError =
+        response.status === 405
+          ? "This backend can’t save files yet. Update it, then try again."
+          : typeof data.detail === "string"
+            ? data.detail
+            : "Could not save the file; try again.";
+      return;
+    }
+    unsaved.delete(draftKey(view));
+    Object.assign(view, {
+      editing: view.draft !== text,
+      editBase: data.version,
+      preview: data,
+      previewText: data.text ?? "",
+      notice: view.draft === text ? "Saved." : "",
+    });
+    const told = await sendOperatorMessage(view.cid, {
+      content: `I edited ${filePath(view)}`,
+    }).catch(() => null);
+    if (!told?.ok)
+      view.notice = "Saved, but the agent wasn’t told. Tell it yourself.";
+  } catch {
+    view.saveError = "Could not save the file; try again.";
+  } finally {
+    view.saving = false;
+    view.repaint();
+  }
+}
+
+function editor(view: Viewer): TemplateResult {
+  const text = view.editing ? view.draft : view.previewText;
+  return html`${view.saveError
+      ? html`<p class="explorer-status" role="alert">
+          ${view.saveError}
+          ${view.conflict
+            ? html`<button class="btn sm" @click=${() => saveFile(view, true)}>
+                Overwrite
+              </button>`
+            : nothing}
+        </p>`
+      : nothing}
+    <div class="explorer-editor-wrap">
+      <pre
+        class="explorer-editor-highlight"
+        aria-hidden="true"
+      ><code></code></pre>
+      <textarea
+        class="explorer-editor"
+        aria-label="File text"
+        spellcheck="false"
+        autocomplete="off"
+        autocapitalize="off"
+        .value=${live(text)}
+        @input=${(event: Event) => {
+          const value = (event.target as HTMLTextAreaElement).value;
+          if (!view.editing && view.preview) {
+            view.editing = true;
+            view.editBase =
+              view.preview.kind === "missing" ? null : view.preview.version;
+            view.saveError = "";
+            view.conflict = false;
+            view.notice = "";
+            view.draft = value;
+            unsaved.add(draftKey(view));
+            view.repaint();
+            return;
+          }
+          view.draft = value;
+          if (view.preview?.kind === "text" && value === view.previewText) {
+            unsaved.delete(draftKey(view));
+            view.editing = false;
+            view.repaint();
+            return;
+          }
+          unsaved.add(draftKey(view));
+          syncEditorHighlight(view);
+        }}
+        @scroll=${(event: Event) => {
+          const ta = event.target as HTMLTextAreaElement;
+          const pre = ta.previousElementSibling as HTMLElement | null;
+          if (pre) {
+            pre.scrollTop = ta.scrollTop;
+            pre.scrollLeft = ta.scrollLeft;
+          }
+        }}
+        @keydown=${(event: KeyboardEvent) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+            event.preventDefault();
+            if (view.editing) void saveFile(view);
+          }
+        }}
+      ></textarea>
+    </div>`;
+}
+
+function canEditSource(view: Viewer): boolean {
+  const item = view.preview;
+  return (
+    item?.kind === "text" &&
+    !!item.canonicalPath &&
+    item.size <= MAX_PREVIEW &&
+    item.next === null &&
+    !view.formattedPreview &&
+    !view.formattedLoading
+  );
+}
+
+function syncEditorHighlight(view: Viewer): void {
+  const code = view.element.querySelector<HTMLElement>(
+    ".explorer-editor-highlight code",
+  );
+  if (!code) return;
+  const text = view.editing ? view.draft : view.previewText;
+  code.className = "";
+  code.textContent = `${text}\n`;
+  highlightSource(code, view.preview?.path || view.file || "");
+  const ta =
+    view.element.querySelector<HTMLTextAreaElement>(".explorer-editor");
+  const pre = code.parentElement;
+  if (ta && pre) {
+    pre.scrollTop = ta.scrollTop;
+    pre.scrollLeft = ta.scrollLeft;
+  }
+}
+
+export function backToFiles(view: Viewer): void {
+  if (view.tabId) {
+    openPane("explorer", { focusTarget: "body" });
+    return;
+  }
+  if (
+    !closeEditor(view, () => backToFiles(view)) ||
+    !discardCurrent(view.element as CommentPane, () => backToFiles(view))
+  )
+    return;
+  view.previewRequest?.abort();
+  view.file = null;
+  view.repaint();
+}
+
+/** PDFs written only in ASCII still preview as PDFs, not as text. */
+const pdfAsFile = (preview: ExplorerPreview): ExplorerPreview =>
+  preview.kind === "text" && /\.pdf$/i.test(preview.path)
+    ? { ...preview, kind: "binary", text: undefined, next: null }
+    : preview;
+
+/** A binary file the Files renderers can show, chosen by extension as Files does. */
+function binaryFile(view: Viewer): SessionFile | null {
+  const item = view.preview;
+  if (item?.kind !== "binary") return null;
+  const name = item.path.split("/").at(-1)!;
+  const kind = /\.(?:png|jpe?g|gif|webp|svg)$/i.test(name)
+    ? "image"
+    : /\.pdf$/i.test(name)
+      ? "pdf"
+      : /\.(?:docx|xlsx|xls|ods|pptx)$/i.test(name)
+        ? "document"
+        : /\.(?:mp3|m4a|wav|ogg|oga|opus|flac)$/i.test(name)
+          ? "audio"
+          : /\.(?:mp4|m4v|webm|ogv|mov)$/i.test(name)
+            ? "video"
+            : null;
+  if (!kind) return null;
+  const path = absolutePath(item.root, item.path);
+  return {
+    key: `${path}\n${item.version}`,
+    storage: "path",
+    name,
+    size: item.size,
+    media_type: "application/octet-stream",
+    preview: kind,
+    references: 1,
+    sources: [],
+    download_url: endpoint(view.cid, "/raw", { path, v: item.version }),
+    ...(kind === "audio" || kind === "video"
+      ? {
+          media_url: endpoint(view.cid, "/raw", {
+            path,
+            media: "1",
+            v: item.version,
+          }),
+        }
+      : {}),
+    ...(kind === "image"
+      ? {
+          image_url: backendFor(view.cid).url(
+            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path, v: item.version })}`,
+          ),
+        }
+      : {}),
+  };
+}
+
+function preview(view: Viewer): TemplateResult {
+  const binary = binaryFile(view);
+  const item = view.preview;
+  const format = previewFormat(view.file!);
+  const switching = view.formattedLoading === "switch";
+  const showingHtml = view.formattedPreview && format === "HTML";
+  const destination = visiblePath(item?.canonicalPath || filePath(view));
+  const slash = destination.lastIndexOf("/") + 1;
+  const aliased =
+    !!item?.canonicalPath && item.canonicalPath !== filePath(view);
+  const modes =
+    view.formattedLoading !== "open" &&
+    !view.editing &&
+    item?.kind === "text" &&
+    format;
+  return html`<div
+      class="explorer-filebar"
+      data-theme-protected="file-destination"
+    >
+      <button
+        class="icon-btn explorer-back"
+        aria-label="Back to files"
+        title="Back to files"
+        @click=${() => backToFiles(view)}
+      >
+        ${unsafeHTML(BACK_ICON)}
+      </button>
+      <button
+        class="explorer-filename ${view.editing
+          ? "editing"
+          : ""} ${view.pathExpanded ? "expanded" : ""}"
+        title=${destination}
+        aria-label=${`${view.editing && aliased ? "Saves to " : ""}${destination}`}
+        aria-expanded=${String(view.pathExpanded)}
+        @click=${() => {
+          view.pathExpanded = !view.pathExpanded;
+          view.repaint();
+        }}
+      >
+        ${view.editing && aliased
+          ? html`<span class="explorer-saves-to">Saves to</span>`
+          : nothing}
+        <bdi dir="ltr"
+          >${slash > 1
+            ? html`<span class="explorer-folder"
+                  >${destination.slice(0, slash)}</span
+                ><span class="explorer-name"
+                  ><bdi dir="ltr">${destination.slice(slash)}</bdi></span
+                >`
+            : html`<span class="explorer-name"
+                ><bdi dir="ltr">${destination}</bdi></span
+              >`}</bdi
+        >
+      </button>
+      ${modes
+        ? fileViewModes(
+            `${format} view`,
+            view.formattedPreview || switching,
+            item.size > MAX_PREVIEW ||
+              !!view.previewError ||
+              !!view.htmlFrameFailed,
+            (preview) => {
+              if (switching) {
+                if (!preview) {
+                  view.previewRequest?.abort();
+                  view.previewLoading = false;
+                  view.formattedLoading = undefined;
+                  view.repaint();
+                }
+                return;
+              }
+              if (preview === view.formattedPreview) return;
+              if (preview && item.next !== null) {
+                void loadPreview(view, view.file!, "switch");
+                return;
+              }
+              view.formattedPreview = preview;
+              view.repaint();
+              if (format === "Markdown") syncSelectionDraft();
+            },
+          )
+        : nothing}
+      ${view.editing
+        ? html`<button
+              class="btn sm"
+              @click=${() => {
+                if (closeEditor(view, () => view.repaint())) view.repaint();
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              class="btn sm primary"
+              ?disabled=${view.saving}
+              @click=${() => saveFile(view)}
+            >
+              ${view.saving ? "Saving…" : "Save"}
+            </button>`
+        : nothing}
+      ${!view.editing && binary?.preview === "image"
+        ? html`<button
+            class="icon-btn explorer-draw files-draw"
+            type="button"
+            aria-label="Draw"
+            title="Draw"
+            aria-disabled="true"
+            @click=${() => drawOn(detailImage(view.element))}
+          >
+            ${unsafeHTML(PEN_ICON)}
+          </button>`
+        : nothing}
+      ${item?.kind === "missing" || view.editing
+        ? nothing
+        : html`<a
+            class="explorer-download"
+            href=${endpoint(view.cid, "/raw", { path: filePath(view) })}
+            download
+            aria-label="Download file"
+            title="Download file"
+            >${unsafeHTML(FILE_DOWNLOAD_ICON)}</a
+          >`}
+    </div>
+    ${modes && (item.size > MAX_PREVIEW || view.htmlFrameFailed)
+      ? html`<p class="html-file-note" role="status">
+          ${item.size > MAX_PREVIEW ? PREVIEW_TOO_LARGE : HTML_PREVIEW_FAILED}
+        </p>`
+      : nothing}
+    ${view.formattedLoading
+      ? html`<p class="explorer-status" role="status">Loading preview…</p>`
+      : nothing}
+    ${view.editing || canEditSource(view) ? editor(view) : nothing}
+    ${item && !item.canonicalPath && !item.folderMissing
+      ? html`<p class="explorer-status" role="alert">
+          Update this backend before editing files; it doesn’t identify the save
+          destination.
+        </p>`
+      : nothing}
+    ${item?.folderMissing && !view.editing
+      ? html`<p class="explorer-status">No file at this path.</p>`
+      : nothing}
+    ${item?.kind === "missing" && item.canonicalPath && !view.editing
+      ? html`<p class="explorer-status">This file doesn’t exist yet.</p>
+          <button
+            class="btn sm primary explorer-more"
+            @click=${() => startEditing(view)}
+          >
+            Create file
+          </button>`
+      : nothing}
+    ${view.previewError
+      ? html`<p class="explorer-status" role="alert">
+          ${view.previewError}
+          <button
+            class="btn sm"
+            @click=${() => void loadFile(view, view.file!)}
+          >
+            Retry
+          </button>
+        </p>`
+      : nothing}
+    ${binary
+      ? html`<article
+            class="files-detail explorer-binary"
+            aria-label=${binary.name}
+          >
+            ${previewTemplate(view.cid, binary, true)}
+          </article>
+          <div class="report-comments"></div>
+          <div class="report-bar"></div>`
+      : item?.kind === "binary"
+        ? html`<p class="explorer-status">
+            This file cannot be shown as text. Download it to open it.
+          </p>`
+        : nothing}
+    ${item?.kind === "text" &&
+    !view.editing &&
+    !canEditSource(view) &&
+    !view.formattedLoading &&
+    !(view.formattedPreview && format === "Markdown")
+      ? html`<pre
+          class="explorer-source report-doc explorer-source-only"
+          tabindex="0"
+        ><code></code></pre>`
+      : nothing}
+    ${view.previewLoading && !view.formattedLoading
+      ? html`<p class="explorer-status explorer-source-only" role="status">
+          Loading file…
+        </p>`
+      : nothing}
+    ${item?.kind === "text" &&
+    item.next !== null &&
+    !view.editing &&
+    !view.formattedLoading
+      ? html`<p class="explorer-status explorer-source-only">
+            Showing ${view.previewText.length.toLocaleString()} characters of
+            ${(item.size / 1024).toFixed(0)} KB.
+          </p>
+          ${view.previewText.length < MAX_PREVIEW
+            ? html`<button
+                class="btn sm explorer-more explorer-source-only"
+                ?disabled=${view.previewLoading}
+                @click=${() => void loadFile(view, view.file!, true)}
+              >
+                Load more
+              </button>`
+            : html`<p class="explorer-status explorer-source-only">
+                Download the file to read the rest.
+              </p>`}`
+      : nothing}
+    ${showingHtml
+      ? html`<p class="html-file-note">${HTML_OFFLINE_NOTE}</p>
+          <div class="explorer-html-preview"></div>`
+      : nothing}
+    ${view.formattedPreview && format === "Markdown"
+      ? keyed(
+          item?.version,
+          html`<div class="explorer-markdown artifact-doc report-doc"></div>`,
+        )
+      : nothing}
+    ${item?.kind === "text" &&
+    !view.editing &&
+    !view.formattedLoading &&
+    !showingHtml
+      ? html`<div class="report-comments"></div>
+          <div class="report-bar"></div>`
+      : nothing}`;
+}
+
+function syncComments(view: Viewer): void {
+  const item = view.preview;
+  const code = view.element.querySelector(".explorer-source code");
+  const binary = view.element.querySelector(".explorer-binary");
+  const markdown = view.element.querySelector(".explorer-markdown");
+  const path =
+    (code || binary || markdown) && item
+      ? absolutePath(item.root, item.path)
+      : null;
+  const id = path ? `explorer:${path}` : null;
+  view.element._rs ??= createCommentState(view.cid);
+  Object.assign(view.element._rs, {
+    agentId: view.cid,
+    selId: id,
+    contentInfo:
+      path && item
+        ? {
+            noun: "file",
+            id,
+            title: item.path.split("/").at(-1)!,
+            path,
+            version: item.version,
+          }
+        : null,
+  });
+  const pane = view.element as CommentPane;
+  if (!id) {
+    if (commentMount.current === pane) commentMount.current = null;
+    return;
+  }
+  if (code) showSource(view, code);
+  claimComments(pane, commentRendering);
+  reanchor(pane, id);
+  renderComments(pane);
+}
+
+function showSource(view: Viewer, code: Element): void {
+  const shown = code.textContent ?? "";
+  if (!view.previewText.startsWith(shown)) code.textContent = view.previewText;
+  else if (shown.length < view.previewText.length)
+    code.append(view.previewText.slice(shown.length));
+  if (!view.formattedPreview) highlightSource(code, view.preview!.path);
+}
+
+function syncHtmlPreview(view: Viewer): void {
+  const container = view.element.querySelector<HTMLElement>(
+    ".explorer-html-preview",
+  );
+  if (!container || container.dataset.loading) return;
+  const text = view.previewText;
+  const name = view.file!;
+  container.dataset.loading = "true";
+  container.setAttribute("role", "status");
+  container.textContent = "Loading preview…";
+  const ownsView = () =>
+    !view.disposed &&
+    view.element.contains(container) &&
+    view.file === name &&
+    view.previewText === text;
+  void import("../document-preview.js")
+    .then(async ({ htmlFileFrame }) => {
+      if (!ownsView()) return;
+      const frame = await htmlFileFrame(text, name);
+      if (!ownsView()) return;
+      container.replaceChildren(frame);
+      container.removeAttribute("role");
+    })
+    .catch(() => {
+      if (!ownsView()) return;
+      view.formattedPreview = false;
+      view.htmlFrameFailed = true;
+      view.repaint();
+    });
+}
+
+function resolveMarkdownRelativePath(
+  documentPath: string,
+  targetPath: string,
+): string {
+  if (/^(?:\/|~\/)/.test(targetPath)) return targetPath;
+  const dir = documentPath.slice(0, Math.max(0, documentPath.lastIndexOf("/")));
+  const parts = `${dir}/${targetPath}`.split("/");
+  const normalized: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") normalized.pop();
+    else normalized.push(part);
+  }
+  return `/${normalized.join("/")}`;
+}
+
+function syncMarkdownPreview(view: Viewer): void {
+  const container =
+    view.element.querySelector<HTMLElement>(".explorer-markdown");
+  if (container?.firstChild && !view.markdownRender?.signal.aborted) return;
+  view.markdownRender?.abort();
+  if (!container || !view.preview) return;
+  const controller = new AbortController();
+  view.markdownRender = controller;
+  container.replaceChildren();
+  const { root, path } = view.preview;
+  const docPath = absolutePath(root, path);
+  renderDocumentMarkdown(container, view.previewText, {
+    title: path.split("/").at(-1)!,
+    agentId: view.cid,
+    signal: controller.signal,
+    documentPath: docPath,
+    resolveRelative: (relPath, isImage) => {
+      if (isImage || !relPath) return null;
+      const target = resolveMarkdownRelativePath(docPath, relPath);
+      return endpoint(view.cid, "/raw", {
+        path: relPath.endsWith("/") ? `${target}/README.md` : target,
+      });
+    },
+    openRelative: (relPath) => {
+      if (!relPath) return false;
+      const target = resolveMarkdownRelativePath(docPath, relPath);
+      void openFile(
+        view,
+        relPath.endsWith("/") ? `${target}/README.md` : target,
+      );
+      return true;
+    },
+    openImagePath: (imagePath, sourceDoc) => {
+      const target = resolveMarkdownRelativePath(
+        sourceDoc || docPath,
+        imagePath,
+      );
+      void openFile(view, target);
+      return true;
+    },
+  });
+}
+
+export function renderExplorer(
+  view: Viewer,
+  browse?: () => TemplateResult,
+): void {
+  if (view.disposed) return;
+  render(
+    html`<section
+      class="explorer ${view.file && view.formattedPreview
+        ? "explorer-preview-mode"
+        : ""}"
+      aria-label=${view.tabId ? visiblePath(view.file!) : "Working folder"}
+    >
+      ${view.notice
+        ? html`<p class="explorer-status" role="status">${view.notice}</p>`
+        : nothing}
+      ${view.file ? preview(view) : browse?.()}
+    </section>`,
+    view.element,
+  );
+  syncHtmlPreview(view);
+  syncMarkdownPreview(view);
+  syncEditorHighlight(view);
+  syncComments(view);
+  if (view.element.querySelector(".explorer-binary")) {
+    mountViewers(view.element);
+    syncDrawButton(view.element, view.element);
+    const img = detailImage(view.element);
+    if (img && !img.complete)
+      img.addEventListener(
+        "load",
+        () => {
+          if (!view.disposed) syncDrawButton(view.element, view.element);
+        },
+        { once: true },
+      );
+  } else releaseViewers(view.element);
+}
+
+document.addEventListener("recurse:attachment-availability", () => {
+  for (const el of document.querySelectorAll<HTMLElement>(
+    ".pane-body:has(> .explorer .files-draw)",
+  ))
+    syncDrawButton(el, el);
+});
+
+export function viewerAt(element: HTMLElement): Viewer | undefined {
+  return viewers.get(element);
+}
+
+export function copyPath(
+  view: Viewer,
+  path: string,
+  root?: string | null,
+): void {
+  const element = view.element;
+  const copiedPath = root ? absolutePath(root, path) : path;
+  const focused = document.activeElement;
+  void copyText(copiedPath).then((ok) => {
+    if (view.disposed || !element.isConnected) return;
+    view.notice = ok ? "Path copied." : "Could not copy path.";
+    view.repaint();
+    if (
+      focused instanceof HTMLElement &&
+      element.contains(focused) &&
+      document.activeElement === document.body
+    )
+      focused.focus({ preventScroll: true });
+  });
+}
+
+export function navigateFile(view: Viewer, command: PaneNavigation): boolean {
+  if (!view.file) return false;
+  if (command === "copy") {
+    copyPath(view, view.file, view.preview?.root);
+    return true;
+  }
+  const section = command === "previous-section" || command === "next-section";
+  if (!section) return false;
+  const index = view.filePaths.indexOf(view.file);
+  const path = view.filePaths[index + (command === "next-section" ? 1 : -1)];
+  if (index >= 0 && path) {
+    void openFile(view, path);
+    if (view.file === path) view.element.focus({ preventScroll: true });
+  }
+  return true;
+}
+
+function stopViewer(view: Viewer): void {
+  view.previewRequest?.abort();
+  view.markdownRender?.abort();
+  view.previewLoading = false;
+  releaseViewers(view.element);
+}
+
+export const viewerCache: Pick<
+  PaneCacheDef,
+  "version" | "generation" | "resume"
+> = {
+  version: 1,
+  generation: () => "staged-comments",
+  resume(element) {
+    const view = viewers.get(element);
+    if (view) {
+      view.disposed = false;
+      if (
+        view.formattedLoading &&
+        view.file &&
+        view.previewRequest?.signal.aborted
+      ) {
+        if (view.preview) continueFormattedPreview(view, view.file);
+        else void loadFile(view, view.file);
+      }
+      view.repaint();
+    }
+  },
+};
+
+export function viewerFor(
+  element: HTMLElement,
+  cid: string,
+  options: {
+    root: () => string;
+    tabId?: string;
+    repaint?: () => void;
+    listedPaths?: () => string[];
+  },
+): Viewer {
+  if (!document.getElementById("explorer-style")) {
+    const link = document.createElement("link");
+    link.id = "explorer-style";
+    link.rel = "stylesheet";
+    link.href = "/static/explorer.css";
+    document.head.append(link);
+  }
+  const prior = viewers.get(element);
+  if (prior && prior.cid === cid && !prior.disposed) return prior;
+  if (!boxComments.has(element)) {
+    boxComments.add(element);
+    installBoxComments(element);
+  }
+  if (prior) {
+    stopViewer(prior);
+    prior.disposed = true;
+  }
+  const view: Viewer = {
+    cid,
+    element,
+    get root() {
+      return options.root();
+    },
+    tabId: options.tabId,
+    repaint: options.repaint ?? (() => renderExplorer(view)),
+    listedPaths: options.listedPaths ?? (() => []),
+    file: null,
+    filePaths: [],
+    notice: "",
+    previewText: "",
+    formattedPreview: false,
+    previewError: "",
+    previewLoading: false,
+    editing: false,
+    draft: "",
+    editBase: null,
+    saving: false,
+    saveError: "",
+    conflict: false,
+    pathExpanded: false,
+    disposed: false,
+  };
+  viewers.set(element, view);
+  return view;
+}
+
+export function leaveViewer(element: HTMLElement): void {
+  const view = viewers.get(element);
+  if (!view) return;
+  stopViewer(view);
+  view.disposed = true;
+  const key = view.element._rs
+    ? currentCommentKey(view.element as CommentPane)
+    : null;
+  if (key && !pendingFor(key)) dropComments(key);
+  if (commentMount.current === element) commentMount.current = null;
+}
+
+export function seedTab(
+  view: Viewer,
+  path: string,
+  paths: string[],
+  preview: ExplorerPreview,
+): void {
+  view.file = path;
+  view.filePaths = paths;
+  if (view.tabSeed !== preview) {
+    view.tabSeed = preview;
+    view.preview = pdfAsFile(preview);
+    view.previewText = view.preview.text ?? "";
+    view.previewError = "";
+    view.formattedPreview = false;
+    view.htmlFrameFailed = false;
+    continueFormattedPreview(view, path);
+  }
+  view.repaint();
+}

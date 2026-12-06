@@ -7,11 +7,13 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import type { Conversation } from "@earendil-works/pi-durable";
-import { retirePath } from "../../../utils/trash_sweep";
-import { slowSpan } from "../../../observability/slow_span";
+import { retirePath } from "../../../utils/trash-sweep";
+import { modelStep } from "../../../utils";
+import { slowSpan } from "../../../observability/slow-span";
 import { isDirectory } from "../archive.ts";
-import type { DurableHost } from "../host.ts";
-import { draft, type Held } from "./send.ts";
+import type { DurableHost } from "./host.ts";
+import { draft, type Held, reviewedOnly } from "./submission.ts";
+import { runtime } from "./load.ts";
 
 export interface ClearState {
   held: Held[];
@@ -109,7 +111,7 @@ export async function retireCleared(
   clear.archive ??= randomBytes(4).toString("hex");
   if (
     !(await host.keepStore(cid, "clear", `clear-${clear.archive}`, async () => {
-      // Spec: @tla rename {paths:[host.storagePath(cid)]}
+      modelStep("StoreLifecycle", "Retire", host.storagePath(cid));
       await retirePath(join(host.storagePath(cid), ".."), host.deps.trashDir);
       return true;
     }))
@@ -132,7 +134,22 @@ export async function submitHeld(
   // the old storage is retired (cancel in send.ts).
   while (clear.held.length) {
     const item = clear.held[0]!;
-    await conversation.submit(draft(item), context);
+    if (!reviewedOnly(item.requestId))
+      await conversation.submit(draft(item), context);
+    else if (
+      (await (
+        await runtime()
+      ).submitReviewed(
+        conversation,
+        draft(item),
+        () => host.safetyRequestedOff(cid),
+        context,
+      )) === null
+    )
+      host.deps.log("durable_send_refused", {
+        cid,
+        request_id: item.requestId,
+      });
     clear.held.splice(clear.held.indexOf(item), 1);
   }
   host.clears.delete(cid);

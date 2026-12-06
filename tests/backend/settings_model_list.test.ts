@@ -54,18 +54,15 @@ async function world(authed: string[]) {
   roots.push(root);
   const data = join(root, "data");
   mkdirSync(join(data, "config"), { recursive: true });
+  const lab = JSON.stringify({
+    base_url: "https://lab.example/v1",
+    env_key: "LAB_KEY",
+    wire_api: "completions",
+    models: [{ id: "tiny", label: "Tiny", context_window: 32_000 }],
+  });
   writeFileSync(
     join(data, "config", "model-providers.json"),
-    JSON.stringify({
-      providers: {
-        lab: {
-          base_url: "https://lab.example/v1",
-          env_key: "LAB_KEY",
-          wire_api: "completions",
-          models: [{ id: "tiny", label: "Tiny", context_window: 32_000 }],
-        },
-      },
-    }),
+    `{"providers":{"lab":${lab},"42":${lab},"042":${lab},"2nd-lab":${lab}}}`,
   );
   const config = new Config({
     env: {
@@ -75,7 +72,7 @@ async function world(authed: string[]) {
     },
     authenticatedProviders: () => authed,
   });
-  await config.setPiModelList(LISTED);
+  await config.models.setPiModelList(LISTED);
   return { root, data, config };
 }
 
@@ -83,6 +80,7 @@ async function serve(config: Config, root: string) {
   const router = new Router();
   registerSettingsRoutes(router, {
     config,
+    providers: { refreshOpenAI: async () => {} },
   } as unknown as Parameters<typeof registerSettingsRoutes>[1]);
   return (await serveOpen(router, join(root, "data"))).running;
 }
@@ -116,7 +114,7 @@ test("the Settings list holds only logged-in routes and custom providers, in rou
       {
         id: "openai/gpt-6-sol",
         label: "GPT-6 Sol",
-        route: "OpenAI API",
+        route: "OpenAI API key",
         context_window: 272_000,
         reasoning_levels: ["low", "high"],
       },
@@ -131,6 +129,13 @@ test("the Settings list holds only logged-in routes and custom providers, in rou
         id: "lab/tiny",
         label: "Tiny",
         route: "lab",
+        context_window: 32_000,
+        reasoning_levels: null,
+      },
+      {
+        id: "2nd-lab/tiny",
+        label: "Tiny",
+        route: "2nd-lab",
         context_window: 32_000,
         reasoning_levels: null,
       },
@@ -151,13 +156,14 @@ test("effort-levels carries only the ladder's own models", async () => {
     "openrouter",
   ]);
   const entry = (model: string) => ({ model, reasoning: "high" });
-  await config.setEffortLevels({
+  await config.levels.setEffortLevels({
     levels: {
       1: entry("anthropic/claude-sonnet-5"),
       2: entry("openai-codex/gpt-6-sol"),
       3: entry("anthropic/claude-opus-5-5"),
       4: entry("anthropic/claude-opus-5-5"),
       5: entry("openrouter/vendor/fresh"),
+      6: entry("anthropic/claude-opus-5-5"),
     },
     default_level: 3,
   });

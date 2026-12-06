@@ -7,14 +7,15 @@ import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
 import { lstat, open as openAsync, type FileHandle } from "node:fs/promises";
 import type { Stats } from "node:fs";
+import { splitSkillInvocation } from "../../skill_context";
 
 export type JsonObject = Record<string, unknown>;
-export type JsonlRange = [start: number, end: number, entry: JsonObject];
+type JsonlRange = [start: number, end: number, entry: JsonObject];
 export type ExpectedIdentity = readonly [dev: bigint, ino: bigint];
-export interface SessionStats extends Stats {
+interface SessionStats extends Stats {
   readonly identity: ExpectedIdentity;
 }
-export interface Assistant {
+interface Assistant {
   entry_id: string;
   content: string;
 }
@@ -28,10 +29,10 @@ export interface PiTurnGroup {
 
 export const LINE_BYTES = 2 << 20;
 export const VIEW_RAW_LINE_BYTES = 128 << 20;
-export const CHUNK_BYTES = 64 << 10;
+const CHUNK_BYTES = 64 << 10;
 export const HEADER_BYTES = 64 << 10;
-export const PI_TURN_SCAN_BYTES = 4 << 20;
-export const PI_TURN_SCAN_LINES = 4000;
+const PI_TURN_SCAN_BYTES = 4 << 20;
+const PI_TURN_SCAN_LINES = 4000;
 
 type Bytes = Uint8Array<ArrayBuffer>;
 const NL = 10;
@@ -118,7 +119,7 @@ interface AsyncOpenSession {
   identity: ExpectedIdentity;
 }
 
-export interface AsyncSessionInfo {
+interface AsyncSessionInfo {
   readonly size: number;
   readonly identity: ExpectedIdentity;
 }
@@ -390,31 +391,28 @@ export class AsyncJsonlRangeReader {
           stripImages ? VIEW_RAW_LINE_BYTES : LINE_BYTES,
         );
         offset = cursor.tell();
-        let parsed: JsonObject | null = null;
+        let charge = stripImages ? Math.min(line.used, byteLimit) : line.used;
         if (line.complete && !line.oversize) {
           const raw = line.raw?.subarray(0, -1);
-          parsed =
-            raw === undefined
-              ? null
-              : stripImages
-                ? viewEntry(raw)
-                : entry(raw);
-          if (parsed !== null) rows.push([lineStart, offset, parsed]);
+          if (raw !== undefined) {
+            if (stripImages) {
+              const parsed = viewEntry(raw);
+              if (parsed !== null) {
+                rows.push([lineStart, offset, parsed[0]]);
+                charge = parsed[1];
+              }
+            } else {
+              const parsed = entry(raw);
+              if (parsed !== null) rows.push([lineStart, offset, parsed]);
+            }
+          }
           completeEnd = offset;
         } else if (line.complete) {
           completeEnd = offset;
         } else {
           break;
         }
-        if (stripImages) {
-          scanned +=
-            line.complete &&
-            !line.oversize &&
-            parsed !== null &&
-            line.raw !== null
-              ? pythonJsonBytes(parsed, line.raw.subarray(0, -1))
-              : Math.min(line.used, byteLimit);
-        } else scanned += line.used;
+        scanned += charge;
       }
     } finally {
       await handle.close();
@@ -603,9 +601,11 @@ function jsonNumberMetadata(raw: Uint8Array): JsonNumberMetadata {
   return root;
 }
 
-function pythonNumberCorrection(
+function viewNumberCorrection(
   value: unknown,
   metadata: JsonNumberMetadata,
+  owner?: JsonObject | unknown[],
+  key: string | number = "",
 ): number {
   if (typeof value === "number") {
     if (metadata?.kind !== "number")
@@ -616,6 +616,11 @@ function pythonNumberCorrection(
       : token === "-0"
         ? 1
         : token.length;
+    // Preserve the JSON batch's number values after charging the original token.
+    if (owner !== undefined) {
+      if (!Number.isFinite(value)) Reflect.set(owner, key, null);
+      else if (Object.is(value, -0)) Reflect.set(owner, key, 0);
+    }
     return pythonLength - (JSON.stringify(value)?.length ?? 4);
   }
   if (Array.isArray(value)) {
@@ -623,7 +628,7 @@ function pythonNumberCorrection(
       throw new SyntaxError("missing array metadata");
     return value.reduce(
       (sum, item, index) =>
-        sum + pythonNumberCorrection(item, metadata.items[index]!),
+        sum + viewNumberCorrection(item, metadata.items[index]!, value, index),
       0,
     );
   }
@@ -635,7 +640,7 @@ function pythonNumberCorrection(
       const child = metadata.properties.get(key);
       if (child === undefined)
         throw new SyntaxError("missing property metadata");
-      correction += pythonNumberCorrection(value[key], child);
+      correction += viewNumberCorrection(value[key], child, value, key);
     }
     return correction;
   }
@@ -643,7 +648,7 @@ function pythonNumberCorrection(
   return 0;
 }
 
-function pythonJsonBytes(value: unknown, raw?: Uint8Array): number {
+function viewEntryBytes(value: JsonObject, raw: Uint8Array): number {
   // Invariant: json.dumps uses ASCII escapes and spaces after separators by
   // default. JSON.parse erases whether a number was an int or float, so correct
   // each retained value using the original JSON token.
@@ -675,24 +680,25 @@ function pythonJsonBytes(value: unknown, raw?: Uint8Array): number {
     else bytes += 1;
     index += char.length;
   }
-  if (raw === undefined) return bytes;
   try {
-    return bytes + pythonNumberCorrection(value, jsonNumberMetadata(raw));
+    return bytes + viewNumberCorrection(value, jsonNumberMetadata(raw));
   } catch {
     return Number.POSITIVE_INFINITY;
   }
 }
 
 /** Parse an ordinary Pi entry; malformed or over-limit rows are absent. */
-export function entry(raw: Uint8Array | string): JsonObject | null {
+function entry(raw: Uint8Array | string): JsonObject | null {
   const bytes = typeof raw === "string" ? encodeUtf8(raw) : copyBytes(raw);
   if (bytes.length > LINE_BYTES) return null;
   const value = decodeJson(bytes);
   return isObject(value) ? value : null;
 }
 
-// Parse a view row, discarding base64 image data before it reaches the view.
-export function viewEntry(raw: Uint8Array | string): JsonObject | null {
+/** Parse and charge a view entry, discarding base64 image data. */
+export function viewEntry(
+  raw: Uint8Array | string,
+): [JsonObject, number] | null {
   const bytes = typeof raw === "string" ? encodeUtf8(raw) : copyBytes(raw);
   if (bytes.length > VIEW_RAW_LINE_BYTES) return null;
   const value = decodeJson(bytes);
@@ -708,7 +714,8 @@ export function viewEntry(raw: Uint8Array | string): JsonObject | null {
     });
     value.message = { ...(isObject(message) ? message : {}), content: parts };
   }
-  return pythonJsonBytes(value, bytes) <= LINE_BYTES ? value : null;
+  const charge = viewEntryBytes(value, bytes);
+  return charge <= LINE_BYTES ? [value, charge] : null;
 }
 
 export function entryIdentity(
@@ -967,20 +974,74 @@ function consumeSenderLines(
   return [sender, name || null, rest.slice(1)];
 }
 
-/** Remove Recurse delivery framing from one Pi user payload. */
-export function splitPiUserText(
-  original: string,
-): [
+type PiUserText = [
   origin: string | null,
   sender: string | null,
   senderName: string | null,
   text: string,
-] {
-  let text = original;
+];
+
+function stripDeliveryTrailer(text: string): string {
   const trailer = DELIVERY_TRAILER_RE.exec(text);
-  if (trailer && trailer.index + trailer[0].length === text.length) {
-    text = text.slice(0, trailer.index);
+  return trailer && trailer.index + trailer[0].length === text.length
+    ? text.slice(0, trailer.index)
+    : text;
+}
+
+interface StampedSkillText {
+  parts: PiUserText;
+  text_is_authored?: true;
+}
+
+/** Undo only the skill stamp used by Recurse, for display. */
+export function splitStampedSkillText(
+  original: string,
+): StampedSkillText | null {
+  const skill = splitSkillInvocation(original);
+  if (skill === null) return null;
+  const [command, rest] = skill;
+  let stamped = rest;
+  const frame = "## Message\n";
+  if (rest.startsWith(frame)) stamped = rest.slice(frame.length);
+  else if (!rest.startsWith("[recurse-origin:")) {
+    const hiddenFrame = `\n\n${frame}`;
+    const index = rest.indexOf(`${hiddenFrame}[recurse-origin: `);
+    if (index < 0) return null;
+    stamped = rest.slice(index + hiddenFrame.length);
   }
+  const newline = stamped.indexOf("\n");
+  if (newline < 0) return null;
+  const origin = ORIGIN_LINE_RE.exec(stamped.slice(0, newline))?.[1];
+  if (origin === undefined) return null;
+  const [sender, senderName, lines] = consumeSenderLines(
+    stripDeliveryTrailer(stamped.slice(newline + 1)).split("\n"),
+  );
+  const args = lines.join("\n");
+  const text = args ? `${command} ${args}` : command;
+  return {
+    parts: [origin, sender, senderName, text],
+    ...(splitPiUserText(text)[0] === null ? { text_is_authored: true } : {}),
+  };
+}
+
+/** Display fields for a queued user row, independent of admission. */
+export function pendingUserFields(original: string): JsonObject {
+  const {
+    parts: [origin, from, from_name, content],
+    ...display
+  } = splitStampedSkillText(original) ?? { parts: splitPiUserText(original) };
+  return {
+    content,
+    ...(origin ? { origin } : {}),
+    ...(from ? { from } : {}),
+    ...(from_name ? { from_name } : {}),
+    ...display,
+  };
+}
+
+/** Remove Recurse delivery framing from one Pi user payload. */
+export function splitPiUserText(original: string): PiUserText {
+  const text = stripDeliveryTrailer(original);
   const tag = ORIGIN_TAG_RE.exec(text);
   if (tag) {
     const [sender, senderName, split] = consumeSenderLines(

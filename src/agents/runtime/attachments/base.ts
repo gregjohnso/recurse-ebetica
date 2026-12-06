@@ -1,6 +1,5 @@
 // Shared attachment shapes, budgets and name/media helpers; MIME uses
 // media_types.
-// JSON cannot distinguish integral floats, so manifestSize accepts both.
 
 import { createHash } from "node:crypto";
 import { guessType } from "../../../media_types";
@@ -12,10 +11,8 @@ export const VERSION = 1;
 export const MAX_FILE_BYTES = 100 * 1024 * 1024;
 /** Uploads stay smaller: the upload route holds the whole body in memory. */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-export const MAX_NAME_CHARS = 180;
+const MAX_NAME_CHARS = 180;
 export const MAX_MANIFEST_BYTES = 8192;
-export const MAX_RELATED_FILES = 100;
-export const MAX_RELATED_FILES_BYTES = MAX_MANIFEST_BYTES - 1536;
 export const SOURCE_UPLOAD = "upload";
 export const SOURCE_PUBLICATION = "publication";
 export const SOURCES: ReadonlySet<string> = new Set([
@@ -48,22 +45,21 @@ export const INLINE_RASTER_TYPES = Object.freeze({
 });
 
 // Preview media types; serving requires nosniff and a script-free sandbox CSP.
-export const INLINE_MEDIA_TYPES: Readonly<Record<string, string>> =
-  Object.freeze({
-    svg: "image/svg+xml",
-    mp3: "audio/mpeg",
-    m4a: "audio/mp4",
-    wav: "audio/wav",
-    ogg: "audio/ogg",
-    oga: "audio/ogg",
-    opus: "audio/ogg",
-    flac: "audio/flac",
-    mp4: "video/mp4",
-    m4v: "video/mp4",
-    webm: "video/webm",
-    ogv: "video/ogg",
-    mov: "video/quicktime",
-  });
+const INLINE_MEDIA_TYPES: Readonly<Record<string, string>> = Object.freeze({
+  svg: "image/svg+xml",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  mov: "video/quicktime",
+});
 
 /** Inline media type for a filename listed in INLINE_MEDIA_TYPES, else null. */
 export function inlineMediaType(name: string): string | null {
@@ -105,15 +101,21 @@ export const PUBLICATION_LIMITS: OwnerLimits = Object.freeze({
   publishesPerMinute: 120,
 });
 
-/** Size field from a manifest, with Python's bool-is-an-int behavior. */
-export function manifestSize(manifest: Manifest): number | boolean {
-  const size = manifest.size;
-  if (typeof size !== "number" || !Number.isInteger(size)) {
-    if (typeof size !== "boolean") {
-      throw new AttachmentError("attachment manifest is corrupt");
-    }
-  }
-  return size;
+/**
+ * A publication shown live from its absolute path: no copied bytes, so no
+ * blob, size or checksum. Older publications keep their copied blob.
+ */
+export function livePublication(value: Record<string, unknown>): boolean {
+  return (
+    typeof value.path === "string" &&
+    value.path.startsWith("/") &&
+    value.path.length <= 4096 &&
+    !/[\p{Cc}\p{Cf}]/u.test(value.path) &&
+    value.source === SOURCE_PUBLICATION &&
+    value.blob === undefined &&
+    value.size === undefined &&
+    value.sha256 === undefined
+  );
 }
 
 /** Blob leaf name from a manifest. */
@@ -222,57 +224,6 @@ export function inlineRasterMediaType(data: Uint8Array): string | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** A decoded descendant path, excluding hidden files and traversal. */
-export function relatedFilePath(href: string): string | null {
-  if (!href || href.length > 4096 || /^[a-z][a-z0-9+.-]*:|^[/#]/i.test(href))
-    return null;
-  let path: string;
-  try {
-    path = decodeURIComponent(href.split(/[?#]/, 1)[0]!);
-  } catch {
-    return null;
-  }
-  if (
-    !path ||
-    /^[a-z][a-z0-9+.-]*:|^\//i.test(path) ||
-    /[\\\\\p{C}]/u.test(path)
-  )
-    return null;
-  const parts = path.split("/").filter((part) => part && part !== ".");
-  if (!parts.length || parts.some((part) => part.startsWith("."))) return null;
-  return parts.join("/");
-}
-
-/** Decode bounded immutable document references; absent/invalid is null. */
-export function readRelatedFiles(
-  value: unknown,
-): Record<string, string> | null {
-  if (
-    typeof value !== "string" ||
-    Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_RELATED_FILES_BYTES
-  )
-    return null;
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!isRecord(parsed)) return null;
-    const entries = Object.entries(parsed);
-    if (entries.length > MAX_RELATED_FILES) return null;
-    const result: Record<string, string> = Object.create(null);
-    for (const [href, id] of entries) {
-      if (
-        relatedFilePath(href) === null ||
-        typeof id !== "string" ||
-        !FILE_ID_REGEX.test(id)
-      )
-        return null;
-      result[href] = id;
-    }
-    return result;
-  } catch {
-    return null;
-  }
 }
 
 /** Hash the exact model/helper path and optional filename parameters. */

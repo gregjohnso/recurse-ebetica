@@ -1,7 +1,7 @@
 // Loopback callers use v1 or explicitly bundled-tool routes; default to web.
 // Tool markers are compatibility guidance, not same-user isolation.
 
-export type LoopbackAudience = "public" | "v1" | "tool" | "web";
+type LoopbackAudience = "public" | "v1" | "tool" | "web";
 
 /** Classify a decoded request path and method at the loopback boundary. */
 export function loopbackAudience(
@@ -22,6 +22,7 @@ export function loopbackAudience(
         path === "/api/backends" ||
         path === "/api/subagent-tool/search" ||
         path === "/api/subagent-tool/read" ||
+        path === "/api/hooks-tool/list" ||
         /^\/api\/relay\/messages\/[^/]+$/.test(path) ||
         /^\/api\/relay\/transcript\/[^/]+\/[^/]+$/.test(path))) ||
     (method === "POST" &&

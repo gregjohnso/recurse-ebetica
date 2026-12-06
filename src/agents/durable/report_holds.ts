@@ -3,12 +3,12 @@
 // stops holding rechecks all held reports.
 import type { LiveRow } from "./follow.ts";
 
-export interface HeldReporter {
+interface HeldReporter {
   readonly caughtUp: boolean;
   kick(): Promise<void>;
 }
 
-export type Holding = "turn" | "report";
+type Holding = "turn" | "report";
 
 export class ReportHolds {
   private readonly reporters = new Map<string, HeldReporter>();
@@ -50,6 +50,11 @@ export class ReportHolds {
   settled(cid: string): boolean {
     const row = this.rows.get(cid);
     return row?.runId === undefined && !row?.queued;
+  }
+
+  /** A cold conversation may have a report the resident state cannot see. */
+  mayHaveUnreportedReply(cid: string): boolean {
+    return !this.settled(cid) || this.reporters.get(cid)?.caughtUp !== true;
   }
 
   // After `cid`'s Harness closed: it holds nothing now. A deletion releases at

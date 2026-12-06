@@ -12,7 +12,7 @@ Tests mirror this layout in `tests/extensions/`, and `tests/check.sh ts` runs th
 | [core/safety/](core/safety/README.md)                     | Reviews every side-effecting tool call with a reviewer model before it runs                                        |
 | [core/shells/](core/shells/README.md)                     | The `bash` and `wait` tools: detached shells, background commands and monitors                                     |
 | [core/context/](core/context/context.ts)                  | Context limits, compaction ([durable-compaction.ts](core/context/durable-compaction.ts)) and bounded search output |
-| [core/environment/](core/environment/managed_tools.ts)    | Persistent cwd/env, operator file publication and deferred Artifacts (`env`, `chdir`, `publish`, `artifact`)       |
+| [core/environment/](core/environment/managed_tools.ts)    | Persistent cwd/env, operator file publication and Artifacts (`env`, `chdir`, `publish`, `artifact`)                |
 | [extra/fff/](extra/fff/fff.ts)                            | Fast file search (`grep`, `find`) in one shared child process                                                      |
 | [extra/mcp/](extra/mcp/mcp.ts)                            | MCP servers configured in Settings; agents call them from code-mode scripts                                        |
 | [extra/rtk/](extra/rtk/rtk.ts)                            | Rewrites an approved shell command through RTK to shorten its output                                               |
@@ -22,18 +22,15 @@ Tests mirror this layout in `tests/extensions/`, and `tests/check.sh ts` runs th
 | [extra/usage-limits/](extra/usage-limits/usage-limits.ts) | Records the Claude and ChatGPT subscription usage limits that model responses report, for Settings                 |
 
 The native [recurse_settings tool](core/settings/settings.ts) and
-[artifact tool](core/environment/artifact.ts) use Pi Durable's `deferred` flag.
-Their descriptions and schemas are absent from initial model requests and inline
-codemode declarations. Agents discover settings
-after reading the bundled [recurse-settings skill](../../skills/recurse-settings/SKILL.md),
-using `searchTools("recurse_settings")`, `describeTool("recurse_settings")`, and
-`tools.recurse_settings(...)`. The skill is available regardless of cwd; only its
-name, description and location are injected. Discovery, skill reads and calls
-remain in the transcript and captured provider requests. `add_remote` and
-`list_remotes` call the same in-process connection operations as the Settings
-routes; the native tool has no HTTP or credential access. Remote sign-in
-remains operator-only. Artifacts
-use the same discovery path, searching for `"create Artifact"`.
+[artifact tool](core/environment/artifact.ts) send their descriptions and full
+schemas on every model route. They remain callable from codemode with the same
+arguments and safety review. MCP discovery and deferred tools are unchanged.
+Agents read the bundled [recurse-settings skill](../../skills/recurse-settings/SKILL.md)
+before using settings. The skill is available regardless of cwd; only its name,
+description and location are injected. Skill reads and calls remain in the
+transcript and captured provider requests. `add_remote` and `list_remotes` call
+the same in-process connection operations as the Settings routes; the native
+tool has no HTTP or credential access. Remote sign-in remains operator-only.
 
 The settings tool changes the app's name with `set_name`/`reset_name` and its
 PNG/SVG icon with `set_icon`/`reset_icon`, only when the operator asks. Icon
@@ -57,7 +54,17 @@ waiting for that refresh. Initial scans and refreshes share one native scan slot
 across conversations, including scans that exceed the initial wait timeout.
 Cwd changes replace the main index, 30 minutes without searches releases all
 of a conversation's indexes, and conversation shutdown closes its connection.
-Git ignores and the native finder's standard exclusions bound each scan.
+The shared child retains at most eight idle conversations' index bundles,
+evicting the least recently used; in-flight searches pin their bundles until
+they finish. Evicted tools reopen lazily with the same cwd and flags. Each
+bundle contains at most one cwd index and three external-root indexes. This
+bounds idle cache count, not the size of an individual tree or active searches.
+Git ignores and the native finder's standard exclusions constrain each scan.
+External roots covering the filesystem root, home directory, or Recurse data
+directory are refused before creating an auxiliary index, including symlink
+aliases. Data subdirectories remain searchable; refusals name a narrower path.
+Closing a finder does not interrupt an initial native traversal already in
+progress, so these guards prevent broad scans rather than cancelling them.
 Callers can override refresh and idle intervals through
 [FffFlags](extra/fff/fff_tools.ts); defaults remain unchanged. All memory mapping
 stays disabled, and grep skips files of 256 KiB or more. A native crash rejects
@@ -66,11 +73,18 @@ new child and rebuilds indexes lazily. Host shutdown drains searches and stops
 the registered process group. The child exits when its parent IPC disconnects.
 
 The [native-tool adapter](extra/fff/pi_tool_adapter.ts) shortens search help;
-pi-fff's parameter validators and search execution stay unchanged.
+pi-fff's parameter validators and search execution stay unchanged. Explorer
+borrows the same conversation-owned connection and calls `find` with its
+current cwd and a 50-result limit. The package patch includes structured paths
+in find metadata, avoiding parsing formatted tool text. The HTTP boundary
+admits the root and returns the filename page unchanged; the browser highlights
+its matched characters. File-opening checks do not filter filename results.
+No separate index, cache, timeout or idle policy is added for Explorer. A caller
+without an existing conversation connection opens and closes a normal bundle.
 
 ## On-demand MCP tools
 
-Each server in Settings > MCPs accepts `"loadToolsOnDemand": true`. The default
+Each server in Settings > Agents > MCP servers accepts `"loadToolsOnDemand": true`. The default
 is `false`, listing tool names in the codemode section once that server connects.
 With `true`, the server's tool descriptions and schemas stay out of inline
 codemode sections even after connection. Agents discover them with `searchTools`
@@ -88,6 +102,14 @@ inherit items and history; the same matching and fallback rules apply. Promotion
 remaps retained-history boundaries and uses a lazy summary in the new session. A failed
 server compaction uses the normal readable-summary path. Rejections fail the
 current turn without retrying it. Other providers use readable summaries.
+
+For GPT-6.2 and later on ChatGPT (Codex), the main request, cache-warming
+replay, and safety reviewer send their system prompt as a developer message
+in `input` instead of top-level `instructions`, which is billed uncached.
+On main requests, leading encrypted compaction items stay ahead of that message
+so the server does not drop it. Server compaction uses the same placement when
+its selected history contains the initial system message. Earlier Codex models
+and the OpenAI API-key route keep their existing wire format.
 
 ## Subscription usage limits
 
@@ -113,3 +135,10 @@ request is ever made just to read usage, and a login change drops its values.
 - RTK readiness is read asynchronously once per process and awaited before
   rewriting commands; the launcher owns the status file.
 - Keep native and slow work (search, SQL) off the server's event loop.
+- Extra extensions receive host values through creation options rather than
+  importing host modules. The [import check](../../tests/checks/extension_import_check.ts)
+  covers only `extra/`, with exact file-and-import exceptions for the Codex
+  compaction, file-search and MCP adapters.
+- Oxlint prohibits reading `process.env` in extensions except in the host-owned
+  file-search worker, whose standalone callers inherit the host environment.
+  Conversation tools still use the environment supplied by their host.

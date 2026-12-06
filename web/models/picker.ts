@@ -4,10 +4,9 @@ import { CHECK_ICON } from "../icons.js";
 import {
   THINKING_ORDER,
   clampReasoning,
-  contextLabel,
   indexModels,
   reasoningChoices,
-  searchModels,
+  searchModelsByRoute,
   type FinderModel,
   type IndexedModel,
 } from "./finder.js";
@@ -25,6 +24,15 @@ export interface PickerView {
 export interface ModelPicker {
   element: HTMLElement;
   paint(view: PickerView): void;
+}
+
+function contextLabel(tokens: number | null | undefined): string {
+  if (!tokens || tokens <= 0) return "";
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  return `${Math.round(tokens / 1000)}K`;
 }
 
 /** Build the picker; `onPick` receives a model and a level it supports. */
@@ -78,7 +86,12 @@ export function createModelPicker(
       indexed = { models: view.models, index: indexModels(view.models) };
     const query = filter.value.trim();
     const shown = query
-      ? searchModels(indexed.index, query, view.models.length).models
+      ? searchModelsByRoute(
+          indexed.index,
+          query,
+          view.models.length,
+          view.model ?? "",
+        ).flatMap((group) => group.models)
       : view.models;
     if (!shown.length)
       list.textContent = view.models.length

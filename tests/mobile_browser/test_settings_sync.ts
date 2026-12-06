@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { themePalettes } from "../../src/themes";
 import {
   LOGIN,
+  addServerCookie,
   startServer,
   stopServer,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
 
 export const tests: BrowserTest[] = [
   // Feature: #2704 Operator-confirmed settings sync uses real remote validation, preserves secrets, and refuses stale preview values.
@@ -21,21 +22,7 @@ export const tests: BrowserTest[] = [
     const peer = await browser.newContext();
     const page = await context.newPage();
     try {
-      const login = await peer.request.post(remote.base + "login", {
-        form: { password: LOGIN },
-        maxRedirects: 0,
-      });
-      expect(login.status()).toBe(303);
-      await peer.addCookies([
-        {
-          name: "chat_auth",
-          value: login
-            .headers()
-            ["set-cookie"]!.split(";")[0]!
-            .slice("chat_auth=".length),
-          url: remote.base,
-        },
-      ]);
+      await addServerCookie(peer, remote);
       const get = async (path: string, other = false) => {
         const response = await (other ? peer : context).request.get(
           (other ? remote.base : base) + path,
@@ -119,13 +106,16 @@ export const tests: BrowserTest[] = [
       );
       await page.goto(base);
       await page.locator("#settings-btn").click();
-      await page.locator('#settings-nav button[data-cat="account"]').click();
+      await page.locator('#settings-nav button[data-cat="remotes"]').click();
       const overview = page.locator(".settings-section").filter({
         has: page.getByRole("heading", {
-          name: "Remotes",
+          name: "Connected remotes",
           exact: true,
         }),
       });
+      await overview
+        .getByRole("button", { name: "Add a remote", exact: true })
+        .click();
       const add = page.getByRole("region", {
         name: "Add a remote",
         exact: true,
@@ -136,10 +126,13 @@ export const tests: BrowserTest[] = [
       await add
         .getByRole("button", { name: "Connect remote", exact: true })
         .click();
-      await browserExpect(add.locator('input[name="password"]')).toHaveValue(
-        "",
-      );
-      const section = overview.getByRole("region", {
+      const peerRow = overview.getByRole("button", { name: /^SyncPeer / });
+      await browserExpect(peerRow).toBeVisible();
+      await browserExpect(
+        page.locator('.remote-add input[name="password"]'),
+      ).toHaveValue("");
+      await peerRow.click();
+      const section = page.getByRole("region", {
         name: "SyncPeer",
         exact: true,
       });

@@ -1,11 +1,15 @@
-// Cached tree rows replace atomically; failed refresh keeps the old row.
-// Rebuild swaps whole maps, preserving refreshes/discards that raced its
-// awaits.
-// Serve does no record loads/scans; overlays derive from live in-memory rows.
+// Tree rows compose detached metadata with live state; serving loads nothing.
+// Failed refresh keeps the old row. Rebuild swaps whole maps, preserving
+// refreshes/discards racing its awaits. Prompt digests capture the same
+// inputs at request time.
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ConversationRecord, LiveInputs } from "./conversation_store";
-import { liveTags } from "./conversation_tags";
+import {
+  activeRunId,
+  type ConversationRecord,
+  type ConversationStore,
+} from "./storage";
+import { liveTags } from "../agent_metadata/index";
 import {
   type RuntimeLogger,
   WARNING,
@@ -15,22 +19,26 @@ import {
 type Conv = ConversationRecord;
 export type TreeRow = Readonly<Record<string, unknown>>;
 
-export const PERSISTED_AGENT_STATUSES: ReadonlySet<string> = new Set([
+const PERSISTED_AGENT_STATUSES: ReadonlySet<string> = new Set([
   "idle",
   "running",
   "interrupted",
   "error",
   "deleting",
 ]);
-export const TREE_STATUSES: ReadonlySet<string> = new Set([
-  ...PERSISTED_AGENT_STATUSES,
-  "working",
-  "waiting",
-  "interrupting",
-  "unknown",
-]);
 
-export const IDLE_LIVE: LiveInputs = Object.freeze({
+interface LiveInputs {
+  status: unknown;
+  runId: unknown;
+  muted: boolean;
+  safetyOff: boolean;
+  safetyOffActive: boolean;
+  queued: number;
+  activeRunId: string | null;
+  hasLiveShells: boolean;
+}
+
+const IDLE_LIVE: LiveInputs = Object.freeze({
   status: null,
   runId: null,
   muted: false,
@@ -84,7 +92,7 @@ function pyFloat(value: number | string | boolean): number {
 }
 
 /** One conversation's base (pre-overlay) tree status. */
-export function projectBase(conv: Conv, live: LiveInputs): string {
+function projectBase(conv: Conv, live: LiveInputs): string {
   if (live.status === "interrupting") return "interrupting";
   if (live.status === "running") return "running";
   const raw = conv.status;
@@ -120,7 +128,7 @@ function checkedParent(conv: Conv): string | null {
 }
 
 /** The operator's take-over marker; mute never counts. */
-export function isTakenOver(conv: Conv): boolean {
+function isTakenOver(conv: Conv): boolean {
   return pyTruthy(conv.taken_over);
 }
 
@@ -138,11 +146,8 @@ function markAncestors(
   }
 }
 
-/**
- * Working/waiting overlays over base statuses. A taken-over agent's own turn
- * never marks its ancestors, but it does show work running beneath it.
- */
-export function applyOverlays(
+/** Working/waiting overlays over base statuses; taken-over agents sit out. */
+function applyOverlays(
   base: ReadonlyMap<string, string>,
   parents: ReadonlyMap<string, string | null>,
   takenOver: ReadonlySet<string>,
@@ -161,7 +166,8 @@ export function applyOverlays(
   const out = new Map(base);
   for (const cid of running) {
     const s = out.get(cid);
-    if (s === "idle" || s === "waiting") out.set(cid, "working");
+    if (!takenOver.has(cid) && (s === "idle" || s === "waiting"))
+      out.set(cid, "working");
   }
   const waiting = new Set<string>();
   markAncestors(
@@ -196,7 +202,7 @@ export function projectStatuses(
 }
 
 /** One display row; `status` is the pre-overlay base. Python key order. */
-export function buildRow(
+function buildRow(
   conv: Conv,
   o: {
     base: string;
@@ -279,12 +285,14 @@ export function buildRow(
     // for one release.
     pinned: pyTruthy(conv.taken_over),
     replied_at: typeof conv.replied_at === "number" ? conv.replied_at : null,
+    unread: conv.unread === true,
     tags: conv.tags ?? {},
     restart_parked: pyTruthy(conv.restart_parked) && status === "interrupted",
     reap_deferred: pyTruthy(conv.reap_deferred),
     reap_deferred_reason: conv.reap_deferred_reason ?? null,
     safety_off: o.safetyOff,
     safety_off_active: o.safetyOffActive,
+    safety_rev: typeof conv.safety_rev === "number" ? conv.safety_rev : null,
     skill_context: o.skill,
     ...(typeof conv.side_of === "string" && { side_of: conv.side_of }),
     ...(conv.promoting === true && { promoting: true }),
@@ -301,19 +309,35 @@ export function buildRow(
   };
 }
 
-export interface SkillContextSource {
+interface SkillContextSource {
   /** Installed snapshot only; never blocks (context_for_workdir_loop_safe). */
   contextForWorkdirLoopSafe(workdir: string | null): string | null;
   /** One shared render per rebuild (context_for_workdir + SkillRenderCache). */
   renderer(): (workdir: string | null) => Promise<string | null>;
 }
 
-export interface TreeViewDeps {
+interface TreeViewDeps {
+  records: Pick<
+    ConversationStore,
+    | "metadataSnapshot"
+    | "metadataRows"
+    | "applyLoadDefaults"
+    | "effectiveWorkdir"
+  >;
+  node(cid: string): {
+    muteDesired: boolean | null;
+    pendingIntents(): readonly unknown[];
+    activityUpdated(): number | null;
+  } | null;
+  liveStatus(cid: string): [unknown, unknown];
+  durableSafetyOff(cid: string): boolean;
+  hasLiveShell(cid: string): boolean;
+  logCaptureFailure?(event: string, fields: Record<string, unknown>): void;
   skills: SkillContextSource;
   logger: RuntimeLogger;
 }
 
-export interface TreeEntryInput {
+interface TreeEntryInput {
   record: Conv;
   live: LiveInputs;
   workdir: string | null;
@@ -332,7 +356,7 @@ export class TreeView {
 
   constructor(private readonly deps: TreeViewDeps) {}
 
-  /** Observe admitted tag changes before their durable flush completes. */
+  /** Observe admitted tag and unread changes before their durable flush. */
   subscribe(wake: () => void): () => void {
     this.listeners.add(wake);
     return () => this.listeners.delete(wake);
@@ -368,11 +392,95 @@ export class TreeView {
     } catch {}
   }
 
-  /** Rebuild one agent's row from its record + live inputs. */
-  refresh(entry: TreeEntryInput): TreeRow | null {
+  private captureLiveInputs(record: Conv): LiveInputs {
+    const cid = record.id;
+    if (typeof cid !== "string")
+      throw new Error("live capture record id must be a string");
+    const [status, runId] = this.deps.liveStatus(cid);
+    const node = this.deps.node(cid);
+    const activity = node?.activityUpdated();
+    if (typeof activity === "number") {
+      const stored = record.updated;
+      if (typeof stored !== "number" || activity > stored)
+        record.updated = activity;
+    }
+    // Invariant: The record holds the newest request; Durable review is skipped
+    // only while its document carries the same OFF revision
+    // (DurableHost.safetyOffActive).
+    const safetyOff = !!record.safety_off;
+    const active = record.active_turn;
+    const safetyOffActive =
+      record.backend === "durable"
+        ? this.deps.durableSafetyOff(cid)
+        : record.status === "running" &&
+            isDict(active) &&
+            "safety_off" in active
+          ? !!active.safety_off
+          : safetyOff;
+    return {
+      status,
+      runId,
+      muted: node?.muteDesired ?? !!record.muted,
+      safetyOff,
+      safetyOffActive,
+      queued: node?.pendingIntents().length ?? 0,
+      activeRunId: activeRunId(record),
+      hasLiveShells: this.deps.hasLiveShell(cid),
+    };
+  }
+
+  private treeEntry(record: Conv): TreeEntryInput {
+    if (typeof record.id === "string")
+      this.deps.records.applyLoadDefaults(record.id, record, false);
+    return {
+      record,
+      live: this.captureLiveInputs(record),
+      workdir: this.deps.records.effectiveWorkdir(record),
+    };
+  }
+
+  private reportCaptureFailure(
+    event: string,
+    error: unknown,
+    cid?: string,
+  ): void {
+    try {
+      this.deps.logCaptureFailure?.(event, {
+        ...(cid ? { conversation_id: cid } : {}),
+        error_type: error instanceof Error ? error.constructor.name : "unknown",
+      });
+    } catch {}
+  }
+
+  /** Shallow digest rows; nested metadata is shared and read-only. */
+  captureDigestInputs(): {
+    convs: Conv[];
+    live: Record<string, LiveInputs>;
+  } {
+    const convs: Conv[] = [];
+    const live: Record<string, LiveInputs> = {};
+    for (const [cid, row] of this.deps.records.metadataRows()) {
+      this.deps.records.applyLoadDefaults(cid, row, false);
+      live[cid] = this.captureLiveInputs(row);
+      convs.push(row);
+    }
+    return { convs, live };
+  }
+
+  /** Rebuild one agent's row from its current record and live inputs. */
+  refresh(cid: string): void {
+    try {
+      const row = this.deps.records.metadataSnapshot(cid);
+      if (row) this.refreshEntry(this.treeEntry(row));
+      else this.discard(cid);
+    } catch (error) {
+      this.reportCaptureFailure("tree_view_refresh_failed", error, cid);
+    }
+  }
+
+  private refreshEntry(entry: TreeEntryInput): void {
     const conv = entry.record;
-    const cid = conv.id;
-    if (typeof cid !== "string") return null;
+    const cid = statusRecordId(conv);
     this.touched?.add(cid);
     try {
       const parent = checkedParent(conv);
@@ -398,17 +506,19 @@ export class TreeView {
         }),
       );
       this.recomputeDerived();
-      if (previous && !isDeepStrictEqual(previous.tags, conv.tags ?? {}))
+      if (
+        previous &&
+        (previous.unread !== (conv.unread === true) ||
+          !isDeepStrictEqual(previous.tags, conv.tags ?? {}))
+      )
         this.changed();
-      return this.rows.get(cid) ?? null;
     } catch (error) {
       this.report("refresh", cid, error);
-      return this.rows.get(cid) ?? null;
     }
   }
 
   /** Drop one agent's row for good. */
-  discard(cid: string): void {
+  private discard(cid: string): void {
     this.touched?.add(cid);
     try {
       if (
@@ -430,8 +540,17 @@ export class TreeView {
   }
 
   /** Rebuild every row; the finished maps swap in one synchronous step. */
-  async rebuildAll(entries: readonly TreeEntryInput[]): Promise<void> {
-    this.readyState = false;
+  async rebuildAll(): Promise<void> {
+    this.invalidate();
+    let entries: TreeEntryInput[];
+    try {
+      entries = Array.from(this.deps.records.metadataRows(), ([, row]) =>
+        this.treeEntry(structuredClone(row)),
+      );
+    } catch (error) {
+      this.reportCaptureFailure("tree_view_replay_failed", error);
+      return;
+    }
     const touched = new Set<string>();
     this.touched = touched;
     try {

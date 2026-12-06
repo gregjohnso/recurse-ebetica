@@ -4,12 +4,13 @@
 // repointing.
 import { lstat, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { RECURSE_REPO_URL } from "../config";
-import { gitEnv } from "../workdir_git";
+import { RECURSE_REPO_URL } from "../state_paths";
+import { gitEnv } from "../git";
+import { findGit, GIT_TARGET, GitMissing, gitMissing } from "../git_available";
 import { logError, run, say, type RunResult } from "./system";
 
 /** Token for GitHub clone/push; never stored in Git config. */
-export const CRED_HELPER =
+const CRED_HELPER =
   '!f() { echo username=x-access-token; echo "password=${GITHUB_TOKEN}"; }; f';
 
 /** The directory at the launcher's own checkout root. */
@@ -42,21 +43,21 @@ export async function exists(path: string): Promise<boolean> {
 }
 
 /** Full path to git; an actionable error when it is missing. */
-export function gitBin(): string {
+function gitBin(): string {
   const git = Bun.which("git");
   if (git === null) throw new Error("git executable not found on PATH");
   return git;
 }
 
 /** `git -C repo args...` under the scrubbed Git environment. */
-export function git(repoDir: string, ...args: string[]): Promise<RunResult> {
+function git(repoDir: string, ...args: string[]): Promise<RunResult> {
   return run([gitBin(), "-C", repoDir, ...args], {
     env: gitEnv(process.env),
     timeoutSeconds: 120,
   });
 }
 
-export type GitRunner = typeof git;
+type GitRunner = typeof git;
 
 /** The checkout's HEAD commit, or null on any error. */
 export async function headSha(
@@ -121,15 +122,27 @@ export async function prepareCodeSource(
   codeDir: string = HERE,
 ): Promise<[codeDir: string, headWatch: boolean]> {
   await prepareWorkingArea(join(dataDir, "repo"));
-  return [codeDir, selfDeployEnabledByEnv()];
+  if (!selfDeployEnabledByEnv()) return [codeDir, false];
+  if ((await findGit()) !== null) return [codeDir, true];
+  say(`[supervisor] self-deploy off: ${gitMissing("automatic updates")}`);
+  return [codeDir, false];
 }
 
-/**
- * Prepare the agents' working area once at launch. Never throws: failures
- * are logged and the server's fail-fast names the fix.
- */
+/** True when setting up `target` in `repoDir` would run git. */
+async function setupNeedsGit(
+  repoDir: string,
+  target: string,
+): Promise<boolean> {
+  if (!target || (await exists(join(repoDir, ".git")))) return false;
+  return !(await isDirectory(target)) || (await exists(join(target, ".git")));
+}
+
+/** Prepare the agents' working area once at launch. Throws GitMissing when
+ * setup needs git; other failures are logged for the server's fail-fast. */
 export async function prepareWorkingArea(repoDir: string): Promise<void> {
   const target = repoUrl();
+  if ((await setupNeedsGit(repoDir, target)) && (await findGit()) === null)
+    throw new GitMissing(GIT_TARGET);
   if (target && (await isDirectory(target))) {
     await attachInPlaceWorktree(repoDir, target);
     return;
@@ -181,7 +194,7 @@ export async function prepareWorkingArea(repoDir: string): Promise<void> {
 // working tree and branches are never touched. Existing user config is kept.
 // A plain directory
 // (no .git) needs nothing: agents work in the target itself.
-export async function attachInPlaceWorktree(
+async function attachInPlaceWorktree(
   repoDir: string,
   source: string,
 ): Promise<void> {

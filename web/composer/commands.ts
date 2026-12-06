@@ -9,7 +9,7 @@ export interface ComposerCommand {
 }
 
 // Order = the order shown in the autocomplete's Actions group.
-export const COMPOSER_COMMANDS: ComposerCommand[] = [
+const COMPOSER_COMMANDS: ComposerCommand[] = [
   {
     name: "compact",
     description: "Summarize context and continue with less history · Action",
@@ -25,7 +25,7 @@ export const COMPOSER_COMMANDS: ComposerCommand[] = [
   },
   {
     name: "rename",
-    description: "Rename this conversation: /rename <title> · Action",
+    description: "Rename this conversation · Action",
   },
   {
     name: "revive",
@@ -44,25 +44,22 @@ export const COMPOSER_COMMAND_ENDPOINT: Record<string, string> = {
   compact: "compact",
   clear: "clear",
   btw: "side",
+  rename: "rename",
 };
 
-export interface ComposerCommandMatch {
+interface ComposerCommandMatch {
   name: string;
   question?: string;
 }
 
-// Commands that own their trailing text: /btw's question, /rename's title.
-const ARGUMENT_COMMANDS = ["btw", "rename"];
-
-// Compact/Clear stay bare actions. /btw starts a side conversation instead of
-// entering this one; /rename retitles it like Pi's /name.
+/** Match bare actions and the text owned by /btw and /rename. */
 export function matchComposerCommand(
   text: string,
 ): ComposerCommandMatch | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) return null;
   const body = trimmed.slice(1);
-  for (const name of ARGUMENT_COMMANDS) {
+  for (const name of ["btw", "rename"]) {
     if (body === name) return { name, question: "" };
     if (body.startsWith(`${name} `))
       return { name, question: body.slice(name.length + 1).trim() };

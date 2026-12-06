@@ -4,21 +4,14 @@ const systemMessages = systemMessageExample.messages;
 type Element = any;
 type HTMLElement = any;
 type DOMRect = any;
-declare const document: any;
 declare const NodeFilter: any;
 declare const getComputedStyle: any;
 declare const innerWidth: number;
 declare const requestAnimationFrame: any;
 import { expect } from "bun:test";
-import { row as fixtureRow } from "./fixtures";
-import {
-  captureErrors,
-  gotoRoot,
-  mockConversation,
-  waitForLayout,
-  turn,
-  type BrowserTest,
-} from "./common";
+import { row as fixtureRow, mockConversation, turn } from "./conversation_mock";
+import { captureErrors, type BrowserTest } from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
 
 export const disclosuresTests: BrowserTest[] = [
   async function test_system_messages_inspector_and_legacy_fallback(
@@ -52,13 +45,13 @@ export const disclosuresTests: BrowserTest[] = [
       await page.locator(".prompt-banner-row").click();
       expect(
         await page.locator(".prompt-block-head").first().innerText(),
-      ).toContain("LATEST CAPTURED REQUEST");
-      expect(
-        await page.locator(".prompt-block-head").nth(1).innerText(),
-      ).toContain("MESSAGE 1 · BASELINE");
+      ).toContain("System messages · latest captured request");
+      expect(await page.locator(".prompt-block-head").nth(1).innerText()).toBe(
+        "Message 1 · baseline",
+      );
       const delta = page.locator(".system-message").last();
-      expect(await delta.locator(".prompt-block-head").innerText()).toContain(
-        `MESSAGE ${systemMessages.length} · DELTA`,
+      expect(await delta.locator(".prompt-block-head").innerText()).toBe(
+        `Message ${systemMessages.length} · delta`,
       );
       expect(await delta.locator(".prompt-msg").innerText()).toBe(
         "Sets: project_context, cwd",
@@ -105,7 +98,7 @@ export const disclosuresTests: BrowserTest[] = [
         .getByText("Legacy turn-start prompt", { exact: true })
         .waitFor();
       expect(await page.locator(".prompt-block-head").innerText()).toContain(
-        "SYSTEM MESSAGES UNAVAILABLE",
+        "Turn-start prompt · system messages unavailable",
       );
       expect(errors).toEqual([]);
       await page.close();
@@ -173,6 +166,7 @@ export const disclosuresTests: BrowserTest[] = [
       await context.close();
     }
   },
+  // Regression: #3285 a scripted scroll after a jump to latest releases following.
   async function test_shift_g_scrolls_to_latest_message(browser, base) {
     const reply = Array.from(
       { length: 120 },
@@ -212,6 +206,20 @@ export const disclosuresTests: BrowserTest[] = [
           scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 2
         );
       });
+      await waitForLayout(page);
+      const read = await page.evaluate(() => {
+        const scroll = document.querySelector("#scroll") as HTMLElement;
+        scroll.scrollTop = 400;
+        return scroll.scrollTop;
+      });
+      await waitForLayout(page);
+      await page.setViewportSize({ width: 1280, height: 760 });
+      await waitForLayout(page);
+      expect(
+        await page.evaluate(
+          () => (document.querySelector("#scroll") as HTMLElement).scrollTop,
+        ),
+      ).toBe(read);
       expect(errors).toEqual([]);
     } finally {
       await context.close();
@@ -510,7 +518,10 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
           .locator(".agent-message-row")
           .locator(".lead")
           .evaluate((element) => getComputedStyle(element).color);
-        expect(platformColor).not.toBe(agentColor);
+        expect(platformColor).toBe(agentColor);
+        expect(await platformRow.locator(".lead").innerText()).toBe(
+          "Platform message",
+        );
         await platformRow.click();
         const platformBody = platform.locator(".agent-message-body");
         await platformBody.waitFor();
@@ -1024,9 +1035,12 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
           const scope = globalThis as any;
           scope.jumpScrollEnd = undefined;
           const settled = () => {
-            if (!document.querySelector(".file-jump-target")) return;
+            const target =
+              document.querySelector<HTMLElement>(".file-jump-target");
+            if (!target) return;
             element.removeEventListener("scrollend", settled);
             scope.jumpScrollEnd = element.scrollTop;
+            scope.jumpScrollTarget = target.dataset.rowId;
           };
           element.addEventListener("scrollend", settled);
           return element.scrollTop;
@@ -1038,8 +1052,10 @@ So yes, it’s effectively a **sigmoid-like decay parameterization**. The meanin
         expect(
           await page.evaluate(() => (globalThis as any).jumpScrollEnd),
         ).not.toBe(startTop);
+        expect(
+          await page.evaluate(() => (globalThis as any).jumpScrollTarget),
+        ).toBe("row:u2");
         const kept = page.locator('[data-row-id="row:u2"]');
-        expect(await kept.getAttribute("class")).toContain("file-jump-target");
         expect(
           await kept.evaluate((element) => {
             const box = element.getBoundingClientRect();

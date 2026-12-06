@@ -5,12 +5,12 @@ import {
   LOCAL_OWNER_INDEX_KEY,
   LOCAL_PANE_VISIBILITY,
   MAX_PANE_STATES,
-  MAX_PLUGIN_STATE_CHARS,
   MAX_RETAINED_OWNERS,
   SESSION_OWNER_INDEX_KEY,
   ephemeralOwner,
   fieldKeyFor,
   jsonClone,
+  paneStateLimit,
   repairKeyFor,
   slotKeyFor,
   validOwnerId,
@@ -66,7 +66,7 @@ export interface UiStateStoreState {
   flush(ownerId?: string): void;
 }
 
-export function writePluginFieldFor(
+function writePluginFieldFor(
   storage: StorageLike,
   retention: UiStateRetention,
   slot: number,
@@ -102,11 +102,11 @@ export function writePluginFieldFor(
     version: item.version,
     value: item.value,
   });
-  if (raw.length <= MAX_PLUGIN_STATE_CHARS + 1_024)
+  if (raw.length <= paneStateLimit(key) + 1_024)
     storage.setItem(fieldKeyFor(slot, retention, available), raw);
 }
 
-export function repairSlotsFor(
+function repairSlotsFor(
   s: UiStateStoreState,
   storage: StorageLike,
   retention: UiStateRetention,
@@ -160,7 +160,7 @@ export function repairSlotsFor(
   return { slot: found.entry.slot, raw: found.raw };
 }
 
-export function repairPendingFor(
+function repairPendingFor(
   s: UiStateStoreState,
   storage: StorageLike,
   retention: UiStateRetention,
@@ -249,7 +249,6 @@ export function findOwnerSlotFor(
   } catch {
     return null;
   }
-  return null;
 }
 
 export function markDirtyFor(
@@ -289,7 +288,7 @@ export function markDirtyFor(
   }, s.flushDelayMs);
 }
 
-export function mergedLocalFor(
+function mergedLocalFor(
   s: UiStateStoreState,
   ownerId: string,
   pending: LocalState,
@@ -326,7 +325,7 @@ export function mergedLocalFor(
       );
       if (replace) delete panes[replace];
     }
-    const value = jsonClone(item.value);
+    const value = jsonClone(item.value, paneStateLimit(key));
     if (value !== undefined) panes[key] = { version: item.version, value };
   }
   return {
@@ -337,7 +336,7 @@ export function mergedLocalFor(
   };
 }
 
-export function reserveOwnerSlotFor(
+function reserveOwnerSlotFor(
   s: UiStateStoreState,
   storage: StorageLike | null,
   retention: UiStateRetention,

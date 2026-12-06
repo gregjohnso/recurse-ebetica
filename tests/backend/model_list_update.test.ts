@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Config } from "../../src/config";
-import { PiModelUpdater } from "../../src/pi_model_list";
+import { PiModelUpdater } from "../../src/models";
 import { Router } from "../../src/web/router";
 import { registerSettingsRoutes } from "../../src/web/settings";
 import { TaskSet } from "../../src/utils/tasks";
@@ -15,7 +15,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true });
 });
 
-type Reply = { models: unknown[]; errors?: unknown[] } | Error;
+type Reply = { models?: unknown[]; errors?: unknown[] } | Error;
 
 function world(replies: Reply[]) {
   const root = mkdtempSync(join(tmpdir(), "model-list-update-"));
@@ -35,12 +35,10 @@ function world(replies: Reply[]) {
     return { kind: "models", ...reply };
   };
   const tasks = new TaskSet(() => {});
-  let written = 0;
   const updater = new PiModelUpdater({
     nativeRequest,
-    config,
+    catalog: config.models,
     spawn: (name, work) => tasks.spawn(name, work),
-    afterUpdate: async () => void written++,
     now: () => 1_790_000_000,
   });
   return {
@@ -49,14 +47,13 @@ function world(replies: Reply[]) {
     requests,
     updater,
     nativeRequest,
-    written: () => written,
     hold: () => (gate = new Promise((resolve) => (release = resolve))),
     release: () => release(),
   };
 }
 
 test("POST starts the update with 202 and GET reads its status", async () => {
-  const w = world([{ models: TEST_PI_MODELS.slice(0, 1) }]);
+  const w = world([{ models: TEST_PI_MODELS.slice(0, 1) }, {}]);
   const router = new Router();
   registerSettingsRoutes(router, {
     config: w.config,
@@ -85,6 +82,19 @@ test("POST starts the update with 202 and GET reads its status", async () => {
       updated_at: 1_790_000_000,
       count: 1,
       error: null,
+    });
+    const missing = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: running.url },
+      body: "{}",
+    });
+    expect(missing.status).toBe(202);
+    await w.updater.settled();
+    expect(await (await fetch(url)).json()).toEqual({
+      updating: false,
+      updated_at: 1_790_000_000,
+      count: 1,
+      error: "No model list was returned",
     });
   } finally {
     await running.close();

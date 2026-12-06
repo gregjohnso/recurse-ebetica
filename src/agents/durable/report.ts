@@ -11,6 +11,7 @@ import {
   type EntryId,
   type Harness,
   type SubmissionRecord,
+  type TaskId,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import type { ReportHolds } from "./report_holds.ts";
@@ -51,13 +52,15 @@ export interface DurableReport {
   /** An input after these runs is still unsettled (it will start a run). */
   queued: boolean;
   finalText: string | null;
+  /** Pi's wall-clock ms when the latest reported reply with text ended. */
+  replyAt?: number;
   aborted: boolean;
   error: string | null;
 }
 
 export type ReportOutcome = "done" | "retry" | "hold";
 
-export interface ReporterDeps {
+interface ReporterDeps {
   child: string;
   harness: Harness;
   conversation: Conversation;
@@ -187,7 +190,7 @@ export class Reporter {
 
   private async entry(
     id: number,
-  ): Promise<{ byTask: boolean; text: string | null }> {
+  ): Promise<{ taskId: TaskId | undefined; text: string | null }> {
     const at = id as EntryId;
     const page = await this.deps.conversation.entries(
       { minEntryId: at, maxEntryId: at },
@@ -197,7 +200,7 @@ export class Reporter {
     );
     const entry = page.items[0];
     return {
-      byTask: entry?.byTaskId !== undefined,
+      taskId: entry?.byTaskId,
       text: assistantText(entry?.model?.[0]),
     };
   }
@@ -236,7 +239,7 @@ export class Reporter {
     this.caughtUp = false;
     const placedByTask = async (record: SubmissionRecord | undefined) =>
       record?.entry !== undefined &&
-      (await this.entry(Number(record.entry))).byTask;
+      (await this.entry(Number(record.entry))).taskId !== undefined;
     const runs: Settled[][] = [];
     let complete = true;
     for (let i = 0; i < inputs.length; ) {
@@ -261,6 +264,25 @@ export class Reporter {
       const key = `r-${this.deps.child}-${generation}-${Number(first.id)}`;
       let outcome: ReportOutcome;
       try {
+        const reply =
+          last.status === "done"
+            ? await this.entry(Number(last.answer))
+            : undefined;
+        // Invariant: A later stopped or silent run does not hide an earlier
+        // reply from the unread judgement: replyAt is the latest reply's.
+        let replied = reply?.text != null ? reply : undefined;
+        for (let i = reported.length - 2; !replied && i >= 0; i -= 1) {
+          const end = reported[i]!.at(-1)!;
+          const text =
+            end.status === "done"
+              ? await this.entry(Number(end.answer))
+              : undefined;
+          if (text?.text != null) replied = text;
+        }
+        const replyAt =
+          replied?.taskId !== undefined
+            ? (await storage.task(replied.taskId, context))?.endedAt
+            : undefined;
         outcome = await this.deps.deliver({
           key,
           requestId: first.requestId,
@@ -270,10 +292,8 @@ export class Reporter {
             .map((input) => input.requestId),
           earlier: reported.length - 1,
           queued: blocked,
-          finalText:
-            last.status === "done"
-              ? (await this.entry(Number(last.answer))).text
-              : null,
+          finalText: reply?.text ?? null,
+          replyAt,
           aborted: last.status === "unanswered" && last.reason === "aborted",
           error: runError(last),
         });

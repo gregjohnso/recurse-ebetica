@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { escapeReminderMarkers, wrapSystemReminder } from "../../reminder_text";
+import { escapeReminderMarkers, notice } from "../../reminder_text";
 import {
   normalizePiUsage,
   providerUsage,
@@ -25,17 +25,17 @@ import { escapeOriginMarkers, formatHiddenMessages } from "./prompt_stamp";
 import { uploadDiskPaths } from "./attachments/published";
 
 export type Conv = Record<string, unknown>;
-export const DIGEST_MAX_CHILDREN = 100;
-export const CAPTURED_PROMPT_VERSION = 1;
-export const CAPTURED_PROMPT_MAX_BYTES = 8 * 1024 * 1024;
-export const INSPECT_ENTRY_BYTES = 64 << 10;
+const DIGEST_MAX_CHILDREN = 100;
+const CAPTURED_PROMPT_VERSION = 1;
+const CAPTURED_PROMPT_MAX_BYTES = 8 * 1024 * 1024;
+const INSPECT_ENTRY_BYTES = 64 << 10;
 
 export interface DigestInputs {
   convs: Conv[];
   live: Record<string, { queued: number }>;
 }
 
-export interface CollectionSnapshot {
+interface CollectionSnapshot {
   collection: string;
   owner: string;
 }
@@ -158,16 +158,19 @@ export class Prompts {
 
 - Prefer chdir and relative paths
 - For searching, use the built-in \`grep\`/\`find\` tools; use \`rg\` when bash is required, not \`grep\`
-- Read files with \`read\`, not cat/sed; use offset/limit around search hits, but read known external paths directly.
+- Read files with \`read\`, not cat/sed/python; use offset/limit around search hits, but read known external paths directly.
+- Batch independent reads/searches: several calls in one message, or one codemode script to loop or filter.
 - Combine a file's changes in one edit call; keep oldText regions minimal and unique. Use write only for new files or complete rewrites.
 - Share generated files with the native \`publish\` tool.
+- For secrets, ask the operator to save them in a NEW file you name (e.g. .env), outside instruction/Markdown files (never AGENTS.md, README.md, CLAUDE.md or *.md prompt imports).
+- Reference that file by path in commands (e.g. load it as environment), never read or print its contents; long-lived model-provider login credentials belong in Settings.
 - For diagrams use \`\`\`mermaid fences; for math use \\(...\\) inline and \\[...\\] display math.
 - Summarize results concisely in your final message; show file paths clearly.
 
 Finishing work:
-- Requests like "can you…" or "fix…" are work to do, not questions. Don't stop at agreeing, explaining, planning or a partial result.
-- A correction or message that arrives while you work updates the current task: apply it in the same turn, answer briefly, and keep going.
-- Never end a turn by saying you'll do something. Either do it now, or say what blocks you.
+- Treat requests like "can you…" or "fix…" as work. Don't stop at agreement, explanation, a plan or partial work.
+- New messages and corrections update the task. Apply them in the same turn, reply briefly, and keep working.
+- Do it now or name the blocker. Don't end a turn with a promise.
 - End a turn only when the work is done, you're blocked (name the blocker, after finishing everything that doesn't depend on it), or you're waiting for a background shell or agent to notify you.
 
 When a run ends, your final message is automatically relayed to your parent (if you have one), after a line saying what started the run. Do not send messages manually unless there's an urgent question.
@@ -361,11 +364,7 @@ Only with operator authorization, edit \`$PI_CODING_AGENT_DIR/pi-safety.md\` to 
       roots.sort((a, b) => updated(b) - updated(a));
       emit(roots, 0);
     }
-    lines.push(
-      wrapSystemReminder(
-        "Reap finished/stale agents you no longer need; do not stop work you were not asked to, including operator-started agents.",
-      ),
-    );
+    lines.push(notice("agent-tree"));
     return lines.join("\n");
   }
 

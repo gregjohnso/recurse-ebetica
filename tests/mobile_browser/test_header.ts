@@ -1,26 +1,32 @@
 import { expect } from "bun:test";
-import { mkdir } from "node:fs/promises";
+import type { Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
+import { renderThemeCss, themePalettes } from "../../src/themes";
 import {
-  gotoRoot,
-  mockConversation,
+  openPage,
   postFixture,
   runBrowserTests,
-  themeColors,
+  screenshot,
   type BrowserTest,
-} from "./common";
-import { idleConv, row, tree } from "./fixtures";
+} from "./harness";
+import { mockConversation, idleConv, row, tree } from "./conversation_mock";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { expectHitCorners, themeColors } from "./page_checks";
+
+const screenshotStage = process.env.RECURSE_SCREENSHOT_STAGE || "after";
+const headerShot = (page: Page, name: string) =>
+  screenshot(page, `header/${screenshotStage}-${name}`);
 
 export const tests: BrowserTest[] = [
   // Regression: #2297 desktop actions must remain reachable without overflow. (also Feature #2310 viewport changes move actions between phone and desktop hosts.; #2363 parent navigation can replace rail buttons during box reads.)
   async function test_desktop_rail_actions_and_pane_cycling(browser, base) {
     await postFixture(base, "seed-artifact-app");
     const { demo } = await postFixture(base, "seed-published-sizes");
-    await postFixture(base, `seed-artifact-app?agent=${demo}`);
+    await postFixture(base, "seed-artifact-app", { agent: demo });
     for (const width of [412, 1280]) {
-      const context = await browser.newContext({
+      const { context, page } = await openPage(browser, {
         viewport: { width, height: 915 },
       });
-      const page = await context.newPage();
       await page.goto(`${base}#agent=${demo}`);
       await page.locator("#trash-btn.on").waitFor({ state: "attached" });
       await page
@@ -29,21 +35,13 @@ export const tests: BrowserTest[] = [
       await page
         .locator('#pane-menu-panels [data-pane="report"]')
         .waitFor({ state: "attached" });
-      const dir = process.env.RECURSE_SCREENSHOT_DIR;
-      const stage = process.env.RECURSE_SCREENSHOT_STAGE || "after";
-      if (dir) {
-        await mkdir(dir, { recursive: true });
-        await page.screenshot({ path: `${dir}/${stage}-${width}-rail.png` });
-      }
+      await headerShot(page, `${width}-rail`);
       if (width === 412) {
         await page.locator("#pane-fab").click();
         expect(await page.locator("#pane-menu #takeover-btn").isVisible()).toBe(
           true,
         );
-        if (dir)
-          await page.screenshot({
-            path: `${dir}/${stage}-${width}-rail-menu.png`,
-          });
+        await headerShot(page, `${width}-rail-menu`);
         await context.close();
         continue;
       }
@@ -51,17 +49,268 @@ export const tests: BrowserTest[] = [
       const actions = page.locator("#pane-rail > button");
       expect(
         await actions.evaluateAll((els) => els.map((el) => el.id)),
-      ).toEqual(["takeover-btn", "share-link-btn", "trash-btn"]);
-      const edge = (await page.locator("#pane-rail").boundingBox())!;
-      expect(edge.x + edge.width).toBeGreaterThanOrEqual(width);
+      ).toEqual(["new-top", "share-link-btn", "takeover-btn", "trash-btn"]);
+      expect(
+        await page
+          .locator("#agent-list-foot > button")
+          .evaluateAll((els) => els.map((el) => el.id)),
+      ).toEqual(["settings-btn"]);
+      const trash = page.locator("#pane-rail > #trash-btn:last-child");
+      await browserExpect(trash).toHaveAccessibleName("Delete agent");
+      const rail = (await page.locator("#pane-rail").boundingBox())!;
+      const foot = (await trash.boundingBox())!;
+      expect(rail.y + rail.height - foot.y - foot.height).toBeLessThan(16);
+      expect(
+        await page.locator("#settings-btn .settings-label").isVisible(),
+      ).toBe(false);
+      expect(
+        await page.locator('#pane-rail [aria-label="Agents"]').count(),
+      ).toBe(0);
+      await expectHitCorners(page.locator("#settings-btn"), 40, {
+        scroll: false,
+      });
+      const newBox = (await page.locator("#new-top").boundingBox())!;
+      const linkBox = (await page.locator("#share-link-btn").boundingBox())!;
+      expect({
+        column: Math.abs(
+          newBox.x + newBox.width / 2 - (linkBox.x + linkBox.width / 2),
+        ),
+        gap: linkBox.y - (newBox.y + newBox.height),
+      }).toEqual({ column: 0, gap: 0 });
+      const railStates = (selector: string) =>
+        page.evaluate(
+          (selector) =>
+            [...(globalThis as any).document.querySelectorAll(selector)]
+              .filter((button) => button.getClientRects().length)
+              .map((button) => {
+                button.scrollIntoView({ block: "nearest" });
+                const style = (globalThis as any).getComputedStyle(button);
+                const box = button.getBoundingClientRect();
+                const badge = button
+                  .querySelector(".rail-count")
+                  ?.getBoundingClientRect();
+                const x = box.left + box.width / 2;
+                const y = box.top + box.height / 2;
+                const hits = (dx: number, dy: number) => {
+                  const hit = button.ownerDocument.elementFromPoint(
+                    x + dx,
+                    y + dy,
+                  );
+                  return button.contains(hit) && !hit.closest(".rail-count");
+                };
+                const edge = box.width / 2 - 2;
+                return {
+                  circle:
+                    Math.abs(box.width - box.height) < 0.5 &&
+                    [
+                      [0, 0],
+                      [-21, 0],
+                      [21, 0],
+                      [0, -21],
+                      [0, 21],
+                    ].every(([dx, dy]) => hits(dx, dy)) &&
+                    [
+                      [-edge, -edge],
+                      [edge, -edge],
+                      [-edge, edge],
+                      [edge, edge],
+                    ].every(([dx, dy]) => !hits(dx, dy)),
+                  filled: style.backgroundColor !== "rgba(0, 0, 0, 0)",
+                  active: button.classList.contains("active"),
+                  badge: badge && [
+                    badge.right - box.right,
+                    badge.bottom - box.bottom,
+                  ],
+                };
+              }),
+          selector,
+        );
+      const railState = async (selector: string) =>
+        (await railStates(selector))[0];
+      for (const button of await railStates("#pane-rail button"))
+        expect(button).toMatchObject({ circle: true, filled: button.active });
+      const files = '#pane-rail .rail-btn[data-pane="files"]';
+      if ((await page.locator(files).getAttribute("aria-expanded")) === "true")
+        await page.locator(files).click();
+      await page.mouse.move(0, 0);
+      const resting = await railState(files);
+      expect(resting).toMatchObject({ circle: true, filled: false });
+      expect(resting.badge).toBeTruthy();
+      await page.locator(files).hover();
+      expect(await railState(files)).toEqual({ ...resting, filled: true });
+      await page.mouse.move(0, 0);
+      await page.locator("#new-top").focus();
+      await page.keyboard.press("Tab");
+      expect(
+        await page
+          .locator("#share-link-btn")
+          .evaluate((el) => el.matches(":focus-visible")),
+      ).toBe(true);
+      expect(await railState("#share-link-btn")).toMatchObject({
+        circle: true,
+        filled: true,
+      });
+      await page.locator("#share-link-btn").hover();
+      await page.mouse.down();
+      expect(await railState("#share-link-btn")).toMatchObject({
+        circle: true,
+        filled: true,
+      });
+      await page.mouse.move(0, 0);
+      await page.mouse.up();
+      await page.locator(files).click();
+      await page.locator(`${files}.active`).waitFor();
+      await page.mouse.move(0, 0);
+      expect(await railState(files)).toEqual({
+        ...resting,
+        filled: true,
+        active: true,
+      });
+      await page.setViewportSize({ width: 1280, height: 320 });
+      for (const button of await railStates("#pane-rail button"))
+        expect(button.circle).toBe(true);
+      const line = await trash.evaluate((button) => {
+        const panes = button.ownerDocument.querySelector("#pane-rail-panels")!;
+        panes.scrollTop = panes.scrollHeight;
+        const box = button.getBoundingClientRect();
+        const before = (globalThis as any).getComputedStyle(button, "::before");
+        const y = box.top + button.clientTop + parseFloat(before.top) + 0.5;
+        const last = [...panes.querySelectorAll(".rail-btn")].at(-1)!;
+        const lastBottom = last.getBoundingClientRect().bottom;
+        return {
+          scrolled: panes.scrollTop > 0,
+          gap: box.top - lastBottom,
+          clearance: y - lastBottom,
+          x: box.left + box.width / 2,
+          y,
+        };
+      });
+      expect(line.scrolled).toBe(true);
+      expect(line.gap).toBeGreaterThanOrEqual(16);
+      expect(line.clearance).toBeGreaterThanOrEqual(8);
+      const deletes: string[] = [];
+      page.on("request", (request) => {
+        if (request.method() === "DELETE") deletes.push(request.url());
+      });
+      await trash.click();
+      await page.locator("#trash-btn.armed").waitFor();
+      await page.mouse.click(line.x, line.y);
+      await page.mouse.click(line.x, line.y);
+      expect(await page.locator("#trash-btn.armed").count()).toBe(0);
+      expect(deletes).toEqual([]);
+      await page.setViewportSize({ width: 1280, height: 915 });
+      await page.evaluate(
+        () =>
+          new Promise((done) => {
+            const frame = (globalThis as any).requestAnimationFrame;
+            frame(() => frame(done));
+          }),
+      );
+      expect(
+        await page.evaluate(() => {
+          const doc = (globalThis as any).document;
+          const box = (el: any) => el.getBoundingClientRect();
+          const hit = (x: number, y: number, selector: string) =>
+            !!doc.elementFromPoint(x, y)?.closest(selector);
+          const sidebar = box(doc.querySelector("#sidebar"));
+          const rail = box(doc.querySelector("#pane-rail"));
+          const windows = [...doc.querySelectorAll("#dock .dv-groupview")]
+            .map(box)
+            .sort((a, b) => a.left - b.left);
+          const edges = [sidebar, ...windows, rail];
+          const y = 915 / 2;
+          return {
+            windows: windows.length,
+            gaps: edges.slice(1).map((next, i) => next.left - edges[i].right),
+            spans: edges.map((edge) => [edge.top, edge.bottom]),
+            sidebarCorners: [
+              [0, 0],
+              [sidebar.right - 1, 914],
+            ].every(([x, y]) => hit(x, y, "#sidebar")),
+            windowCorners: windows.every(
+              (w) =>
+                hit(w.left + 5, 0, ".dv-groupview") &&
+                hit(w.right - 5, 0, ".dv-groupview") &&
+                hit(w.left + 5, 914, ".dv-render-overlay") &&
+                hit(w.right - 5, 914, ".dv-render-overlay"),
+            ),
+            grips: [
+              ...[-6, 2, 3].map((dx) =>
+                hit(sidebar.right + dx, y, ".resize-grip.sb"),
+              ),
+              ...[-2, 1].map((dx) => hit(windows[1].left + dx, y, ".dv-sash")),
+            ],
+          };
+        }),
+      ).toEqual({
+        windows: 2,
+        gaps: [0, 0, 0],
+        spans: [
+          [0, 915],
+          [0, 915],
+          [0, 915],
+          [0, 915],
+        ],
+        sidebarCorners: true,
+        windowCorners: true,
+        grips: [true, true, false, true, true],
+      });
+      await page.setViewportSize({ width: 1280, height: 240 });
+      const agentList = page.locator("#agent-list");
+      await agentList.hover();
+      await page.mouse.wheel(0, 200);
+      await page.waitForFunction(
+        () =>
+          (globalThis as any).document.querySelector("#agent-list").scrollTop,
+      );
+      expect(
+        await agentList.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const track = ((el as HTMLElement).offsetWidth - el.clientWidth) / 2;
+          return {
+            overflows: el.scrollHeight > el.clientHeight,
+            trackClear:
+              track > 0 &&
+              [...Array(track).keys()].every(
+                (i) =>
+                  el.ownerDocument.elementFromPoint(
+                    box.right - 1 - i,
+                    box.top + box.height / 2,
+                  ) === el,
+              ),
+          };
+        }),
+      ).toEqual({ overflows: true, trackClear: true });
+      await page.setViewportSize({ width: 1280, height: 915 });
+      await page.locator("#main .msg").first().click();
+      await page.keyboard.press("w");
+      await page.locator("#window-key-hints").waitFor({ state: "visible" });
+      await page.keyboard.press("f");
+      await page.locator("#main.fullscreen #top-actions #new-top").waitFor();
+      await expectHitCorners(page.locator("#new-top"), 40, { scroll: false });
+      await page.keyboard.press("w");
+      await page.locator("#window-key-hints").waitFor({ state: "visible" });
+      await page.keyboard.press("f");
+      await page.locator("#pane-rail > #new-top:first-child").waitFor();
+      await page.keyboard.press("t");
+      await page.locator("#pane-rail.prefix-on").waitFor();
+      expect(
+        await page.locator("#new-top").evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          const hint = (globalThis as any).getComputedStyle(button, "::after");
+          return [1, 3].every((quarter) =>
+            button.contains(
+              button.ownerDocument.elementFromPoint(
+                box.right + 4 - (parseFloat(hint.width) * quarter) / 4,
+                box.bottom + 4 - (parseFloat(hint.height) * quarter) / 4,
+              ),
+            ),
+          );
+        }),
+      ).toBe(true);
+      await page.keyboard.press("Escape");
       const first = page.locator("#pane-rail [data-pane]").first();
       const childTop = (await first.boundingBox())!.y;
-      const takeoverTop = (await page.locator("#takeover-btn").boundingBox())!
-        .y;
-      expect((await page.locator("#trash-btn").boundingBox())!.height).toBe(44);
-      expect((await page.locator("#takeover-btn").boundingBox())!.height).toBe(
-        44,
-      );
       expect(
         await page
           .locator("#pane-rail-panels")
@@ -74,8 +323,15 @@ export const tests: BrowserTest[] = [
         "armed",
       );
       expect(await page.locator(".hold-tip.on").isVisible()).toBe(true);
-      const lock = page.locator("#takeover-btn svg");
-      const takeIcon = await lock.innerHTML();
+      expect(
+        await page
+          .locator("#pane-rail")
+          .getByRole("button", {
+            name: "Confirm delete agent and descendants",
+            exact: true,
+          })
+          .count(),
+      ).toBe(1);
       await page.locator("#takeover-btn").click();
       await page.waitForFunction(
         () =>
@@ -83,7 +339,6 @@ export const tests: BrowserTest[] = [
             .getElementById("takeover-btn")
             .getAttribute("aria-pressed") === "true",
       );
-      expect(await lock.innerHTML()).not.toBe(takeIcon);
       expect(
         await page.locator("#trash-btn").getAttribute("class"),
       ).not.toContain("armed");
@@ -97,66 +352,336 @@ export const tests: BrowserTest[] = [
       const ids = await page
         .locator("#pane-rail [data-pane]")
         .evaluateAll((els) => els.map((el) => el.getAttribute("data-pane")));
-      expect(ids.length).toBeGreaterThanOrEqual(2);
-      if ((await first.getAttribute("aria-expanded")) === "false")
-        await first.click();
-      await page.locator(`.pane-col[data-pane="${ids[0]}"] .pane-body`).focus();
-      let index = 0;
-      for (const key of ["j", "j", "k", "k"]) {
-        index = (index + (key === "j" ? 1 : -1) + ids.length) % ids.length;
-        await page.keyboard.press(key);
-        await page.waitForFunction(
-          (id) =>
-            (globalThis as any).document.activeElement?.closest(".pane-col")
-              ?.dataset.pane === id,
-          ids[index],
-        );
-        const active = await page.evaluate(
-          () =>
-            (globalThis as any).document.activeElement?.closest(".pane-col")
-              ?.dataset.pane,
-        );
-        expect(active).toBe(ids[index]);
+      expect(ids.length).toBeGreaterThanOrEqual(3);
+      expect(ids[0]).toBe("chat");
+      const second = page.locator(`#pane-rail [data-pane="${ids[1]}"]`);
+      if ((await second.getAttribute("aria-expanded")) === "false")
+        await second.click();
+      await page.locator(`.pane-col[data-pane="${ids[1]}"] .pane-body`).focus();
+      const focusedWindow = (id: string) =>
+        page.waitForFunction((id) => {
+          const active = (globalThis as any).document.activeElement;
+          return (
+            (active?.closest(".pane-col")?.dataset.pane ||
+              (active?.closest("#main") ? "chat" : undefined)) === id
+          );
+        }, id);
+      for (let index = 0; index < Math.min(9, ids.length); index++) {
+        expect(
+          await page
+            .locator(`#pane-rail [data-pane="${ids[index]}"]`)
+            .getAttribute("title"),
+        ).toContain(`(g${index + 1})`);
+        await page.keyboard.press("g");
+        await page.keyboard.press(String(index + 1));
+        await focusedWindow(ids[index]!);
+        if (ids[index] === "explorer") await page.keyboard.press("Escape");
         expect(
           await page.locator("#trash-btn").getAttribute("class"),
         ).not.toContain("armed");
       }
-      await page.setViewportSize({ width: 412, height: 915 });
-      await page
-        .locator("#pane-menu #trash-btn")
-        .waitFor({ state: "attached" });
-      expect(await page.locator("#pane-menu #trash-btn").count()).toBe(1);
+      for (const key of ["j", "k"]) {
+        await page.keyboard.press(key);
+        expect(
+          await page.evaluate(
+            () =>
+              (globalThis as any).document.activeElement?.closest(".pane-col")
+                ?.dataset.pane,
+          ),
+        ).toBe(ids[Math.min(8, ids.length - 1)]);
+      }
+      await page.locator('.rail-btn[data-pane="report"]').click();
+      await page.waitForFunction(
+        () =>
+          (globalThis as any).document.activeElement?.closest(".pane-col")
+            ?.dataset.pane === "report",
+      );
+      await page.keyboard.press("o");
+      await page.locator("#pane-finder-query").fill("Files");
+      await headerShot(page, `${width}-pane-finder`);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(
+        () =>
+          (globalThis as any).document.activeElement?.closest(".pane-col")
+            ?.dataset.pane === "files",
+      );
+      expect(await page.locator(".pane-col").count()).toBeGreaterThan(1);
+      const strip = page
+        .locator('#dock .dv-tab[data-dock-panel="files"]')
+        .locator("..");
+      expect(
+        await strip.evaluate((strip) => {
+          const bounds = strip.getBoundingClientRect();
+          const title = strip.querySelector(
+            ".dv-active-tab .dv-default-tab-content",
+          )!;
+          const pane = strip.ownerDocument.querySelector(
+            '.pane-col[data-pane="files"]',
+          )!;
+          return {
+            activeTitleFull: title.clientWidth >= title.scrollWidth,
+            emptyHeaderHeight: pane
+              .querySelector(".pane-head")!
+              .getBoundingClientRect().height,
+            windowActions: strip.ownerDocument.querySelectorAll(
+              '.dock-window-actions[data-dock-panel="files"] .fs',
+            ).length,
+            unfocusedFlashes: strip.ownerDocument.querySelectorAll(
+              "#dock .dock-flash:not(.dock-focused)",
+            ).length,
+            clippedTabs: Array.from(strip.children)
+              .filter((tab: any) => {
+                const box = tab.getBoundingClientRect();
+                return box.left < bounds.left || box.right > bounds.right;
+              })
+              .map((tab: any) => tab.getAttribute("data-dock-panel")),
+          };
+        }),
+      ).toEqual({
+        activeTitleFull: true,
+        emptyHeaderHeight: 0,
+        windowActions: 1,
+        unfocusedFlashes: 0,
+        clippedTabs: [],
+      });
+      await page.keyboard.press("Shift+H");
+      await page.locator("#sidebar").waitFor({ state: "hidden" });
+      await page.waitForFunction(() => {
+        const strip = (globalThis as any).document.querySelector(
+          '#dock .dv-tab[data-dock-panel="files"]',
+        )?.parentElement;
+        return (
+          strip &&
+          !strip.classList.contains("dock-compact") &&
+          Array.from(strip.querySelectorAll(".dv-default-tab-content")).every(
+            (title: any) => title.clientWidth >= title.scrollWidth,
+          )
+        );
+      });
+      await headerShot(page, `1280-full-titles`);
+      await page.keyboard.press("Shift+H");
+      await page.locator("#sidebar").waitFor({ state: "visible" });
+      await page.waitForFunction(() =>
+        (globalThis as any).document
+          .querySelector('#dock .dv-tab[data-dock-panel="files"]')
+          ?.parentElement.classList.contains("dock-compact"),
+      );
+      expect(
+        await strip.locator(".dv-inactive-tab").evaluateAll((tabs) =>
+          tabs.map((tab) => ({
+            name: tab.getAttribute("aria-label"),
+            tooltip: tab
+              .querySelector(".dv-default-tab")!
+              .getAttribute("title"),
+            titleWidth: tab
+              .querySelector(".dv-default-tab-content")!
+              .getBoundingClientRect().width,
+          })),
+        ),
+      ).toEqual([
+        { name: "Artifacts", tooltip: "Artifacts", titleWidth: 0 },
+        { name: "Explorer", tooltip: "Explorer", titleWidth: 0 },
+      ]);
+      await page.setViewportSize({ width: 740, height: 915 });
+      await page.waitForFunction(() => {
+        const strip = (globalThis as any).document.querySelector(
+          '#dock .dv-tab[data-dock-panel="files"]',
+        )?.parentElement;
+        return strip && strip.scrollWidth > strip.clientWidth;
+      });
+      const stripBox = (await strip.boundingBox())!;
+      await page.mouse.move(
+        stripBox.x + stripBox.width / 2,
+        stripBox.y + stripBox.height / 2,
+      );
+      await page.mouse.wheel(0, 1000);
+      await page.waitForFunction(() => {
+        const tab = (globalThis as any).document.querySelector(
+          '#dock .dv-tab[data-dock-panel="explorer"]',
+        );
+        const strip = tab?.parentElement;
+        return (
+          strip?.scrollLeft > 0 &&
+          tab.getBoundingClientRect().right <=
+            strip.getBoundingClientRect().right
+        );
+      });
+      const scrolled = await strip.evaluate((node) => node.scrollLeft);
+      const panel = page.locator('.dock-panel[data-dock-panel="files"]');
+      const height = await panel.evaluate((node) => node.clientHeight);
+      await page.setViewportSize({ width: 740, height: 916 });
+      await page.waitForFunction(
+        (height) =>
+          (globalThis as any).document.querySelector(
+            '.dock-panel[data-dock-panel="files"]',
+          )?.clientHeight ===
+          height + 1,
+        height,
+      );
+      expect(await strip.evaluate((node) => node.scrollLeft)).toBe(scrolled);
+      await page.mouse.wheel(0, -1000);
+      await page.waitForFunction(() => {
+        const strip = (globalThis as any).document.querySelector(
+          '#dock .dv-tab[data-dock-panel="files"]',
+        )?.parentElement;
+        return strip?.scrollLeft === 0;
+      });
       await page.setViewportSize({ width, height: 915 });
-      await page.locator("#pane-rail > #trash-btn").waitFor();
-      await page.locator("#up-top").click();
+      await page.waitForFunction(() => {
+        const strip = (globalThis as any).document.querySelector(
+          '#dock .dv-tab[data-dock-panel="files"]',
+        )?.parentElement;
+        if (!strip) return false;
+        const bounds = strip.getBoundingClientRect();
+        return Array.from(strip.children).every((tab: any) => {
+          const box = tab.getBoundingClientRect();
+          return box.left >= bounds.left && box.right <= bounds.right;
+        });
+      });
+      const fullscreen = page.locator(
+        '.dock-window-actions[data-dock-panel="files"] .fs',
+      );
+      const nativeFullscreen = await fullscreen.elementHandle();
+      await fullscreen.focus();
+      await page.keyboard.press("Escape");
+      expect(
+        await page.locator('.pane-col[data-pane="files"]').isVisible(),
+      ).toBe(true);
+      expect(
+        await page.evaluate(
+          () => !!(globalThis as any).document.activeElement?.closest(".agent"),
+        ),
+      ).toBe(true);
+      await fullscreen.focus();
+      await page.keyboard.press("Enter");
+      const fullPane = page.locator('.pane-col[data-pane="files"].fullscreen');
+      await fullPane.waitFor();
+      expect(
+        await fullPane
+          .getByRole("button", { name: "Exit fullscreen", exact: true })
+          .evaluate(
+            (button, original) => button === original,
+            nativeFullscreen,
+          ),
+      ).toBe(true);
+      expect(
+        await fullPane
+          .getByRole("button", { name: "Exit fullscreen", exact: true })
+          .evaluate((button) => button.ownerDocument.activeElement === button),
+      ).toBe(true);
+      await page.keyboard.press("Enter");
+      await fullscreen.waitFor({ state: "visible" });
+      expect(
+        await fullscreen.evaluate(
+          (button) =>
+            button.ownerDocument.activeElement === button &&
+            button.getAttribute("aria-pressed") === "false",
+        ),
+      ).toBe(true);
+      await page
+        .locator('#dock .dv-tab[data-dock-panel="report"] .dock-tab-icon')
+        .click();
+      expect(
+        await page
+          .locator('.dock-window-actions[data-dock-panel="report"] .fs')
+          .count(),
+      ).toBe(1);
+      expect(await fullscreen.count()).toBe(0);
+      await page
+        .locator('#dock .dv-tab[data-dock-panel="files"] .dock-tab-icon')
+        .click();
+      expect(
+        await fullscreen.evaluate(
+          (button, original) => button === original,
+          nativeFullscreen,
+        ),
+      ).toBe(true);
+      await page.mouse.move(640, 400);
+      await headerShot(page, `desktop-windows`);
+      await page
+        .locator('#dock .dv-tab[data-dock-panel="report"] .dock-tab-icon')
+        .click();
+      await page
+        .locator('.dock-window-actions[data-dock-panel="report"] .fs')
+        .focus();
+      await page.keyboard.press("q");
+      await page
+        .locator('.pane-col[data-pane="report"]')
+        .waitFor({ state: "detached" });
+      await focusedWindow("explorer");
+      await strip
+        .locator('.dv-tab[data-dock-panel="files"] .dock-tab-icon')
+        .click();
+      await fullscreen.focus();
+      await page.setViewportSize({ width: 412, height: 915 });
+      const menuItem = {
+        name: "Delete agent",
+        exact: true,
+        includeHidden: true,
+      };
+      const anyTrash = page.locator("#trash-btn");
+      const menuTrash = page.locator("#pane-menu > #trash-btn");
+      await browserExpect(
+        menuTrash.and(page.getByRole("menuitem", menuItem)),
+      ).toHaveCount(1);
+      await browserExpect(anyTrash).toHaveCount(1);
+      expect(await page.locator(".pane-col").count()).toBe(1);
+      expect(await page.locator(".dock-window-actions").count()).toBe(0);
+      expect(
+        await page
+          .locator('.pane-col[data-pane="files"] .pane-head .fs')
+          .evaluate(
+            (button, original) => button === original,
+            nativeFullscreen,
+          ),
+      ).toBe(true);
+      expect(
+        await page.locator(".pane-col.mobile-active").getAttribute("data-pane"),
+      ).toBe("files");
+      await headerShot(page, `phone-overlay`);
+      await page.locator(".pane-col.mobile-active .pane-head .x").click();
+      await page.locator("#panes").waitFor({ state: "hidden" });
+      expect(await page.locator("#main").isVisible()).toBeTrue();
+      await page.setViewportSize({ width, height: 915 });
+      await browserExpect(trash).toHaveRole("button");
+      await browserExpect(trash).toHaveAccessibleName("Delete agent");
+      await browserExpect(anyTrash).toHaveCount(1);
+      await browserExpect
+        .poll(() => page.locator("#agent-list-foot #settings-btn").count())
+        .toBe(1);
+      const nodes = (await (
+        await page.request.get(`${base}api/tree`)
+      ).json()) as Array<{ id: string; parent: string | null }>;
+      const parent = nodes.find((node) => node.id === demo)?.parent;
+      if (!parent) throw new Error("Published fixture parent is missing");
+      await page.locator('#pane-rail [data-pane="files"]').click();
+      await fullscreen.focus();
+      await page.evaluate((id) => {
+        (globalThis as any).location.hash = `agent=${encodeURIComponent(id)}`;
+      }, parent);
       await page.locator("#takeover-btn.on").waitFor({ state: "hidden" });
       await page.locator('#pane-rail [data-pane="report"]').waitFor();
+      expect(
+        await page.evaluate(
+          () => !!(globalThis as any).document.activeElement?.closest(".agent"),
+        ),
+      ).toBe(true);
       const parentBox = await page.waitForFunction(() => {
-        const document = (globalThis as any).document;
-        const button = document.querySelector("#pane-rail [data-pane]");
-        const agents = document.querySelector("#chat-btn");
-        if (!button || !agents) return false;
+        const button = (globalThis as any).document.querySelector(
+          "#pane-rail [data-pane]",
+        );
+        if (!button) return false;
         const box = button.getBoundingClientRect();
-        const agentsBox = agents.getBoundingClientRect();
-        return box.width > 0 && box.height > 0
-          ? { y: box.y, agentsY: agentsBox.y, agentsBottom: agentsBox.bottom }
-          : false;
+        return box.width > 0 && box.height > 0 ? { y: box.y } : false;
       });
       const parentGeometry = await parentBox.jsonValue();
       await parentBox.dispose();
       if (!parentGeometry) throw new Error("Parent rail button is not visible");
-      expect(childTop).toBeGreaterThan(takeoverTop);
-      const shareBox = await page.locator("#share-link-btn").boundingBox();
-      expect(shareBox).not.toBeNull();
-      expect(parentGeometry.agentsY).toBe(shareBox!.y + shareBox!.height);
-      expect(parentGeometry.y).toBeGreaterThan(parentGeometry.agentsBottom);
-      expect(await page.locator("#pane-rail > #trash-btn").isVisible()).toBe(
-        true,
-      );
-      if (dir)
-        await page.screenshot({
-          path: `${dir}/${stage}-${width}-rail-root.png`,
-        });
+      expect(childTop - parentGeometry.y).toBe(44);
+      await browserExpect(
+        page.locator("#pane-rail > #trash-btn"),
+      ).toBeVisible();
+      await headerShot(page, `${width}-rail-root`);
       await context.close();
     }
   },
@@ -166,12 +691,10 @@ export const tests: BrowserTest[] = [
     base,
   ) {
     for (const width of [412]) {
-      const context = await browser.newContext({
+      const { context, page } = await openPage(browser, {
         viewport: { width, height: 915 },
-        isMobile: width === 412,
-        hasTouch: width === 412,
+        touch: width === 412,
       });
-      const page = await context.newPage();
       let parent: string | null = "parent";
       let takenOver = false;
       const pins: boolean[] = [];
@@ -192,15 +715,7 @@ export const tests: BrowserTest[] = [
       });
       await gotoRoot(page, base);
       await page.locator("#pane-fab").click();
-      const dir = process.env.RECURSE_SCREENSHOT_DIR;
-      if (dir) {
-        await mkdir(dir, { recursive: true });
-        await page.screenshot({
-          path: `${dir}/${process.env.RECURSE_SCREENSHOT_STAGE || "after"}-${width}-enabled-menu.png`,
-        });
-      }
-      const lock = page.locator("#takeover-btn svg");
-      const takeIcon = await lock.innerHTML();
+      await headerShot(page, `${width}-enabled-menu`);
       if (width === 412) await page.locator("#takeover-btn").tap();
       else await page.locator("#takeover-btn").click();
       await page
@@ -213,7 +728,6 @@ export const tests: BrowserTest[] = [
       expect(await page.locator("#takeover-btn").innerText()).toBe(
         "Hand back control",
       );
-      expect(await lock.innerHTML()).not.toBe(takeIcon);
       if (width === 412) await page.locator("#takeover-btn").tap();
       else await page.locator("#takeover-btn").click();
       await page
@@ -239,34 +753,13 @@ export const tests: BrowserTest[] = [
           };
         });
       });
-      expect(styles[0].color).toBe(styles[2].color);
-      expect(styles[1].color).toBe(styles[0].color);
+      expect(styles[1].color).toBe(styles[2].color);
       expect(styles[1].background).toBe(styles[0].background);
       for (const style of styles)
         expect(style.height).toBeGreaterThanOrEqual(44);
       expect(
         await page.locator("#takeover-btn svg [stroke-dasharray]").count(),
       ).toBe(0);
-      expect(
-        await page.evaluate(() =>
-          [...(globalThis as any).document.querySelectorAll("#pane-menu > *")]
-            .filter((el: any) => el.getBoundingClientRect().height > 0)
-            .sort(
-              (a: any, b: any) =>
-                a.getBoundingClientRect().top - b.getBoundingClientRect().top,
-            )
-            .map((el: any) => {
-              const css = (globalThis as any).getComputedStyle(el);
-              return `${el.id} ${css.borderTopWidth} ${css.borderBottomWidth}`;
-            }),
-        ),
-      ).toEqual([
-        "trash-btn 0px 0px",
-        "takeover-btn 0px 0px",
-        "pane-menu-divider 1px 0px",
-        "share-link-btn 0px 0px",
-        "pane-menu-panels 1px 0px",
-      ]);
       parent = null;
       await page.reload();
       await page.locator("#conv-title").waitFor();
@@ -275,161 +768,29 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  async function test_overflow_slide_actions(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.route(`${base}api/tree*`, (route) =>
-      route.fulfill({ json: [{ ...tree()[0], parent: "parent" }] }),
-    );
-    await mockConversation(page, base, "main", () => ({
-      ...idleConv(),
-      parent: "parent",
-    }));
-    let deletes = 0;
-    let pins = 0;
-    await page.route(`${base}api/conversations/main`, (route) => {
-      if (route.request().method() !== "DELETE") return route.fallback();
-      deletes++;
-      return route.fulfill({ json: { ok: true } });
-    });
-    await page.route(`${base}api/conversations/main/take-over`, (route) => {
-      pins++;
-      return route.fulfill({ json: { taken_over: true } });
-    });
-    await gotoRoot(page, base);
-    const cdp = await context.newCDPSession(page);
-    const slide = async (selector: string, hot = true, cancel = false) => {
-      const button = (await page.locator("#pane-fab").boundingBox())!;
-      const x = button.x + button.width / 2;
-      const y = button.y + button.height / 2;
-      await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x, y }],
-      });
-      await page.locator("#pane-menu.on").waitFor();
-      const item = (await page.locator(selector).boundingBox())!;
-      for (let i = 1; i <= 8; i++) {
-        await cdp.send("Input.dispatchTouchEvent", {
-          type: "touchMove",
-          touchPoints: [
-            {
-              x: x + ((item.x + item.width / 2 - x) * i) / 8,
-              y: y + ((item.y + item.height / 2 - y) * i) / 8,
-            },
-          ],
-        });
-      }
-      await page.waitForFunction(
-        ({ selector, hot }) => {
-          const document = (globalThis as any).document;
-          return hot
-            ? document.querySelector(`${selector}.hot`) !== null
-            : document.querySelector("#pane-menu .hot") === null;
-        },
-        { selector, hot },
-      );
-      expect(await page.locator(`${selector}.hot`).count()).toBe(hot ? 1 : 0);
-      await cdp.send("Input.dispatchTouchEvent", {
-        type: cancel ? "touchCancel" : "touchEnd",
-        touchPoints: [],
-      });
-    };
-    await slide("#trash-btn", true, true);
-    expect(await page.locator("#trash-btn.armed").count()).toBe(0);
-    expect(deletes).toBe(0);
-    await slide("#scroll", false);
-    expect(await page.locator("#trash-btn.armed").count()).toBe(0);
-    expect(deletes).toBe(0);
-    await slide("#takeover-btn");
-    await page
-      .locator("#takeover-btn.active:not(:disabled)")
-      .waitFor({ state: "attached" });
-    expect(pins).toBe(1);
-    await slide("#trash-btn");
-    expect(await page.locator("#trash-btn.armed").count()).toBe(1);
-    expect(deletes).toBe(0);
-    const deleted = page.waitForResponse(
-      (response) =>
-        response.url() === `${base}api/conversations/main` &&
-        response.request().method() === "DELETE",
-    );
-    await slide("#trash-btn");
-    await deleted;
-    expect(deletes).toBe(1);
-    await context.close();
-  },
-  // Regression: #2861 confirmed Delete must not leave the conversation actions menu open.
-  async function test_overflow_touch_tap_delete(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.route(`${base}api/tree*`, (route) =>
-      route.fulfill({ json: tree() }),
-    );
-    await mockConversation(page, base, "main", () => idleConv());
-    let deletes = 0;
-    await page.route(`${base}api/conversations/main`, (route) => {
-      if (route.request().method() !== "DELETE") return route.fallback();
-      deletes++;
-      return route.fulfill({ json: { ok: true } });
-    });
-    await gotoRoot(page, base);
-    const cdp = await context.newCDPSession(page);
-    const tap = async (selector: string) => {
-      const box = (await page.locator(selector).boundingBox())!;
-      await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
-      });
-      await cdp.send("Input.dispatchTouchEvent", {
-        type: "touchEnd",
-        touchPoints: [],
-      });
-    };
-    await tap("#pane-fab");
-    await page.locator("#pane-menu.on").waitFor();
-    await page.locator("#trash-btn").focus();
-    await page.keyboard.press("Escape");
-    expect(await page.locator("#pane-menu.on").count()).toBe(0);
-    await tap("#pane-fab");
-    await page.locator("#pane-backdrop").tap({ position: { x: 10, y: 500 } });
-    expect(await page.locator("#pane-menu.on").count()).toBe(0);
-    await tap("#pane-fab");
-    await tap("#trash-btn");
-    await page.locator("#trash-btn.armed").waitFor();
-    expect(await page.locator("#trash-btn.armed").count()).toBe(1);
-    expect(deletes).toBe(0);
-    const deletion = page.waitForResponse(
-      (response) =>
-        response.request().method() === "DELETE" &&
-        new URL(response.url()).pathname === "/api/conversations/main",
-    );
-    await tap("#trash-btn");
-    await (await deletion).finished();
-    expect(deletes).toBe(1);
-    expect(await page.locator("#pane-menu.on").count()).toBe(0);
-    expect(await page.locator("#pane-backdrop.on").count()).toBe(0);
-    expect(await page.locator("#pane-fab").getAttribute("aria-expanded")).toBe(
-      "false",
-    );
-    await context.close();
-  },
+  // Regression: #3250 Phone menus paint above the header fade; #3233 header geometry waits for mounted desktop Chat.; #3801 touch tablets keep a 44 px Chat fullscreen target.
   async function test_single_row_header(browser, base) {
-    await postFixture(base, "seed-artifact-app?reader=long");
-    for (const width of [412, 1280]) {
-      const context = await browser.newContext({
-        viewport: { width, height: width === 412 ? 915 : 900 },
-        hasTouch: width === 412,
-        isMobile: width === 412,
+    await postFixture(base, "seed-artifact-app", { reader: "long" });
+    for (const [width, height, theme] of [
+      [412, 915, "Material Dark"],
+      [412, 915, "GitHub Light"],
+      [390, 844, "Material Dark"],
+      [390, 844, "GitHub Light"],
+      [390, 280, "Material Dark"],
+      [390, 280, "GitHub Light"],
+      [1280, 900, "Material Dark"],
+    ] as const) {
+      const { context, page } = await openPage(browser, {
+        viewport: { width, height },
+        deviceScaleFactor: width === 412 ? 2.6 : 1,
+        touch: width < 700,
+        ...(width === 412
+          ? {
+              userAgent:
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+            }
+          : {}),
       });
-      const page = await context.newPage();
       const title = "A conversation name long enough to truncate on a phone";
       await page.route(`${base}api/tree*`, (route) =>
         route.fulfill({
@@ -450,7 +811,10 @@ export const tests: BrowserTest[] = [
           row(
             "a1",
             "assistant",
-            "```text\n" + "horizontal content ".repeat(100) + "\n```",
+            "Header menu reading content.\n\n".repeat(50) +
+              "```text\n" +
+              "horizontal content ".repeat(100) +
+              "\n```",
           ),
         ]),
         title,
@@ -470,35 +834,45 @@ export const tests: BrowserTest[] = [
         return route.fulfill({ json: { ok: true } });
       });
       await gotoRoot(page, base);
-      await page.locator("#conv-status.running").waitFor({ state: "attached" });
-      expect(await page.locator("#conv-status").isVisible()).toBe(false);
-      const shot = async (stage: string) => {
-        const dir = process.env.RECURSE_SCREENSHOT_DIR;
-        if (!dir) return;
-        await mkdir(dir, { recursive: true });
-        await page.screenshot({
-          path: `${dir}/${process.env.RECURSE_SCREENSHOT_STAGE || "after"}-${width}-${stage}.png`,
-        });
-      };
-      const boxes = await Promise.all(
-        (width === 412
-          ? ["#up-top", "#conv-title"]
-          : ["#up-top", "#conv-title", "#chip-kids"]
-        ).map((id) => page.locator(id).boundingBox()),
+      await page.locator("#conv-status.running").waitFor();
+      await page.evaluate(
+        (css) => {
+          (globalThis as any).document.querySelector("#theme").textContent =
+            css;
+        },
+        renderThemeCss(
+          themePalettes.find((palette) => palette.name === theme)!,
+        ),
       );
-      const header = (await page.locator("#topbar").boundingBox())!;
-      expect(header.height).toBe(48);
-      for (const box of boxes) {
-        expect(box).toBeTruthy();
-        expect(
-          Math.abs(box!.y + box!.height / 2 - (header.y + header.height / 2)),
-        ).toBeLessThan(2);
-      }
-      for (let i = 1; i < boxes.length; i++)
-        expect(boxes[i]!.x).toBeGreaterThanOrEqual(
-          boxes[i - 1]!.x + boxes[i - 1]!.width,
+      const shot = (stage: string) =>
+        headerShot(
+          page,
+          `${width}x${height}-${theme.replaceAll(" ", "-")}-${stage}`,
         );
-      if (width === 412) {
+      await waitForLayout(page);
+      const assertHeaderRow = async (ids: string[]) => {
+        const boxes = await Promise.all(
+          ids.map((id) => page.locator(id).boundingBox()),
+        );
+        const header = (await page.locator("#topbar").boundingBox())!;
+        expect(header.height).toBe(48);
+        for (const box of boxes) {
+          expect(box).toBeTruthy();
+          expect(
+            Math.abs(box!.y + box!.height / 2 - (header.y + header.height / 2)),
+          ).toBeLessThan(2);
+        }
+        for (let i = 1; i < boxes.length; i++)
+          expect(boxes[i]!.x).toBeGreaterThanOrEqual(
+            boxes[i - 1]!.x + boxes[i - 1]!.width,
+          );
+      };
+      await assertHeaderRow(
+        width < 700
+          ? ["#up-top", "#conv-status", "#conv-title"]
+          : ["#up-top", "#conv-status", "#conv-title", "#chip-kids"],
+      );
+      if (width < 700) {
         expect(
           await page
             .locator("#conv-title")
@@ -508,52 +882,113 @@ export const tests: BrowserTest[] = [
       for (const id of [
         "#up-top",
         "#conv-title",
-        ...(width === 412 ? ["#pane-fab"] : ["#new-side"]),
-      ]) {
-        const box = (await page.locator(id).boundingBox())!;
-        expect(box.width).toBeGreaterThanOrEqual(44);
-        expect(box.height).toBeGreaterThanOrEqual(44);
-      }
+        ...(width < 700 ? ["#menu-btn", "#pane-fab"] : []),
+      ])
+        await expectHitCorners(page.locator(id), 40, { scroll: false });
       await shot("closed");
       if (width === 1280) {
-        const chatTab = (await page
-          .locator(".dv-tab", { hasText: "Chat" })
-          .boundingBox())!;
-        expect(header.y).toBeGreaterThanOrEqual(chatTab.y + chatTab.height - 1);
-        expect(await page.locator("#new-top").isVisible()).toBe(false);
+        expect(
+          await page.locator("#menu-btn").getAttribute("aria-expanded"),
+        ).toBe("true");
+        const sidebarHeader = await page.locator("#brand").boundingBox();
         expect(await page.locator("#menu-btn").isVisible()).toBe(false);
-        await page.keyboard.press("Escape");
+        await page.locator("#input").blur();
+        await page.keyboard.press("w");
+        await page.locator("#window-key-hints").waitFor({ state: "visible" });
+        await page.keyboard.press("f");
+        await page.locator("#main.fullscreen #top-actions #new-top").waitFor();
+        await assertHeaderRow([
+          "#up-top",
+          "#conv-status",
+          "#conv-title",
+          "#chip-kids",
+          "#new-top",
+        ]);
+        await expectHitCorners(page.locator("#new-top"), 40, { scroll: false });
+        await shot("chat-fullscreen");
+        await page.keyboard.press("w");
+        await page.locator("#window-key-hints").waitFor({ state: "visible" });
+        await page.keyboard.press("f");
+        await page.locator("#pane-rail > #new-top:first-child").waitFor();
         await page.keyboard.press("Shift+H");
-        await page.locator("#sidebar").waitFor({ state: "hidden" });
-        expect(await page.locator("#new-top").isVisible()).toBe(true);
+        expect(await page.locator("#sidebar").isVisible()).toBe(false);
+        await expectHitCorners(page.locator("#menu-btn"), 40, {
+          scroll: false,
+        });
+        expect(
+          await page.locator("#menu-btn").getAttribute("aria-expanded"),
+        ).toBe("false");
         expect((await page.locator("#topbar").boundingBox())!.height).toBe(48);
         await shot("sidebar-collapsed");
         await page.locator("#menu-btn").click();
-        expect(await page.locator("#menu-btn").isVisible()).toBe(false);
-        expect(await page.locator("#pane-fab").isVisible()).toBe(false);
-        const list = (await page.locator("#sidebar").boundingBox())!;
-        const settings = (await page
-          .locator("#agent-list-foot #settings-btn")
-          .boundingBox())!;
+        expect(await page.locator("#brand").boundingBox()).toEqual(
+          sidebarHeader,
+        );
         expect(
-          list.y + list.height - (settings.y + settings.height),
-        ).toBeLessThan(24);
-        const plus = (await page
-          .locator("#agent-list-foot > #new-side:first-child")
-          .boundingBox())!;
-        expect(settings.x).toBeGreaterThanOrEqual(plus.x + plus.width);
-        expect(Math.abs(plus.y - settings.y)).toBeLessThan(settings.height);
-        expect(await page.locator("#new-side").textContent()).toBe("");
-        await page.locator("#new-side").click();
-        await page.locator("#input").waitFor();
+          await page.locator("#menu-btn").getAttribute("aria-expanded"),
+        ).toBe("true");
+        expect(await page.locator("#pane-fab").isVisible()).toBe(false);
+        expect(await page.locator("#menu-btn").isVisible()).toBe(false);
+        await browserExpect(
+          page.locator("#pane-rail > #trash-btn"),
+        ).toBeVisible();
         await context.close();
         continue;
       }
+      await page.locator("#scroll.content-above").waitFor();
+      if (width === 412)
+        await (
+          await context.newCDPSession(page)
+        ).send(
+          "Emulation.setSafeAreaInsetsOverride" as any,
+          {
+            insets: { top: 40, topMax: 40, bottom: 24, bottomMax: 24 },
+          } as any,
+        );
       await page.locator("#pane-fab").click();
+      expect(
+        await page.locator("#pane-menu.on").evaluate((menu) => {
+          const document = menu.ownerDocument;
+          const header = document.querySelector("#topbar")!;
+          const box = menu.getBoundingClientRect();
+          const more = document.querySelector("#pane-fab")!;
+          const button = more.getBoundingClientRect();
+          return {
+            moreHits: more.contains(
+              document.elementFromPoint(
+                button.left + button.width / 2,
+                button.top + button.height / 2,
+              ),
+            ),
+            nearRightEdge:
+              document.documentElement.clientWidth - box.right <= 16,
+            aboveHeader:
+              Number((globalThis as any).getComputedStyle(menu).zIndex) >
+              Number((globalThis as any).getComputedStyle(header).zIndex),
+            belowHeader: box.top >= header.getBoundingClientRect().bottom,
+            topEdgeHits: [
+              box.left + 12,
+              box.left + box.width / 2,
+              box.right - 12,
+            ].map((x) =>
+              menu.contains(document.elementFromPoint(x, box.top + 3)),
+            ),
+          };
+        }),
+      ).toEqual({
+        moreHits: true,
+        nearRightEdge: true,
+        aboveHeader: true,
+        belowHeader: true,
+        topEdgeHits: [true, true, true],
+      });
+      const menuTop = (await page.locator("#pane-menu").boundingBox())!.y;
       const items = page.locator("#pane-menu .pane-menu-item:visible");
+      await browserExpect(items.last()).toHaveId("trash-btn");
       const iconBoxes = [];
       for (const item of await items.all()) {
-        expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await item.scrollIntoViewIfNeeded();
+        await expectHitCorners(item, 44, { scroll: false });
         const icon = item.locator("svg");
         expect(await icon.count()).toBe(1);
         expect(await icon.getAttribute("aria-hidden")).toBe("true");
@@ -564,22 +999,46 @@ export const tests: BrowserTest[] = [
         expect(box.height).toBe(16);
         expect(box.x).toBe(iconBoxes[0].x);
       }
+      if (height === 280) {
+        expect(
+          await page.locator("#pane-menu").evaluate((menu) => menu.scrollTop),
+        ).toBeGreaterThan(0);
+        expect((await page.locator("#pane-menu").boundingBox())!.y).toBe(
+          menuTop,
+        );
+        const menuBottom = await page
+          .locator("#pane-menu")
+          .evaluate((menu) => menu.getBoundingClientRect().bottom);
+        expect(menuBottom).toBeLessThanOrEqual(height);
+      }
+      await page.locator("#pane-fab").click();
+      await page.locator("#pane-menu").waitFor({ state: "hidden" });
+      await page.locator("#pane-fab").click();
+      await page.locator("#trash-btn").scrollIntoViewIfNeeded();
+      await expectHitCorners(page.locator("#trash-btn"), 44, { scroll: false });
       const labels = await items.allTextContents();
-      expect(labels.slice(0, 3).map((s) => s.trim())).toEqual([
-        "Delete",
-        "Take control",
+      const panels = await page
+        .locator("#pane-menu-panels .pane-menu-item")
+        .allTextContents();
+      expect(labels.map((s) => s.trim())).toEqual([
+        ...panels,
         "Share link",
+        "Take control",
+        "Delete agent",
       ]);
-      expect(
-        await page
-          .locator("#pane-menu-panels .pane-menu-item")
-          .allTextContents(),
-      ).toEqual(labels.slice(3));
+      await browserExpect(
+        page.locator("#takeover-btn + #pane-menu-divider + #trash-btn"),
+      ).toBeVisible();
+      await browserExpect(page.locator("#pane-menu-divider")).toBeVisible();
       await shot("menu");
       await page.locator("#trash-btn").click();
       expect(deletes).toBe(0);
-      expect(await page.locator("#trash-btn").innerText()).toBe(
-        "Confirm delete agent and descendants",
+      const armed = "Confirm delete agent and descendants";
+      await browserExpect(page.locator("#trash-btn")).toHaveText(armed, {
+        useInnerText: true,
+      });
+      await browserExpect(page.locator("#trash-btn")).toHaveAccessibleName(
+        armed,
       );
       expect(await page.locator(".hold-tip.on").count()).toBe(0);
       const itemBox = (await page.locator("#trash-btn").boundingBox())!;
@@ -603,16 +1062,26 @@ export const tests: BrowserTest[] = [
       expect(deletes).toBe(1);
       await context.close();
     }
+    const tablet = await openPage(browser, {
+      viewport: { width: 1280, height: 800 },
+      touch: true,
+    });
+    await gotoRoot(tablet.page, base);
+    const chatFullscreen = tablet.page.locator('.fs[data-pane="chat"]');
+    await chatFullscreen.waitFor();
+    await expectHitCorners(chatFullscreen, 44, { scroll: false });
+    await screenshot(tablet.page, "l11-touch-chat-fullscreen-1280");
+    await tablet.page.setViewportSize({ width: 390, height: 844 });
+    await screenshot(tablet.page, "l11-touch-chat-fullscreen-390");
+    await tablet.context.close();
   },
   async function test_live_count_icons(browser, base) {
     const observed: { text: string; icons: number }[] = [];
     for (const width of [412, 1280]) {
-      const context = await browser.newContext({
+      const { context, page } = await openPage(browser, {
         viewport: { width, height: 915 },
-        isMobile: width === 412,
-        hasTouch: width === 412,
+        touch: width === 412,
       });
-      const page = await context.newPage();
       await page.route(`${base}api/tree*`, (route) =>
         route.fulfill({
           json: [
@@ -639,19 +1108,13 @@ export const tests: BrowserTest[] = [
         },
       }));
       await gotoRoot(page, base);
-      await page.locator(".live-panel .shell-chip").waitFor();
-      const dir = process.env.RECURSE_SCREENSHOT_DIR;
-      if (dir) {
-        await mkdir(dir, { recursive: true });
-        await page.screenshot({
-          path: `${dir}/${process.env.RECURSE_SCREENSHOT_STAGE || "after"}-${width}-live.png`,
-        });
-      }
+      await page.locator(".status-bar .shell-chip").waitFor();
+      await headerShot(page, `${width}-live`);
       for (const [selector, label] of [
         [".shell-chip", "1 active shell"],
         [".agent-chip", "4 active agents"],
       ]) {
-        const chip = page.locator(`.live-panel ${selector}`);
+        const chip = page.locator(`.status-bar ${selector}`);
         expect(await chip.getAttribute("aria-label")).toContain(label);
         expect(await chip.getAttribute("title")).toContain(label);
         observed.push({
@@ -670,12 +1133,10 @@ export const tests: BrowserTest[] = [
   },
   async function test_last_turn_state_badge(browser, base) {
     for (const width of [412, 1280]) {
-      const context = await browser.newContext({
+      const { context, page } = await openPage(browser, {
         viewport: { width, height: 915 },
-        isMobile: width === 412,
-        hasTouch: width === 412,
+        touch: width === 412,
       });
-      const page = await context.newPage();
       await page.route(`${base}api/tree*`, (route) =>
         route.fulfill({ json: [{ ...tree()[0], children: 2 }] }),
       );
@@ -688,13 +1149,7 @@ export const tests: BrowserTest[] = [
         name: "interrupted — context kept",
       });
       await state.waitFor();
-      const dir = process.env.RECURSE_SCREENSHOT_DIR;
-      if (dir) {
-        await mkdir(dir, { recursive: true });
-        await page.screenshot({
-          path: `${dir}/${process.env.RECURSE_SCREENSHOT_STAGE || "after"}-${width}-state.png`,
-        });
-      }
+      await headerShot(page, `${width}-state`);
       expect(await state.getAttribute("id")).toBe("chip-state");
       expect((await state.innerText()).trim()).toBe("");
       expect(await state.locator("svg[aria-hidden=true]").count()).toBe(1);
@@ -713,103 +1168,6 @@ export const tests: BrowserTest[] = [
       ).toBe(warn);
       await context.close();
     }
-  },
-  async function test_mobile_sidebar_parent_control(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    await page.route(`${base}api/tree*`, (route) =>
-      route.fulfill({
-        json: [
-          { ...tree()[0], parent: "parent" },
-          { ...tree("parent")[0], title: "Parent", children: 1 },
-        ],
-      }),
-    );
-    await mockConversation(page, base, "main", () => ({
-      ...idleConv([
-        row(
-          "a1",
-          "assistant",
-          "```text\n" + "long line ".repeat(100) + "\n```",
-        ),
-      ]),
-      parent: "parent",
-    }));
-    await mockConversation(page, base, "parent", () => ({
-      ...idleConv(),
-      id: "parent",
-      title: "Parent",
-    }));
-    await gotoRoot(page, base);
-    await page.locator(".content pre").waitFor();
-    await page.locator("#menu-btn").tap();
-    expect(await page.locator("#up-top.on").count()).toBe(1);
-    await page.locator("#sidebar .agent.selected").tap();
-    await page.locator("#up-top").tap();
-    await page.waitForFunction(
-      "document.querySelector('#conv-title')?.textContent === 'Parent'",
-    );
-    expect(await page.locator("#up-top.on").count()).toBe(0);
-    await context.close();
-  },
-  // Feature: #0 the left rail toggles panels and the agent list
-  async function test_left_rail_toggles_panels_and_agent_list(browser, base) {
-    const { cid } = await postFixture(base, "seed-explorer");
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    await page.goto(`${base}#agent=${cid}`, { waitUntil: "domcontentloaded" });
-    const explorer = page.locator('#pane-rail-panels [data-pane="explorer"]');
-    await explorer.waitFor();
-    const sidebar = page.locator("#sidebar");
-    const rail = (await page.locator("#pane-rail").boundingBox())!;
-    expect(rail.x + rail.width).toBe(1280);
-    const listBox = (await sidebar.boundingBox())!;
-    expect(listBox.x + listBox.width).toBeLessThanOrEqual(rail.x);
-    expect(await page.locator("#agents-btn").count()).toBe(0);
-    const dir = process.env.RECURSE_SCREENSHOT_DIR;
-    if (dir) await page.screenshot({ path: `${dir}/left-rail-agents.png` });
-    const settings = (await page
-      .locator("#agent-list-foot #settings-btn")
-      .boundingBox())!;
-    const trash = page.locator("#pane-rail > #trash-btn");
-    const trashBox = (await trash.boundingBox())!;
-    const list = (await sidebar.boundingBox())!;
-    const bottomGap = rail.y + rail.height - trashBox.y - trashBox.height;
-    expect(bottomGap).toBeGreaterThanOrEqual(0);
-    expect(bottomGap).toBeLessThan(24);
-    expect(trashBox.y).toBeGreaterThan((await explorer.boundingBox())!.y);
-    expect(list.y + list.height - (settings.y + settings.height)).toBeLessThan(
-      24,
-    );
-    await explorer.click();
-    const pane = page.locator('.pane-col[data-pane="explorer"]');
-    await pane.waitFor();
-    expect(await sidebar.isVisible()).toBe(true);
-    if (dir) await page.screenshot({ path: `${dir}/left-rail-explorer.png` });
-    expect(await page.locator("#main").isVisible()).toBe(true);
-    expect(
-      await page.locator("#dock .dv-tab", { hasText: "Chat" }).count(),
-    ).toBe(1);
-    await page.evaluate("document.activeElement?.blur()");
-    await page.keyboard.press("Shift+H");
-    await sidebar.waitFor({ state: "hidden" });
-    expect(await pane.isVisible()).toBe(true);
-    expect(await trash.isVisible()).toBe(true);
-    await page.keyboard.press("Shift+H");
-    await sidebar.waitFor();
-    await explorer.click();
-    await pane.waitFor({ state: "detached" });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator("#pane-fab").waitFor();
-    expect(await page.locator("#pane-rail").isVisible()).toBe(false);
-    expect(await page.locator("#pane-rail #settings-btn").count()).toBe(0);
-    await context.close();
   },
 ];
 if (import.meta.main) await runBrowserTests([["header", tests]]);

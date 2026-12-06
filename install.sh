@@ -13,6 +13,11 @@
 # available= lines (the ref --update would move to) and changes nothing. Both
 # exit 3 for a checkout with no channel. RECURSE_VERSION or RECURSE_BRANCH
 # switches the channel explicitly.
+#
+# Installing and --update both finish by running the checkout's scripts/bun.sh,
+# which downloads and verifies the Bun release that checkout pins, so no Bun
+# needs to be installed beforehand. Checkouts older than that script (releases
+# up to 0.7.1) still need Bun on PATH.
 set -euo pipefail
 umask 077
 
@@ -45,26 +50,6 @@ if [ -n "${RECURSE_ISOLATED_ROOT+x}" ]; then
     exit 2
   fi
 fi
-
-MIN_BUN_VERSION=1.4.0
-require_bun() {
-  local version major minor patch
-  command -v bun >/dev/null 2>&1 || {
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 127
-  }
-  version="$(bun --version 2>/dev/null || true)"
-  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; found ${version:-unknown}. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 2
-  fi
-  IFS=. read -r major minor patch <<< "$version"
-  if (( major < 1 || (major == 1 && (minor < 4 || (minor == 4 && patch < 0))) )); then
-    echo "[recurse] error: Bun >= $MIN_BUN_VERSION is required; found $version. Install it with: curl -fsSL https://bun.sh/install | bash" >&2
-    return 2
-  fi
-}
-require_bun
 
 need git
 RECURSE_REPO="${RECURSE_REPO:-https://github.com/ebetica/recurse.git}"
@@ -149,6 +134,11 @@ update_checkout() {
   fi
 }
 
+# Download and verify the Bun release checkout $1 pins, when it pins one.
+ensure_bun() {
+  if [ -f "$1/scripts/bun.sh" ]; then bash "$1/scripts/bun.sh" >/dev/null; fi
+}
+
 # --update and --check work on the checkout this script is in.
 if [ "$MODE" != install ]; then
   dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -181,16 +171,20 @@ if [ "$MODE" != install ]; then
       "$CHANNEL" "${installed:-${head:0:7}}" "$available"
     exit 0
   fi
-  log "updating recurse checkout to $INSTALL_REF…"
+  log "updating recurse checkout to ${INSTALL_REF}…"
   if ! update_checkout "$dir"; then
     log "update failed. Fix the Git error and rerun recurse update."
     exit 1
   fi
   git -C "$dir" config recurse.channel "$CHANNEL"
+  if ! ensure_bun "$dir"; then
+    log "updated to $INSTALL_REF, but its pinned Bun could not be installed. Fix the error above and rerun recurse update."
+    exit 1
+  fi
   if [ "$(git -C "$dir" rev-parse HEAD)" = "$head" ]; then
     log "already up to date at $INSTALL_REF"
   else
-    log "updated to $INSTALL_REF; a running recurse restarts into it once no turn is running"
+    log "updated to $INSTALL_REF; a supervised Recurse rebuilds and restarts, then resumes unfinished turns"
   fi
   exit 0
 fi
@@ -263,7 +257,7 @@ elif [ -e "$INSTALL_DIR" ] || [ -e "$UPDATE_STAGE" ]; then
   exit 1
 else
   choose_ref . "$RECURSE_REPO"
-  log "cloning recurse $INSTALL_REF…"
+  log "cloning recurse ${INSTALL_REF}…"
   git -c advice.detachedHead=false clone --branch "$INSTALL_REF" "$RECURSE_REPO" "$INSTALL_DIR"
 fi
 
@@ -274,7 +268,7 @@ if [ -d "$UPDATE_STAGE/.git" ]; then
     log "switching the update channel from $previous to $CHANNEL"
   fi
   if choose_ref "$UPDATE_STAGE" origin; then
-    log "updating recurse checkout to $INSTALL_REF…"
+    log "updating recurse checkout to ${INSTALL_REF}…"
     update_checkout "$UPDATE_STAGE" && updated=1
   fi
   if [ "$updated" != 1 ]; then
@@ -285,6 +279,7 @@ if [ -d "$UPDATE_STAGE/.git" ]; then
   mv -- "$UPDATE_STAGE" "$INSTALL_DIR"
 fi
 git -C "$INSTALL_DIR" config recurse.channel "$CHANNEL"
+ensure_bun "$INSTALL_DIR"
 
 # Preserve an explicitly selected state root across shim launches. The default
 # remains dynamically XDG-based and needs no checkout configuration.

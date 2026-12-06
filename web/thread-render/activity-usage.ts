@@ -1,7 +1,7 @@
 // Pure view model for token usage attributed to one operator-response boundary.
 // Inputs are completed backend turns assigned by activity-boundary.ts.
-// Assistant rows never participate: only a turn summary can account for every
-// model call.
+// Recorded turn totals account for every model call; without them, visible
+// reply usage supplies only a lower bound.
 import type {
   ConversationModelUsageGroup,
   SafetyReviewUsageGroup,
@@ -18,6 +18,9 @@ import {
   turnTotalUsage,
   turnUsageModel,
 } from "./turn-usage.js";
+
+import type { ActivityBoundary } from "./activity-boundary.js";
+import { isNoticeOnlyAssistant, visibleAssistant } from "./turn-view.js";
 
 interface UsageSum {
   input: number;
@@ -316,7 +319,7 @@ export function activityUsage(
 
 // Sums reply usage when no recorded aggregate exists: always a lower bound.
 // Missing calls contribute nothing; cumulative scope prices never sum.
-export function replyUsageTotal(
+function replyUsageTotal(
   reported: readonly (TurnUsage | null | undefined)[],
   counts: Pick<
     ActivityUsage,
@@ -362,6 +365,28 @@ export function replyUsageTotal(
   };
 }
 
+export function activityHasUsage(usage: ActivityUsage): boolean {
+  return Boolean(
+    turnUsageModel(usage.modelTotal) ||
+    usage.safetyTotal?.groups.some((group) => turnUsageModel(group)),
+  );
+}
+
+export function boundaryUsage(boundary: ActivityBoundary): ActivityUsage {
+  const recorded = activityUsage(boundary.usageTurns, boundary.usagePartial);
+  // Invariant: Usage appears once per response, recorded aggregate preferred.
+  // Without totals, reply usage is a lower bound; disclosure never changes
+  // scope.
+  const replyReports = boundary.slices.flatMap((slice) => {
+    const assistant = visibleAssistant(slice.segment.assistant);
+    if (!assistant || isNoticeOnlyAssistant(assistant)) return [];
+    return [assistant.usage];
+  });
+  return activityHasUsage(recorded)
+    ? recorded
+    : (replyUsageTotal(replyReports, recorded) ?? recorded);
+}
+
 export function activityUsageLabel(usage: ActivityUsage): string {
   const parts: string[] = [];
   if (usage.modelTokens !== null) {
@@ -375,10 +400,24 @@ export function activityUsageLabel(usage: ActivityUsage): string {
 }
 
 export function activityTotalCostLabel(usage: ActivityUsage): string {
-  if (!usage.modelTotal) return "";
-  const cost = formatCost(usage.modelTotal.cost);
-  if (cost === null) return "";
-  return `Total cost: ${cost}${usage.modelTotal.costPartial ? "+" : ""}`;
+  let total: number | undefined;
+  let partial = usage.modelPartial || usage.safetyPartial;
+  for (const row of [usage.modelTotal, ...(usage.safetyTotal?.groups ?? [])]) {
+    if (!row) continue;
+    const cost = row.cost;
+    partial ||= row.costPartial === true;
+    if (
+      typeof cost !== "number" ||
+      cost < 0 ||
+      !Number.isFinite((total ?? 0) + cost)
+    ) {
+      partial = true;
+      continue;
+    }
+    total = (total ?? 0) + cost;
+  }
+  const cost = formatCost(total);
+  return cost === null ? "" : `Total cost: ${cost}${partial ? "+" : ""}`;
 }
 
 export function activityUsageCaption(usage: ActivityUsage): string {

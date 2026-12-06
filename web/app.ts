@@ -3,20 +3,59 @@
 // Auth/generation reload defers while browser-only work cannot survive.
 // Capture dispatch precedes local input handlers; unclaimed keys stay native.
 import { startMainThreadTiming } from "./main-thread-timing.js";
-import { installPhonePaneHistory } from "./phone-nav.js";
-import { rowThreads } from "./row-thread-state.js";
-import { startBackendDiscovery } from "./backends/discovery.js";
+import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
+import "./phone-controls.js";
+import * as threadState from "./row-thread-state.js";
+import { rowThreads } from "./row-thread-state/index.js";
+import { startBackendDiscovery } from "./backends/discovery/index.js";
 import { backends } from "./backends/backend.js";
 import { treeOf } from "./backends/tree.js";
 import { keepSubagentsOpen } from "./sidebar/agent-folds.js";
 import {
   state,
+  chordLabel,
   embedded,
   embeddedFrameHidden,
+  platformModifierPressed,
   primaryPointerIsCoarse,
 } from "./state.js";
 import { startInteractionTiming } from "./interaction-timing.js";
+import { installTouchPressFeedback } from "./touch-press.js";
+import {
+  configureAgentFocus,
+  focusAgentTree,
+  restoreAgentFocus,
+  restoringMovedListControl,
+} from "./sidebar/focus.js";
+import { configureSidebarActions } from "./sidebar/index.js";
+import { configureArtifactRendering } from "./artifacts/artifact-state.js";
+import { commentOutbox } from "./artifacts/index.js";
+import { renderContent } from "./artifacts/content-view.js";
+import { configureDisclosure } from "./conversation/disclosure.js";
+import * as threadRender from "./thread-render.js";
+import { configureRowPaint } from "./thread-render/index.js";
+import { configureBoxCommentOffer } from "./comments/box/index.js";
 
+configureAgentFocus(renderSidebar);
+configureArtifactRendering(renderContent);
+configureBoxCommentOffer(offerBoxComment);
+configureRowPaint({ paint, anchoredPaint });
+configureThreadTemplates(threadRender, commentOutbox);
+configureDisclosure(threadState, threadState.loadOlder);
+threadState.configureRowFileUpdates(files);
+configureOperatorSendScroll(prepareOperatorSendScroll);
+configureSidePane(poll);
+configureSidebarActions({
+  refreshTree: poll,
+  startDraft: startNewAgent,
+  renderActiveAgentRow: activeAgentRowT,
+  openAgent: selectAgent,
+});
+$("#panes")!.addEventListener("keydown", (event) => {
+  const pane = paneForTarget(event.target);
+  if (pane) handleCommentShortcut(event, pane);
+});
+installTouchPressFeedback();
 startInteractionTiming(() => state.selectedId);
 startMainThreadTiming(
   () => ({
@@ -33,14 +72,24 @@ startMainThreadTiming(
   embeddedFrameHidden,
 );
 startBackendDiscovery();
-import { openEffortMenu } from "./models.js";
+import {
+  dismissEffortMenu,
+  effortMenuInvoker,
+  openEffortMenu,
+} from "./models.js";
+import { openContextViewer } from "./context-viewer.js";
 import { closePowerbarOverflow } from "./panes/powerbar.js";
-import type { TreeNode } from "./types.js";
-import { $, inputEl } from "./dom.js";
+import type { PaneNavigation, TreeNode } from "./types.js";
+import type { WindowCommand } from "./dock/commands.js";
+import { $, inputEl, scrollEl } from "./dom.js";
+import { scrollThreadForReader } from "./thread-scroll/index.js";
+import {
+  isNativeActivationKey,
+  isTextEditorTarget,
+} from "../src/keyboard_target.js";
 import {
   insertTextAtSelection,
   isDialogTarget,
-  isTextEditorTarget,
   shouldTypeToCompose,
 } from "./type_to_compose.js";
 import {
@@ -49,7 +98,11 @@ import {
 } from "./keyboard_context.js";
 import { installKeyboardModeController } from "./modal-mode.js";
 import {
+  SHORTCUT_GROUPS,
+  G_BINDINGS,
+  WINDOW_BINDINGS,
   adjacentCursor,
+  formatShortcutKey,
   initialKeymapState,
   keymapModeLabel,
   reduceKeymap,
@@ -60,6 +113,7 @@ import {
   type KeyTarget,
 } from "./keymap.js";
 import {
+  activeAgentRowT,
   renderSidebar,
   visibleRows,
   moveCursor,
@@ -74,39 +128,46 @@ import {
   cancelRename,
   commitRename,
   isRenaming,
-  mobileSidebarOpen,
-  focusAgentTree,
-  restoreAgentFocus,
 } from "./sidebar.js";
 import {
   agentSurfaceOpen,
   closeAgentSurface,
   closeShellSurface,
-  closeWorkingActivity,
   shellSurfaceOpen,
-  workingActivityOpen,
 } from "./conversation/shell-surface.js";
-import { toggleLatestTurnEye } from "./conversation/thread.js";
+import {
+  anchoredPaint,
+  configureThreadTemplates,
+  paint,
+  prepareOperatorSendScroll,
+  toggleLatestTurnEye,
+} from "./conversation/thread.js";
 import {
   poll,
   startPolling,
   waitForInitialAuthoritativeRead,
-} from "./conversation/poll.js";
+} from "./polling/index.js";
 import { requestStop, stopPublicationPending } from "./conversation/stop.js";
 import {
+  closeSafetyConfirmation,
+  configureOperatorSendScroll,
   requestTakeoverToggle,
+  safetyConfirmationOpen,
   scrollToLatest,
   type TakeoverToggleResult,
-} from "./conversation/controls.js";
+} from "./conversation/index.js";
 import {
   send,
+  sendBtw,
   hasUnsentComposerWork,
-  focusComposerAtEnd,
   preserveUnsentForLogin,
+  startNewAgent,
 } from "./composer.js";
+import { focusComposerAtEnd } from "./composer/index.js";
 import { startConnectionMonitoring } from "./connection.js";
-installPhonePaneHistory(() =>
-  closeFocusedPaneFromKeyboard(undefined, true, true),
+installPhonePaneHistory(
+  () => closeFocusedPaneFromKeyboard(undefined, true, true),
+  restorePhonePane,
 );
 import { guardLeaveComments, pendingCommentCount } from "./comments.js";
 import { closeSettings, settingsOpen } from "./settings.js";
@@ -114,12 +175,16 @@ import { closePrompt, promptOpen } from "./prompt.js";
 import {
   closePaneKeyboardLayer,
   paneKeyboardLayerOpen,
+  hasFullscreenPane,
   paneActionable,
-  togglePaneFromKeyboard,
-  focusPaneFromKeyboard,
+  paneForTarget,
+  openPaneByIndex,
+  scrollFocusedPane,
+  runWindowCommand,
   closeFocusedPaneFromKeyboard,
-  switchPane,
+  navigateFocusedPane,
   toggleFocusedPaneFullscreen,
+  restorePhonePane,
 } from "./panes.js";
 import {
   closeSkillAutocomplete,
@@ -136,31 +201,41 @@ import {
   thumbnailFallback,
   threadImageLoaded,
 } from "./image-preview/inline.js";
+import { showExternalImage } from "./image-preview/references.js";
 import {
   agentFinderOpen,
   closeAgentFinder,
   configureAgentFinderNavigation,
   openAgentFinderNavigate,
 } from "./agent-finder/ui.js";
+import {
+  openPaneFinder,
+  closePaneFinder,
+  paneFinderOpen,
+} from "./pane-finder.js";
 import "./resize.js";
 import {
   artifactVersionMenuOpen,
   closeArtifactVersionMenuKeyboardLayer,
 } from "./artifacts/pane.js";
 import { openPullRequestFinder } from "./diff.js";
-import { closeImageFromKeyboard } from "./files.js";
-import { handleExplorerKey, toggleExplorer } from "./explorer.js";
+import { configureSidePane, relaySideKey } from "./side-pane.js";
+import * as files from "./files.js";
+import { explorerSearchOwnsKey } from "./explorer/index.js";
 import {
   closeSelectionCommentFromKeyboard,
+  handleCommentShortcut,
   hasStagedCommentsIn,
+  offerBoxComment,
 } from "./artifacts/selection-comments.js";
 import { handleDownloadClick } from "./download.js";
 import { UI_STATUS_EVENT } from "./ui-events.js";
 import "./selection-comments.js";
 import "./comments/touch-selection-edge.js";
-import "./phone-controls.js";
+import "./tips/pane.js";
 
 document.addEventListener("click", handleDownloadClick, true);
+document.addEventListener("click", showExternalImage);
 document.addEventListener("error", thumbnailFallback, true);
 document.addEventListener("load", threadImageLoaded, true);
 
@@ -180,7 +255,8 @@ function syncMobileShellHeight(): void {
 }
 if (topbarEl) {
   const resizeObserver = new ResizeObserver(syncMobileShellHeight);
-  resizeObserver.observe(topbarEl);
+  // Invariant: Safe-area insets change only padding; watch the border box.
+  resizeObserver.observe(topbarEl, { box: "border-box" });
   syncMobileShellHeight();
 }
 
@@ -203,9 +279,10 @@ window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
 syncVisibleHeight();
 
-configureAgentFinderNavigation((id: string) => {
+configureAgentFinderNavigation(function openFound(id: string): boolean {
   if (!state.nodes[id]) return false;
-  if (id !== state.selectedId && !guardLeaveComments()) return false;
+  if (id !== state.selectedId && !guardLeaveComments(() => openFound(id)))
+    return false;
   selectAgent(id);
   focusAgentTree();
   return true;
@@ -216,11 +293,27 @@ let keyTimer = 0;
 // Detached optional chrome keeps mixed-generation shells able to boot polling.
 const modeEl = $("#key-mode") ?? document.createElement("span");
 const topActionsEl = $("#top-actions") ?? document.createElement("div");
+const windowKeysEl = document.createElement("div");
+windowKeysEl.id = "window-key-hints";
+windowKeysEl.setAttribute("role", "note");
+windowKeysEl.setAttribute("aria-label", "Window shortcuts");
+windowKeysEl.hidden = true;
+document.body.append(windowKeysEl);
 
 function paintKeyState(): void {
   const label = keymapModeLabel(keyState);
   modeEl.textContent = label;
-  modeEl.classList.toggle("pending", keyState.mode === "t-prefix");
+  modeEl.style.display = keyState.mode === "dialog" ? "none" : "";
+  // Spec: Thread shortcuts and typing are the resting modes: their badge is
+  // only announced; other modes (a focused pane, a prefix) show themselves.
+  modeEl.classList.toggle(
+    "sr-only",
+    keyState.mode === "normal" || keyState.mode === "insert",
+  );
+  modeEl.classList.toggle(
+    "pending",
+    ["t-prefix", "g-prefix", "w-prefix"].includes(keyState.mode),
+  );
   modeEl.classList.toggle(
     "danger",
     keyState.mode === "delete-pending" || keyState.mode === "interrupt-pending",
@@ -230,7 +323,26 @@ function paintKeyState(): void {
     keyState.mode === "interrupt-pending",
   );
   topActionsEl.classList.toggle("prefix-on", keyState.mode === "t-prefix");
+  $("#pane-rail")?.classList.toggle("prefix-on", keyState.mode === "t-prefix");
   topActionsEl.setAttribute("aria-label", "Agent actions");
+  const bindings =
+    keyState.mode === "g-prefix"
+      ? G_BINDINGS
+      : keyState.mode === "w-prefix"
+        ? WINDOW_BINDINGS
+        : [];
+  windowKeysEl.hidden = !bindings.length;
+  windowKeysEl.replaceChildren(
+    ...bindings.map(({ keys, description }) => {
+      const item = document.createElement("div");
+      const key = document.createElement("kbd");
+      key.textContent = keys[0] || "";
+      const text = document.createElement("span");
+      text.textContent = description;
+      item.append(key, text);
+      return item;
+    }),
+  );
 }
 
 function setKeyState(next: KeymapState): void {
@@ -256,6 +368,8 @@ installKeyboardModeController((mode) => setKeyState(initialKeymapState(mode)));
 
 function flashKeyStatus(text: string): void {
   modeEl.textContent = text;
+  modeEl.style.display = "";
+  modeEl.classList.remove("sr-only");
   setTimeout(() => paintKeyState(), 900);
 }
 window.addEventListener(UI_STATUS_EVENT, (event) => {
@@ -270,12 +384,14 @@ function flashCancelled(): void {
 function localLayerOpen(): boolean {
   return (
     isRenaming() ||
+    safetyConfirmationOpen() ||
     settingsOpen() ||
     promptOpen() ||
     artifactVersionMenuOpen() ||
     paneKeyboardLayerOpen() ||
     skillAutocompleteOpen() ||
     agentFinderOpen() ||
+    paneFinderOpen() ||
     drawingEditorOpen() ||
     shellSurfaceOpen() ||
     agentSurfaceOpen()
@@ -285,8 +401,9 @@ function localLayerOpen(): boolean {
 function closeLocalLayer(): void {
   const activeBefore = document.activeElement;
   let closed =
+    closeSafetyConfirmation() ||
     closeDrawingFromKeyboard() ||
-    closeImageFromKeyboard() ||
+    files.closeImageFromKeyboard() ||
     closeArtifactVersionMenuKeyboardLayer() ||
     cancelRename() ||
     closeSettings() ||
@@ -294,7 +411,7 @@ function closeLocalLayer(): void {
     closePaneKeyboardLayer() ||
     closeShellSurface() ||
     closeAgentSurface();
-  if (!closed) closed = closeWorkingActivity();
+  if (!closed && paneFinderOpen()) closed = closePaneFinder();
   if (!closed && agentFinderOpen()) closed = closeAgentFinder();
   if (!closed && skillAutocompleteOpen()) closeSkillAutocomplete();
   // Invariant: Preserve focus restored by a closer; blur only if the same local
@@ -308,29 +425,28 @@ function keyTarget(target: EventTarget | null): KeyTarget {
   const element = target as HTMLElement | null;
   const textEditor =
     isTextEditorTarget(target) || isTextEditorTarget(document.activeElement);
-  const insidePane =
-    !!element?.closest?.("#panes") && !element.closest("#main");
+  const insidePane = !!paneForTarget(target);
   return classifyKeyTarget({
     composer: element === inputEl,
     rename: !!element?.closest?.(".rename-input"),
-    finder: !!element?.closest?.("[data-agent-finder]"),
+    finder: !!element?.closest?.("[data-agent-finder], [data-pane-finder]"),
     insidePane,
     textEditor,
-    interactiveControl: !!element?.closest?.(
-      "button, a[href], summary, [role='button']",
-    ),
-    // Invariant: Fullscreen/mobile changes a pane's ARIA layer, not its
-    // keyboard contract: o still toggles it and pane editors must retain
-    // native input. The pane menu remains a local dialog because it is outside
-    // #panes.
+    // Invariant: Phone overlays change ARIA, not the pane keyboard contract;
+    // desktop fullscreen is only a layout. Pane editors retain native input.
+    // The pane menu remains a local dialog because it is outside #panes.
     modalLayer:
+      safetyConfirmationOpen() ||
       settingsOpen() ||
       promptOpen() ||
       artifactVersionMenuOpen() ||
+      drawingEditorOpen() ||
       (paneKeyboardLayerOpen() &&
         !insidePane &&
         !element?.closest?.("#scroll, #sidebar")) ||
-      (!insidePane && isDialogTarget(target)),
+      (!insidePane &&
+        isDialogTarget(target) &&
+        !element?.closest?.("dialog.image-popout")),
   });
 }
 
@@ -341,7 +457,10 @@ function hasTextSelection(target: EventTarget | null): boolean {
     (control.tagName === "INPUT" || control.tagName === "TEXTAREA")
   )
     return control.selectionStart !== control.selectionEnd;
-  const selection = getSelection();
+  const selection =
+    target instanceof HTMLIFrameElement && target.matches("iframe.side-frame")
+      ? target.contentDocument?.getSelection()
+      : getSelection();
   return !!selection && !selection.isCollapsed;
 }
 
@@ -349,17 +468,6 @@ function keyContext(
   event: KeyboardEvent,
   target = keyTarget(event.target),
 ): KeyContext {
-  // Invariant: Activity buttons keep focus after a tap without blocking thread
-  // shortcuts. Enter and Space still activate the focused button natively.
-  if (
-    target === "control" &&
-    event.key !== "Enter" &&
-    event.key !== " " &&
-    (event.target as HTMLElement | null)?.closest?.(
-      "#messages .activity-group-toggle, #messages .turn-expand",
-    )
-  )
-    target = "chrome";
   return {
     now: Date.now(),
     desktop: !primaryPointerIsCoarse(),
@@ -368,7 +476,11 @@ function keyContext(
     interruptible: state.selectedRunning && !localLayerOpen(),
     deletable: !!state.nodes[state.cursorId],
     paneAvailable: paneActionable(),
+    chatFullscreen: document
+      .getElementById("main")
+      ?.classList.contains("fullscreen"),
     textSelected: hasTextSelection(event.target),
+    insideDialog: isDialogTarget(event.target),
     commentAvailable:
       event.key === "c" &&
       !isTextEditorTarget(event.target) &&
@@ -392,7 +504,8 @@ function navigate(command: "next" | "previous"): void {
 function openCursor(): void {
   if (treeExpandIfCollapsed()) return;
   if (!state.nodes[state.cursorId]) return;
-  if (state.cursorId !== state.selectedId && !guardLeaveComments()) return;
+  if (state.cursorId !== state.selectedId && !guardLeaveComments(openCursor))
+    return;
   keepSubagentsOpen(state.cursorId);
   selectAgent(state.cursorId);
 }
@@ -419,6 +532,11 @@ async function toggleCursorTakeover(): Promise<void> {
 }
 
 function execute(command: KeyCommand | null): void {
+  if (command?.startsWith("window-")) {
+    if (!runWindowCommand(command.slice(7) as WindowCommand))
+      setKeyState(initialKeymapState());
+    return;
+  }
   if (
     state.selectedId.includes("/") &&
     command &&
@@ -453,6 +571,8 @@ function execute(command: KeyCommand | null): void {
       break;
     }
     case "compose":
+      if (hasFullscreenPane() || paneKeyboardLayerOpen())
+        closePaneKeyboardLayer();
       if (!focusComposerAtEnd()) setKeyState(initialKeymapState());
       break;
     case "find-agent":
@@ -473,40 +593,53 @@ function execute(command: KeyCommand | null): void {
     case "find-pull-request":
       openPullRequestFinder();
       break;
-    case "toggle-explorer":
-      toggleExplorer();
+    case "open-pane-finder":
+      openPaneFinder();
       break;
-    case "toggle-pane":
-      togglePaneFromKeyboard();
+    case "pane-1":
+    case "pane-2":
+    case "pane-3":
+    case "pane-4":
+    case "pane-5":
+    case "pane-6":
+    case "pane-7":
+    case "pane-8":
+    case "pane-9":
+      openPaneByIndex(Number(command.slice(5)));
       break;
-    case "focus-pane":
-      focusPaneFromKeyboard();
+    case "scroll-pane-top":
+      scrollFocusedPane("top");
+      break;
+    case "scroll-pane-bottom":
+      scrollFocusedPane("bottom");
       break;
     case "focus-thread": {
-      const thread = $("#scroll");
-      if (!thread) break;
-      const focus = (frames: number): void => {
-        if (!thread.checkVisibility({ visibilityProperty: true }) && frames) {
-          requestAnimationFrame(() => focus(frames - 1));
-          return;
-        }
-        thread.tabIndex = -1;
-        thread.focus({ preventScroll: true });
+      const focus = () => {
+        scrollEl.tabIndex = -1;
+        scrollEl.focus({ preventScroll: true });
       };
-      // Invariant: A chat hidden behind another dock tab shows first.
-      if (!thread.checkVisibility({ visibilityProperty: true }))
-        dispatchEvent(new Event("recurse:show-chat", { cancelable: true }));
-      focus(10);
+      const show = new CustomEvent("recurse:show-chat", {
+        cancelable: true,
+        detail: focus,
+      });
+      dispatchEvent(show);
+      if (!show.defaultPrevented) focus();
       break;
     }
     case "focus-agents":
       restoreAgentFocus();
       break;
     case "pane-next":
-      switchPane(1);
-      break;
     case "pane-previous":
-      switchPane(-1);
+    case "pane-half-down":
+    case "pane-half-up":
+    case "pane-open":
+    case "pane-back":
+    case "pane-previous-section":
+    case "pane-next-section":
+    case "pane-filter":
+    case "pane-copy":
+      navigateFocusedPane(command.slice(5) as PaneNavigation);
       break;
     case "pane-fullscreen":
       toggleFocusedPaneFullscreen();
@@ -526,8 +659,20 @@ function execute(command: KeyCommand | null): void {
     case "choose-effort":
       openEffortMenu();
       break;
+    case "view-context":
+      void openContextViewer();
+      break;
     case "toggle-latest-turn":
       toggleLatestTurnEye();
+      break;
+    case "scroll-chat-down":
+    case "scroll-chat-up":
+      if (scrollEl.checkVisibility({ visibilityProperty: true }))
+        scrollThreadForReader(
+          scrollEl.scrollTop +
+            scrollEl.clientHeight *
+              (command === "scroll-chat-down" ? 0.5 : -0.5),
+        );
       break;
     case "scroll-bottom":
       scrollToLatest();
@@ -560,14 +705,40 @@ function dispatchKey(event: KeyboardEvent, target?: KeyTarget): boolean {
     },
     keyContext(event, target),
   );
-  setKeyState(result.state);
   if (result.handled) {
     event.preventDefault();
     event.stopPropagation();
+    if (result.command !== "comment" && result.command !== "cancel-local")
+      files.closeImageFromKeyboard();
   }
+  setKeyState(result.state);
   execute(result.command);
   return result.handled;
 }
+
+document.addEventListener("recurse:side-key", (event: Event) => {
+  const frame = event.target;
+  const key = (event as CustomEvent<KeyboardEvent>).detail;
+  if (
+    !(frame instanceof HTMLIFrameElement) ||
+    !frame.matches("#panes iframe.side-frame") ||
+    frame !== document.activeElement ||
+    keyTarget(frame) !== "pane" ||
+    !key ||
+    typeof key.key !== "string"
+  )
+    return;
+  // Invariant: Side Escape cancels window commands without ever arming agent
+  // shortcuts, including when a pending chord has expired. Keep native Escape.
+  if (key.key === "Escape") {
+    setKeyState(initialKeymapState("pane"));
+    execute("window-cancel");
+    return;
+  }
+  const forwarded = new KeyboardEvent("keydown", key);
+  frame.dispatchEvent(forwarded);
+  if (forwarded.defaultPrevented) event.preventDefault();
+});
 
 window.addEventListener("message", (event: MessageEvent) => {
   // Invariant: Opaque origins cannot authenticate Artifacts; only the
@@ -575,7 +746,32 @@ window.addEventListener("message", (event: MessageEvent) => {
   const key: unknown = event.data?.recurseArtifactKey;
   if (
     typeof key !== "string" ||
-    !["j", "k", "z", "o", "p", "Escape", "h", "P", "G"].includes(key)
+    ![
+      "j",
+      "k",
+      "d",
+      "u",
+      "l",
+      "Enter",
+      "[",
+      "]",
+      "/",
+      "y",
+      "z",
+      "o",
+      "p",
+      "Escape",
+      "h",
+      "H",
+      "P",
+      "G",
+      "g",
+      "w",
+      ...WINDOW_BINDINGS.flatMap(({ keys }) => keys),
+      "q",
+      "i",
+      ..."123456789",
+    ].includes(key)
   )
     return;
   const frame = document.activeElement;
@@ -592,11 +788,42 @@ window.addEventListener("message", (event: MessageEvent) => {
 document.addEventListener(
   "keydown",
   (event: KeyboardEvent) => {
-    // Invariant: An embedded view has no tree or panes; only its composer's
-    // keys run, and nothing reaches the page around the frame.
-    if (embedded && keyTarget(event.target) !== "composer") return;
+    if (
+      event.target instanceof Element &&
+      (event.target.closest("dialog.mermaid-viewer[open]") ||
+        (event.target.closest(".status-bar-thinking-summary") &&
+          /^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key)))
+    )
+      return;
+    // Invariant: Embedded editors and local controls keep native keys. Reader
+    // shortcuts belong to the mounted Side pane, never the embedded agent tree.
+    if (embedded && keyTarget(event.target) !== "composer") {
+      const target = keyTarget(event.target);
+      const element = event.target as HTMLElement | null;
+      if (
+        !localLayerOpen() &&
+        target === "chrome" &&
+        !element?.closest?.("#model-menu") &&
+        !element
+          ?.closest?.(".model-box")
+          ?.querySelector('[aria-expanded="true"]') &&
+        !isNativeActivationKey(event.key, event.target)
+      )
+        relaySideKey(event);
+      return;
+    }
     // Invariant: The drawing editor owns its keys; idle Escape still closes.
     if (drawingEditorOwnsKey(event)) return;
+    if (
+      event.key === "Escape" &&
+      event.target instanceof Element &&
+      event.target.closest("dialog.image-popout[open]")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      files.handleImageEscape();
+      return;
+    }
     if (
       event.key === "Escape" &&
       (!isTextEditorTarget(event.target) ||
@@ -615,7 +842,7 @@ document.addEventListener(
     }
     const mobileDrawerEscape =
       event.key === "Escape" &&
-      mobileSidebarOpen() &&
+      phoneListEntry() &&
       window.matchMedia("(max-width: 700px)").matches;
     if (mobileDrawerEscape && isRenaming()) {
       event.preventDefault();
@@ -624,23 +851,24 @@ document.addEventListener(
       return;
     }
     const higherLayerOpen =
+      safetyConfirmationOpen() ||
       settingsOpen() ||
       promptOpen() ||
       artifactVersionMenuOpen() ||
       drawingEditorOpen() ||
-      workingActivityOpen() ||
       shellSurfaceOpen() ||
       agentSurfaceOpen() ||
       skillAutocompleteOpen() ||
-      agentFinderOpen();
+      agentFinderOpen() ||
+      paneFinderOpen();
     if (mobileDrawerEscape && !higherLayerOpen) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    const focusedPane = (
-      event.target as HTMLElement | null
-    )?.closest<HTMLElement>(".pane-col");
+    // Invariant: Nonempty search clears before pane navigation.
+    if (!higherLayerOpen && explorerSearchOwnsKey(event)) return;
+    const focusedPane = paneForTarget(event.target);
     if (
       event.key === "Escape" &&
       !higherLayerOpen &&
@@ -657,7 +885,7 @@ document.addEventListener(
     // visible focus.
     if (primaryPointerIsCoarse() && event.key === "Escape") {
       const eventElement = event.target as HTMLElement | null;
-      const paneColumn = eventElement?.closest?.(".pane-col");
+      const paneColumn = paneForTarget(event.target);
       const paneMenu = eventElement?.closest?.("#pane-menu");
       const closed = drawingEditorOpen()
         ? closeDrawingFromKeyboard()
@@ -676,16 +904,37 @@ document.addEventListener(
       }
     }
 
+    // Touch can keep focus in the draft; Tab can move focus outside the picker.
+    if (
+      event.key === "Escape" &&
+      !higherLayerOpen &&
+      !isDialogTarget(event.target) &&
+      !event.defaultPrevented &&
+      !event.isComposing &&
+      event.keyCode !== 229 &&
+      dismissEffortMenu()
+    ) {
+      if (event.target !== inputEl)
+        effortMenuInvoker().focus({ preventScroll: true });
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
     let target = keyTarget(event.target);
     const eventElement = event.target as HTMLElement | null;
     // Invariant: Only the open effort picker owns its list keys and Escape. A
     // hidden picker never changes tree navigation.
     if (eventElement?.closest?.("#model-menu")) return;
-    // Invariant: The focused Explorer tree owns its movement keys; others fall
-    // through to Normal mode.
-    if (eventElement?.closest?.("#explorer") && handleExplorerKey(event))
+    // Invariant: An open Settings model box owns its list keys, Escape
+    // included; a closed one leaves Escape to close Settings.
+    if (
+      eventElement
+        ?.closest?.(".model-box")
+        ?.querySelector?.('[aria-expanded="true"]')
+    )
       return;
-    const paneElement = eventElement?.closest?.(".pane-col");
+    const paneElement = paneForTarget(event.target);
     // Invariant: Focused pane content keeps Pane shortcuts even when
     // fullscreen. A nested menu retains its dialog keys; Escape from ordinary
     // pane editors returns focus to agents without changing pane layout.
@@ -699,10 +948,6 @@ document.addEventListener(
       !isTextEditorTarget(event.target)
     )
       target = "pane";
-    // Invariant: Expanded activity is an inline disclosure, not a global modal:
-    // navigation and typing continue normally. Escape alone closes it before
-    // interruption.
-    if (event.key === "Escape" && workingActivityOpen()) target = "dialog";
 
     // Invariant: A composer picker is the top Insert layer. Its target listener
     // owns movement, completion, and Escape before the modal reducer may leave
@@ -741,6 +986,15 @@ document.addEventListener(
       return;
     }
 
+    // Invariant: Native activation, image arrows, and sidebar section folds keep their local actions.
+    if (
+      isNativeActivationKey(event.key, event.target) ||
+      (eventElement?.closest("dialog.image-popout, .tree-section-toggle") &&
+        ["ArrowLeft", "ArrowRight"].includes(event.key))
+    ) {
+      cancelKeyPrefix();
+      return;
+    }
     if (dispatchKey(event, target)) return;
 
     // Invariant: Insert's send/newline behavior stays native on touch. IME
@@ -758,13 +1012,13 @@ document.addEventListener(
         event.keyCode !== 229
       ) {
         event.preventDefault();
-        send();
+        if (!event.altKey && platformModifierPressed(event)) {
+          if (!event.repeat) sendBtw();
+        } else send();
       }
       return;
     }
-    // Invariant: Native buttons/links and any excluded editor/dialog keep
-    // unclaimed keys — especially Enter activation — rather than falling into
-    // type-to-compose.
+    // Invariant: Editors and dialogs never fall into type-to-compose.
     if (target !== "chrome") return;
 
     // Invariant: Ordinary printable keys may retain #307's desktop
@@ -780,6 +1034,7 @@ document.addEventListener(
       shouldTypeToCompose(event, {
         desktop: !primaryPointerIsCoarse(),
         composerFocused: false,
+        paneFocused: !!paneForTarget(event.target),
         composerAvailable,
         textEditorFocused:
           isTextEditorTarget(event.target) ||
@@ -811,11 +1066,13 @@ document.addEventListener(
   true,
 );
 
+function globalNavigationPrefix({ mode }: KeymapState): boolean {
+  return mode === "g-prefix" || mode === "w-prefix";
+}
+
 document.addEventListener("focusin", (event: FocusEvent) => {
   const target = keyTarget(event.target);
-  const focusedPane = (event.target as HTMLElement | null)?.closest?.(
-    ".pane-col",
-  );
+  const focusedPane = paneForTarget(event.target);
   if (target === "composer") setKeyState(initialKeymapState("insert"));
   else if (target === "rename") setKeyState(initialKeymapState("rename"));
   else if (target === "finder") setKeyState(initialKeymapState("finder"));
@@ -824,36 +1081,100 @@ document.addEventListener("focusin", (event: FocusEvent) => {
     setKeyState(initialKeymapState("pane"));
   else if (target === "dialog" || target === "editor")
     setKeyState(initialKeymapState("dialog"));
-  else if (target === "control") setKeyState(initialKeymapState());
-});
-document.addEventListener("focusout", () => {
-  // Invariant: Blur captures the old key-state identity. A later key replaces
-  // it, so deferred reset cannot clear a newer destructive-chord arm.
-  const before = keyState;
-  setTimeout(() => {
-    if (keyState === before && keyTarget(document.activeElement) === "chrome")
-      setKeyState(initialKeymapState());
-  }, 0);
-});
-document.addEventListener(
-  "click",
-  () => {
-    if (
-      ["t-prefix", "delete-pending", "interrupt-pending"].includes(
-        keyState.mode,
-      )
+  else if (
+    target === "chrome" &&
+    !(
+      event.target === restoringMovedListControl &&
+      globalNavigationPrefix(keyState)
     )
-      setKeyState(initialKeymapState());
-  },
-  true,
-);
-window.addEventListener("recurse:selection-change", () => {
-  if (
-    ["t-prefix", "delete-pending", "interrupt-pending"].includes(keyState.mode)
   )
     setKeyState(initialKeymapState());
 });
+document.addEventListener("focusout", (event) => {
+  // Invariant: A lost or moved element does not cancel global navigation.
+  const before = keyState;
+  const previous = event.target;
+  setTimeout(() => {
+    const active = document.activeElement;
+    if (keyState !== before || keyTarget(active) !== "chrome") return;
+    if (
+      globalNavigationPrefix(before) &&
+      (!active || active === document.body || active === previous)
+    )
+      return;
+    setKeyState(initialKeymapState());
+  }, 0);
+});
+function cancelKeyPrefix(): void {
+  if (
+    [
+      "t-prefix",
+      "g-prefix",
+      "w-prefix",
+      "delete-pending",
+      "interrupt-pending",
+    ].includes(keyState.mode)
+  )
+    setKeyState(initialKeymapState());
+}
+document.addEventListener("click", cancelKeyPrefix, true);
+document.addEventListener("recurse:side-click", cancelKeyPrefix, true);
+window.addEventListener("recurse:selection-change", cancelKeyPrefix);
 
+// The sole shortcuts UI is rendered from dispatch metadata, including the live
+// platform modifier spelling. On touch it starts collapsed but remains
+// available.
+function renderShortcuts(): void {
+  const host = $("#shortcut-groups");
+  if (!host) return;
+  host.textContent = "";
+  for (const group of SHORTCUT_GROUPS) {
+    const section = document.createElement("section");
+    section.className = "shortcut-group";
+    const title = document.createElement("div");
+    title.className = "shortcut-title";
+    title.textContent = group.title;
+    const keys = document.createElement("div");
+    keys.className = "keys";
+    for (const item of group.items) {
+      const row = document.createElement("span");
+      row.className = "k";
+      item.keys.forEach((raw, index) => {
+        const key = document.createElement("kbd");
+        if (item.platform) {
+          const shifted = !!item.shift && index === 0;
+          key.textContent = chordLabel(raw, shifted, shifted);
+        } else key.textContent = formatShortcutKey(raw);
+        row.appendChild(key);
+      });
+      row.append(document.createTextNode(item.description));
+      keys.appendChild(row);
+    }
+    section.append(title, keys);
+    host.appendChild(section);
+  }
+}
+
+// Shortcuts help restores desktop choices; touch always starts closed.
+const SHORTCUT_PANE_KEY = "recurse.shortcutsPaneOpen";
+function restoreShortcutPane(): void {
+  const pane = $<HTMLDetailsElement>("#shortcut-pane");
+  if (!pane) return;
+  let wantOpen = false;
+  if (!primaryPointerIsCoarse()) {
+    try {
+      wantOpen = localStorage.getItem(SHORTCUT_PANE_KEY) === "open";
+    } catch {}
+  }
+  pane.open = wantOpen;
+  pane.addEventListener("toggle", () => {
+    try {
+      localStorage.setItem(SHORTCUT_PANE_KEY, pane.open ? "open" : "closed");
+    } catch {}
+  });
+}
+renderShortcuts();
+restoreShortcutPane();
 paintKeyState();
 
 window.addEventListener("recurse:update-ready", (event: Event) => {

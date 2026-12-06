@@ -1,6 +1,12 @@
 // Argument parsing and per-command help for the subagent CLI.
+import {
+  EFFORT_LEVEL_RANGE,
+  EFFORT_LEVELS,
+  isEffortLevel,
+} from "../src/effort_levels";
+
 const SUBCOMMAND_HELP: Record<string, string> = {
-  create: `usage: subagent.py create [-h] --title TITLE [--effort 1-5] [--sibling] [--taken-over]
+  create: `usage: subagent.py create [-h] --title TITLE [--effort ${EFFORT_LEVEL_RANGE}] [--sibling] [--taken-over]
                           [--worktree name [--worktree-source path] [--commit ref]]
                           prompt
 
@@ -13,7 +19,7 @@ options:
   -h, --help       show this help message and exit
   --title TITLE    short kebab-case sidebar label (e.g. sidebar-design);
                    detail goes in the task prompt
-  --effort 1-5     effort level 1-5 (local defaults to yours; remote uses its own)
+  --effort ${EFFORT_LEVEL_RANGE}     effort level ${EFFORT_LEVEL_RANGE} (local defaults to yours; remote uses its own)
   --remote LABEL   create on a connected backend using its defaults; returns
                    cid@label, without a parent report; offline calls queue nothing.
                    Requires a backend key; reconnect open-mode remotes with authentication
@@ -60,15 +66,28 @@ Read a connected remote's live or archived plain-text transcript without waking 
 Requires a backend key. For local history, use the native read tool on transcript.txt.
 `,
   search: `usage: subagent search <query> [target] [--tree | --all] [--deleted]
-                       [--role user|assistant|agent|tool|tool-result] [--limit N]
+                       [--conversation | --role ROLE] [--limit N]
+                       [--since DATE] [--until DATE] [--or TEXT] [--cursor TOKEN]
 
 Find literal, case-insensitive text in full transcripts, including tool arguments
 and results. Without a target, search your own conversation.
 Targets accept local ids, names, unique suffixes, archive ids and id@label.
 --tree includes descendants; --all searches all live agents; --deleted also
 includes retained deleted agents. --role filters entries; --limit is 1-100
-(default 20). Hits print path:line: snippet with agent/time/role.
-Read local matches with the native read tool; use read id@label for remotes.
+(default 20). Your current turn is excluded; historical tool evidence remains.
+Hits print path:line, separate agent/role/time/offset metadata, then an excerpt.
+For history, scope first, filter --role user or assistant, and vary wording.
+Read around a local hit's offset with the native read tool; use read id@label
+--offset LINE --limit N for remotes.
+--conversation excludes tool calls/results; --role selects one role instead.
+--since is inclusive, --until exclusive: UTC dates or ISO timestamps ending Z.
+Repeat --or TEXT for up to eight literals total (4096 characters combined).
+Multi-agent scopes return at most five hits per agent (or half a small limit).
+Start pagination with --cursor start, then repeat the same filters and target
+with the returned cursor. Pages avoid repeats without sorting all matches;
+changed scopes or replaced transcripts require restarting. Cursors track up to
+200 agents. Without --cursor, no pagination metadata is read.
+
 `,
   status: `usage: subagent.py status [-h] [--subtree] [--json] [cid ...]
 
@@ -155,14 +174,13 @@ const USAGE: Record<string, string> = {
   root: "usage: subagent.py [-h] {create,send,compact,interrupt,read,search,status,idle,tail,wait,move,tag,rm,revive} ...",
   status: "usage: subagent.py status [-h] [--subtree] [--json] [cid ...]",
   idle: "usage: subagent.py idle [-h] [--wait S] [cid]",
-  create:
-    "usage: subagent.py create [-h] --title TITLE [--effort 1-5] [--sibling] [--taken-over]\n                          [--worktree name [--worktree-source path] [--commit ref]]\n                          prompt",
+  create: `usage: subagent.py create [-h] --title TITLE [--effort ${EFFORT_LEVEL_RANGE}] [--sibling] [--taken-over]\n                          [--worktree name [--worktree-source path] [--commit ref]]\n                          prompt`,
   send: "usage: subagent.py send [-h] [--interrupt] cid message",
   compact: "usage: subagent compact <cid|id@label>",
   interrupt: "usage: subagent.py interrupt [-h] cid",
   read: "usage: subagent read <id@label> [--offset N] [--limit N]",
   search:
-    "usage: subagent search <query> [target] [--tree | --all] [--deleted] [--role user|assistant|agent|tool|tool-result] [--limit N]",
+    "usage: subagent search <query> [target] [--tree | --all] [--deleted] [--conversation | --role ROLE] [--limit N] [--since DATE] [--until DATE] [--or TEXT] [--cursor TOKEN]",
   tail: "usage: subagent.py tail [-h] cid",
   wait: "usage: subagent.py wait [-h] [--timeout S] cid [cid ...]",
   move: "usage: subagent.py move [-h] (--to new-parent-cid | --top-level) cid",
@@ -187,7 +205,7 @@ export class CliFailure extends Error {
 
 function normalizedParserMessage(message: string): string {
   return message.includes("--title") && message.includes("required")
-    ? "--title is required; use a concise name like 'Review auth flow'"
+    ? "--title is required; use a short kebab-case name like 'sidebar-design'"
     : message;
 }
 
@@ -245,6 +263,7 @@ export type Parsed = {
   command: string;
   positional: string[];
   options: Map<string, string | true>;
+  alternatives?: string[];
 };
 
 export function parseArguments(args: string[], moduleHelp: string): Parsed {
@@ -299,8 +318,16 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
       switches.add("--tree");
       switches.add("--all");
       switches.add("--deleted");
-      takesValue.add("--role");
-      takesValue.add("--limit");
+      switches.add("--conversation");
+      for (const flag of [
+        "--role",
+        "--limit",
+        "--since",
+        "--until",
+        "--or",
+        "--cursor",
+      ])
+        takesValue.add(flag);
       break;
     case "status":
       switches.add("--subtree");
@@ -328,6 +355,7 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
   }
   const positional: string[] = [];
   const options = new Map<string, string | true>();
+  const alternatives: string[] = [];
   let terminated = false;
   for (let i = 1; i < args.length; i++) {
     const arg = args[i]!;
@@ -360,6 +388,7 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
       if (value === undefined || (inline === undefined && looksLikeOption)) {
         parserFailure(command, `argument ${flag}: expected one argument`);
       }
+      if (command === "search" && flag === "--or") alternatives.push(value!);
       const earlier = options.get(flag);
       options.set(
         flag,
@@ -441,6 +470,8 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
       `unrecognized arguments: ${positional.slice(rule.max).join(" ")}`,
     );
   }
+  if (command === "move" && options.has("--to") === options.has("--top-level"))
+    parserFailure(command, "choose exactly one of --to or --top-level");
   if (command === "create") {
     for (const flag of ["--worktree-source", "--commit"]) {
       if (options.has(flag) && !options.has("--worktree"))
@@ -455,10 +486,10 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
         command,
         `argument --effort: invalid int value: '${effort}'`,
       );
-    if (effort !== undefined && ![1, 2, 3, 4, 5].includes(Number(effort))) {
+    if (effort !== undefined && !isEffortLevel(Number(effort))) {
       parserFailure(
         command,
-        `argument --effort: invalid choice: '${effort}' (choose from 1, 2, 3, 4, 5)`,
+        `argument --effort: invalid choice: '${effort}' (choose from ${EFFORT_LEVELS.join(", ")})`,
       );
     }
   }
@@ -479,6 +510,10 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
     }
   }
   if (command === "search") {
+    if (options.has("--conversation") && options.has("--role"))
+      parserFailure(command, "choose --conversation or --role, not both");
+    if (alternatives.length > 7)
+      parserFailure(command, "use at most seven --or alternatives");
     if (
       options.has("--all") &&
       (options.has("--tree") || positional.length > 1)
@@ -510,5 +545,10 @@ export function parseArguments(args: string[], moduleHelp: string): Parsed {
   }
   if (command === "status" && options.has("--subtree") && !positional.length)
     parserFailure(command, "--subtree requires an agent id");
-  return { command, positional, options };
+  return {
+    command,
+    positional,
+    options,
+    ...(alternatives.length ? { alternatives } : {}),
+  };
 }

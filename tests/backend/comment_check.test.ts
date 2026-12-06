@@ -19,17 +19,28 @@ const fixture = (name: string) =>
   );
 
 describe("comment policy", () => {
-  test("correct docs, headers, body exceptions and non-comment tokens pass", () => {
+  test("correct docs, headers, ordinary body comments and wide lines pass", () => {
     expect(checkComments("src/example.ts", fixture("correct"))).toEqual([]);
-    expect(
-      checkComments(
-        "web/example.jsx",
-        "export const View = () => <p>// text</p>;",
-      ),
-    ).toEqual([]);
     expect(
       checkComments("src/local.ts", "#!/usr/bin/env bun\nexport {};\n"),
     ).toEqual([]);
+  });
+
+  test("comments in code are distinct from slashes in literal tokens", () => {
+    expect(
+      checkComments(
+        "tests/example.tsx",
+        readFileSync(
+          new URL("./fixtures/comments/literal-tokens.txt", import.meta.url),
+          "utf8",
+        ),
+      ).map((v) => `${v.line}:${v.rule}`),
+    ).toEqual([
+      "3:test-comment",
+      "4:test-comment",
+      "6:test-comment",
+      "10:test-comment",
+    ]);
   });
 
   test("only extracted tool help is exempt", () => {
@@ -38,8 +49,10 @@ describe("comment policy", () => {
       checkComments("tools/example.ts", source).map(
         (v) => `${v.line}:${v.rule}`,
       ),
-    ).toEqual(["13:comment-lines", "21:unexpected-comment"]);
-    expect(checkComments("src/example.ts", source).length).toBeGreaterThan(2);
+    ).toEqual(["13:comment-lines", "21:comment-lines"]);
+    expect(
+      checkComments("src/example.ts", source).map((v) => `${v.line}:${v.rule}`),
+    ).toEqual(["2:comment-lines", "13:comment-lines", "21:comment-lines"]);
     expect(
       checkComments(
         "tools/example.ts",
@@ -86,31 +99,23 @@ describe("comment policy", () => {
     );
   });
 
-  test("reports each forbidden attachment, line limit and width", () => {
+  test("reports each forbidden attachment and line limit", () => {
     const observed = checkComments("src/example.ts", fixture("violations"));
     expect(observed.map((v) => `${v.line}:${v.rule}`)).toEqual([
       "1:comment-lines",
       "8:comment-lines",
       "11:unexpected-comment",
       "21:comment-lines",
-      "28:unexpected-comment",
-      "29:unexpected-comment",
-      "30:unexpected-comment",
       "31:comment-lines",
       "38:unexpected-comment",
       "40:unexpected-comment",
-      "41:comment-width",
       "43:duplicate-doc",
       "46:duplicate-doc",
       "50:duplicate-doc",
       "54:duplicate-doc",
       "58:duplicate-doc",
-      "62:unexpected-comment",
-      "64:unexpected-comment",
-      "67:unexpected-comment",
-      "69:unexpected-comment",
       "70:unexpected-comment",
-      "71:comment-width",
+      "71:unexpected-comment",
     ]);
   });
 
@@ -130,7 +135,7 @@ describe("comment policy", () => {
       expect(checkComments(file, fixture("exempt"))).toEqual([]);
   });
 
-  test("consecutive line comments form docs, headers and body exceptions", () => {
+  test("consecutive line comments form docs, headers and body comments", () => {
     expect(checkComments("src/a.ts", fixture("line-groups"))).toEqual([]);
     expect(
       checkComments("src/a.ts", fixture("line-group-violations")).map(
@@ -142,51 +147,6 @@ describe("comment policy", () => {
       "14:comment-lines",
       "21:comment-lines",
     ]);
-  });
-
-  // Feature: #2722 Python policy checks tracked fixtures independently of JS warnings.
-  test("CLI checks recorded .py files, including tracked fixtures, independently of JS warnings", async () => {
-    const cwd = mkdtempSync(join(tmpdir(), "python-comment-check-"));
-    const run = (...flags: string[]) =>
-      captureFixture(
-        [
-          process.execPath,
-          new URL("../checks/comment_check.ts", import.meta.url).pathname,
-          ...flags,
-        ],
-        { cwd },
-      );
-    try {
-      expect(
-        (await captureFixture(["git", "init", "-q"], { cwd })).exitCode,
-      ).toBe(0);
-      mkdirSync(join(cwd, "tests/fixtures"), { recursive: true });
-      const path = join(cwd, "tests/fixtures/wrapper.py");
-      writeFileSync(path, fixture("python-recorded"));
-      expect(
-        (await captureFixture(["git", "add", "."], { cwd })).exitCode,
-      ).toBe(0);
-      const result = await run("--strict-python");
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout.toString()).toContain("wrapper.py:1 comment-lines");
-      expect(result.stdout.toString()).toContain("wrapper.py:8 comment-width");
-      expect(result.stdout.toString()).toContain("wrapper.py:15 comment-lines");
-      expect(result.stdout.toString()).toContain(
-        "wrapper.py:35 unexpected-comment",
-      );
-      expect((await run()).exitCode).toBe(0);
-      writeFileSync(path, fixture("python-correct"));
-      writeFileSync(join(cwd, "a.ts"), fixture("violations"));
-      expect(
-        (await captureFixture(["git", "add", "."], { cwd })).exitCode,
-      ).toBe(0);
-      expect((await run("--strict-python")).exitCode).toBe(0);
-      const tsResult = await run("--strict");
-      expect(tsResult.stdout.toString()).toContain("a.ts:1 comment-lines");
-      expect(tsResult.exitCode).toBe(1);
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
   });
 
   test("CLI tracks JS/TS, skips guard exclusions, and supports warnings/strict", async () => {
@@ -210,6 +170,11 @@ describe("comment policy", () => {
         (await captureFixture(["git", "init", "-q"], { cwd })).exitCode,
       ).toBe(0);
       put("src/correct.ts", fixture("correct"));
+      put(
+        "web/index.html",
+        "<!doctype html>\n<!-- Browser entry. -->\n<html></html>\n",
+      );
+      put("scripts/check.sh", "#!/usr/bin/env bash\n# Run the check.\ntrue\n");
       for (const file of [
         "web/vendor/a.js",
         "web/dist/a.js",
@@ -228,7 +193,7 @@ describe("comment policy", () => {
               "add",
               "src",
               "web",
-              "scripts/patches",
+              "scripts",
               "tests",
               "ignored.ts.lock",
               "linked.js",
@@ -240,23 +205,23 @@ describe("comment policy", () => {
       expect((await run("--strict")).exitCode).toBe(0);
       expect((await run()).stdout.toString()).toContain("Comment warnings: 0");
       put(".prettierrc", '{"printWidth": 10}');
-      expect((await run("--strict")).exitCode).toBe(1);
-      expect((await run()).stdout.toString()).toContain("comment-width");
-      put(".prettierrc", '{"printWidth": 80}');
-      for (const file of [
+      expect((await run("--strict")).exitCode).toBe(0);
+      const headerBaseline = "tests/checks/source_header_baseline.json";
+      const missingHeaders = [
+        "src/a.tsx",
+        "src/extensions/a.cjs",
         "src/local.ts",
         "tools/a.mjs",
-        "src/extensions/a.cjs",
+        "web/a.css",
         "web/a.jsx",
-        "src/a.tsx",
-        "tests/a.js",
-      ])
+      ];
+      put(headerBaseline, JSON.stringify(missingHeaders));
+      for (const file of missingHeaders)
         put(
           file,
-          file.startsWith("tests/")
-            ? "// test comment\n"
-            : "const undocumented = 1;",
+          file.endsWith(".css") ? "body {}\n" : "const undocumented = 1;",
         );
+      put("tests/a.js", "// test comment\n");
       expect(
         (
           await captureFixture(
@@ -267,8 +232,10 @@ describe("comment policy", () => {
               "tools",
               "src/extensions",
               "web/a.jsx",
+              "web/a.css",
               "src/a.tsx",
               "tests/a.js",
+              headerBaseline,
             ],
             { cwd },
           )
@@ -286,6 +253,37 @@ describe("comment policy", () => {
           "By directory: tests=1",
         ]);
       }
+      put("tests/a.js", "export {};\n");
+      put("web/a.css", "/* Browser shell styles. */\nbody {}\n");
+      const improved = await run("--strict");
+      expect(improved.exitCode).toBe(0);
+      expect(improved.stdout.toString()).toContain(`Shrank ${headerBaseline};`);
+      expect(
+        JSON.parse(readFileSync(join(cwd, headerBaseline), "utf8")),
+      ).toEqual(missingHeaders.filter((file) => file !== "web/a.css"));
+
+      const tree = await captureFixture(
+        [
+          process.execPath,
+          new URL("../../tools/code_map.ts", import.meta.url).pathname,
+          "web",
+        ],
+        { cwd },
+      );
+      expect(tree.exitCode).toBe(0);
+      expect(tree.stdout.toString()).toBe(
+        "web/\n  a.css — Browser shell styles.\n  a.jsx — Missing source header\n  index.html — Browser entry.\n",
+      );
+
+      put(
+        "web/a.css",
+        "/* Apache License\n * Version 2.0, January 2004\n */\nbody {}\n/* This is not a leading header. */\n",
+      );
+      const regressed = await run("--strict");
+      expect(regressed.exitCode).toBe(1);
+      expect(regressed.stdout.toString()).toContain(
+        "web/a.css:1 missing-header add a leading comment describing this file's job",
+      );
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

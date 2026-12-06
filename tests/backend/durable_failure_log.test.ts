@@ -1,5 +1,5 @@
 import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -10,6 +10,7 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import { logText, lostTasks } from "../../src/agents/durable/failure_log.ts";
+import { redactSecrets } from "../../src/tool_projection/index";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { LiveDoc } from "@earendil-works/pi-durable";
 import { commitWrites } from "@earendil-works/pi-durable/testing";
@@ -17,7 +18,7 @@ import {
   openWorkerSqliteStorage,
   SqliteWorker,
 } from "../../src/agents/durable/sqlite_worker";
-import { DurableHost } from "../../src/agents/durable/host.ts";
+import { DurableHost } from "../../src/agents/durable/host";
 import {
   recordMessage,
   WARNING,
@@ -77,38 +78,305 @@ function hostOn(responses: FauxResponseStep[]) {
 const rows = async (host: DurableHost) =>
   (await host.view("c1", { limit: 50 })).blocks as Rec[];
 
-test("a provider error logs one warning and still shows the error row", async () => {
-  const message =
-    "invalid_request_error: unsupported parameter (api_key=sk-ant-abc123def456)";
-  const { host, failures } = hostOn([
-    fauxAssistantMessage("", { stopReason: "error", errorMessage: message }),
+// Regression: #3711 upstream credentials reached stored failure state and browser rows.
+test("a provider error hides the sent credential without changing failure handling", async () => {
+  const key = "q7Pz";
+  const quota =
+    "subscription_sharing_workplace_individual_usage_limit_exceeded";
+  const restored = "Recovered after a transient failure.";
+  const requests: (string | null)[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      await request.json();
+      const auth = request.headers.get("authorization");
+      const sent = auth?.slice("Bearer ".length);
+      const attempt = requests.push(auth);
+      if (attempt === 1 || attempt === 2) {
+        const message =
+          attempt === 1
+            ? `The request was rejected. Authorization: ${auth}, invalid API key.`
+            : `${sent}: ${quota}, network error.`;
+        return Response.json(
+          { error: { message } },
+          { status: attempt === 1 ? 400 : 429 },
+        );
+      }
+      const completion = {
+        id: attempt === 3 ? `reply-${sent}` : "reply",
+        object: "chat.completion.chunk",
+        model: "small",
+        choices: [
+          {
+            index: 0,
+            delta: attempt === 3 ? {} : { content: restored },
+            finish_reason: attempt === 3 ? `${sent}: network error` : "stop",
+          },
+        ],
+      };
+      return new Response(
+        `data: ${JSON.stringify(completion)}\n\ndata: [DONE]\n\n`,
+        {
+          headers: { "Content-Type": "text/event-stream" },
+        },
+      );
+    },
+  });
+  const dataDir = mkdtempSync(join(root, "provider-error-"));
+  const record = { id: "c1", backend: "durable", workdir: dataDir };
+  const failures: string[] = [];
+  const host = new DurableHost({
+    ...testDeps(
+      dataDir,
+      () => record,
+      () => [record.id],
+      "local-llm/small",
+    ),
+    customProviders: () => ({
+      "local-llm": {
+        base_url: `http://127.0.0.1:${server.port}/v1`,
+        env_key: "LOCAL_LLM_KEY",
+        wire_api: "completions",
+        models: [{ id: "small", context_window: 100000, effort: null }],
+      },
+    }),
+    customProviderEnvValue: () => key,
+    log: (event, fields, level) => {
+      if (event === "durable_task_failed" && level === WARNING)
+        failures.push(recordMessage(event, fields));
+    },
+  });
+  try {
+    await host.send("c1", "Use the invalid key", "r1");
+    await until(() => failures.length === 1);
+    await until(idle(host));
+    expect(requests).toHaveLength(1);
+    await host.send("c1", "Hit the quota", "r2");
+    await until(() => failures.length === 2);
+    await until(idle(host));
+    expect(requests).toHaveLength(2);
+    await host.send("c1", "Hit the transient error", "r3");
+    await until(async () =>
+      (await rows(host)).some((row) => row.text === restored),
+    );
+    await until(idle(host));
+    expect(requests).toEqual(Array(4).fill(`Bearer ${key}`));
+    expect(failures).toHaveLength(2);
+    expect(failures[0]).toContain("The_request_was_rejected");
+
+    const view = await rows(host);
+    const { harness, conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    const persisted = JSON.stringify({
+      entries: entries.items,
+      live: await harness.snapshot(LiveDoc, conversation.id, context),
+    });
+    await host.messageSearch.drain();
+    const transcript = await Bun.file(
+      join(host.storagePath("c1"), "..", "transcript.txt"),
+    ).text();
+    expect(transcript).toContain(restored);
+    const surfaces = { persisted, view: JSON.stringify(view), transcript };
+    expect(
+      Object.entries(surfaces)
+        .filter(([, text]) => text.includes(key))
+        .map(([name]) => name),
+    ).toEqual([]);
+    expect(surfaces.view).toContain("invalid API key");
+    expect(surfaces.view).toContain(
+      "Pick an effort level again for this conversation.",
+    );
+    expect(surfaces.view).toContain(quota);
+    expect(persisted).toContain('"rawStopReason":"[redacted]: network error"');
+    expect(persisted).toContain('"responseId":"reply-[redacted]"');
+  } finally {
+    await host.close();
+    server.stop(true);
+  }
+});
+
+// Regression: #3776 ChatGPT refresh errors echoed the token endpoint body.
+test("a failed ChatGPT sign-in refresh hides the token the endpoint echoed", async () => {
+  const refresh = "fake-codex-refresh-r8Kd";
+  const tokenBodies: string[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      tokenBodies.push(await request.text());
+      return Response.json(
+        { error: "invalid_grant", refresh_token: refresh },
+        { status: 400 },
+      );
+    },
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((...args: Parameters<typeof fetch>) => {
+    const [input, init] = args;
+    const url = input instanceof Request ? input.url : String(input);
+    return url === "https://auth.openai.com/oauth/token"
+      ? realFetch(`${server.url.origin}/oauth/token`, init)
+      : realFetch(...args);
+  }) as typeof fetch;
+  const dataDir = mkdtempSync(join(root, "codex-refresh-"));
+  writeFileSync(
+    join(dataDir, "auth.json"),
+    JSON.stringify({
+      "openai-codex": {
+        type: "oauth",
+        access: "fake-expired-access",
+        refresh,
+        expires: Date.now() - 60_000,
+        accountId: "fake-account",
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const record = { id: "c1", backend: "durable", workdir: dataDir };
+  const host = new DurableHost(
+    testDeps(
+      dataDir,
+      () => record,
+      () => [record.id],
+      "openai-codex/gpt-6-sol",
+    ),
+  );
+  try {
+    await host.send("c1", "Refresh the sign-in", "r1");
+    await until(async () => (await rows(host)).some((row) => row.error));
+    await until(idle(host));
+    expect(tokenBodies.some((body) => body.includes(refresh))).toBe(true);
+    const { harness, conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    const surfaces = {
+      view: JSON.stringify(await rows(host)),
+      persisted: JSON.stringify({
+        entries: entries.items,
+        live: await harness.snapshot(LiveDoc, conversation.id, context),
+      }),
+    };
+    expect(surfaces.view).toContain(
+      "OAuth refresh failed for openai-codex: OpenAI Codex token refresh failed (400)",
+    );
+    expect(
+      Object.entries(surfaces)
+        .filter(([, text]) => text.includes(refresh))
+        .map(([name]) => name),
+    ).toEqual([]);
+  } finally {
+    globalThis.fetch = realFetch;
+    await host.close();
+    server.stop(true);
+  }
+});
+
+// Regression: #3777 credentials from SDK custom header variables reached stored errors.
+test("a provider error hides credentials sent from SDK custom header variables", async () => {
+  const gateway = "fake-gateway-token-m4Tq";
+  const sent: (string | null)[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      await request.json();
+      const header = request.headers.get("x-gateway-token");
+      sent.push(header);
+      return Response.json(
+        { error: { message: `Gateway rejected token ${header}.` } },
+        { status: 400 },
+      );
+    },
+  });
+  const previous = process.env.OPENAI_CUSTOM_HEADERS;
+  process.env.OPENAI_CUSTOM_HEADERS = `X-Gateway-Token: ${gateway}\nX-Trace: on`;
+  const dataDir = mkdtempSync(join(root, "custom-headers-"));
+  const record = { id: "c1", backend: "durable", workdir: dataDir };
+  const host = new DurableHost({
+    ...testDeps(
+      dataDir,
+      () => record,
+      () => [record.id],
+      "local-llm/small",
+    ),
+    customProviders: () => ({
+      "local-llm": {
+        base_url: `http://127.0.0.1:${server.port}/v1`,
+        env_key: "LOCAL_LLM_KEY",
+        wire_api: "completions",
+        models: [{ id: "small", context_window: 100000, effort: null }],
+      },
+    }),
+    customProviderEnvValue: () => "q7Pz",
+  });
+  try {
+    await host.send("c1", "Use the gateway", "r1");
+    await until(async () => (await rows(host)).some((row) => row.error));
+    await until(idle(host));
+    expect(sent).toEqual([gateway]);
+    const { harness, conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    const surfaces = {
+      view: JSON.stringify(await rows(host)),
+      persisted: JSON.stringify({
+        entries: entries.items,
+        live: await harness.snapshot(LiveDoc, conversation.id, context),
+      }),
+    };
+    expect(surfaces.view).toContain("Gateway rejected token");
+    expect(
+      Object.entries(surfaces)
+        .filter(([, text]) => text.includes(gateway))
+        .map(([name]) => name),
+    ).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_CUSTOM_HEADERS;
+    else process.env.OPENAI_CUSTOM_HEADERS = previous;
+    await host.close();
+    server.stop(true);
+  }
+});
+
+// Regression: #3781 error text stored before #3711 showed credentials when read.
+test("error text stored before masking is masked when rows and transcripts are read", async () => {
+  const ordinary = [
+    "conversation cd47cfa15b2d",
+    "commit 322dfe181",
+    "request 123e4567-e89b-12d3-a456-426614174000",
+  ];
+  const leaked = [
+    "sk-ant-api03-fakeStoredKey9Q",
+    "fakeStoredBearer7Lm2",
+    "AIzaFakeStoredGeminiKey12345",
+    "fakeStoredHeaderValue31",
+    "gsk_fakeStoredGroqKey8",
+  ];
+  const { host } = hostOn([
+    fauxAssistantMessage("", {
+      stopReason: "error",
+      errorMessage: `401 invalid key ${leaked[0]}; Authorization: Bearer ${leaked[1]}; key=${leaked[2]} rejected; x-api-key: ${leaked[3]}; ${leaked[4]}; ${ordinary.join("; ")}`,
+    }),
   ]);
   try {
-    await host.send("c1", "hello", "r1");
-    await until(() => failures().length > 0);
-    await until(async () => host.runningCount() === 0);
-    expect(failures()).toEqual([
-      [
-        "durable_task_failed",
-        {
-          cid: "c1",
-          task: expect.any(Number),
-          kind: "pi.generation",
-          status: "failed",
-          reason: "model_error",
-          provider: "faux",
-          model: "faux-1",
-          error: "invalid_request_error:_unsupported_parameter__REDACTED",
-        },
-        WARNING,
-      ],
-    ]);
-    expect(recordMessage("durable_task_failed", failures()[0]![1])).toBe(
-      `event=durable_task_failed cid=c1 error=invalid_request_error:_unsupported_parameter__REDACTED kind=pi.generation model=faux-1 provider=faux reason=model_error status=failed task=${failures()[0]![1].task}`,
-    );
-    const answer = (await rows(host)).at(-1)!;
-    expect(answer.role).toBe("assistant");
-    expect(String(answer.error)).toContain("unsupported parameter");
+    await host.send("c1", "Use the old key", "r1");
+    await until(async () => (await rows(host)).some((row) => row.error));
+    await until(idle(host));
+    const { conversation } = await host.open("c1");
+    const entries = await conversation.entries({}, 10, undefined, context);
+    expect(JSON.stringify(entries.items)).toContain(leaked[0]);
+    const surfaces = {
+      view: JSON.stringify(await rows(host)),
+      transcript: JSON.stringify(await host.transcript("c1", { limit: 20 })),
+    };
+    for (const text of Object.values(surfaces)) {
+      expect(text).toContain("401 invalid key [redacted]");
+      for (const id of ordinary) expect(text).toContain(id);
+    }
+    expect(
+      Object.entries(surfaces).flatMap(([name, text]) =>
+        leaked.filter((value) => text.includes(value)).map(() => name),
+      ),
+    ).toEqual([]);
   } finally {
     await host.close();
   }
@@ -168,7 +436,7 @@ test("a tool that throws is a tool error, not a failure warning", async () => {
 });
 
 // test-check-allow: T9 Security: credential-bearing errors redact
-test("error text ends at its first credential, so no part of the value survives", () => {
+test("error text keeps diagnostics before the first credential", () => {
   expect(logText("upstream 401: authorization: Bearer abc.def.ghi")).toBe(
     "upstream_401:_REDACTED",
   );
@@ -176,8 +444,69 @@ test("error text ends at its first credential, so no part of the value survives"
     "bad_config_REDACTED",
   );
   expect(logText("Key SK-ANT-abc123def456 is invalid")).toBe("Key_REDACTED");
-  expect(logText("plain error: 502 bad gateway")).toBe(
-    "plain_error:_502_bad_gateway",
+  expect(logText("Rejected: -Bearer abc123")).toBe("Rejected:_-REDACTED");
+  expect(logText("invalid primary key: account_id is missing")).toBe(
+    "invalid_primary_key:_account_id_is_missing",
+  );
+  const packageError =
+    "Provider rejected https://unpkg.com//lodash@4.17.21/lodash.js";
+  expect(redactSecrets(packageError)).toBe(packageError);
+  for (const start of ["//", "Rejected [//", 'Rejected "//', "(git+ssh://"]) {
+    expect(redactSecrets(`${start}name:short@provider.test/path`)).toBe(
+      `${start}REDACTED`,
+    );
+  }
+  expect(
+    logText(
+      "Headers:\nAuthorization:\nBad response\nAuthorization: Basic value",
+    ),
+  ).toBe("Headers:_Authorization:_Bad_response_REDACTED");
+  for (const field of [
+    "subscription-key",
+    "X-Subscription-Key",
+    "Ocp-Apim-Subscription-Key",
+    "Proxy-Authorization",
+    "X-API-KEY",
+    "X-Auth-Token",
+    "X-Access-Token",
+    "access_token",
+    "auth_token",
+    "refresh_token",
+    "id_token",
+    "session_token",
+    "client_secret",
+    "private_key",
+    "password",
+  ]) {
+    expect(logText(`request rejected ${field}=short afterward`)).toBe(
+      "request_rejected_REDACTED",
+    );
+  }
+  expect(logText("Rejected\nX-API-Key:\r\n abc123\ninternal diagnostic")).toBe(
+    "Rejected_REDACTED",
+  );
+  expect(logText("Rejected \u001b[31mapi_key\u001b[0m=abc123")).toBe(
+    "Rejected_REDACTED",
+  );
+  for (const field of ["key", "SIG", "Signature"]) {
+    expect(
+      redactSecrets(
+        `invalid request https://public.test?${field}=short&mode=brief`,
+      ),
+    ).toBe("invalid request https://public.test?REDACTED");
+  }
+  for (const field of ["key", "x_api_key"]) {
+    expect(
+      redactSecrets(`invalid request {"${field}":"short","reason":"unknown"}`),
+    ).toBe("invalid request {REDACTED");
+  }
+  const hyphenText = "authorization-ø-".repeat(6_400);
+  const jsonBody = `{"details":[${'"//public.test",'.repeat(7_000)}null],`;
+  expect(redactSecrets(`${hyphenText} password=short afterward`)).toBe(
+    `${hyphenText} REDACTED`,
+  );
+  expect(redactSecrets(`${jsonBody}"key":"short","reason":"unknown"}`)).toBe(
+    `${jsonBody}REDACTED`,
   );
 });
 

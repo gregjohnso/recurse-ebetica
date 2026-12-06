@@ -6,9 +6,17 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { captureFixture } from "./fixture_subprocess";
+import { until } from "./fixtures/durable_host/host";
+import { noGitPath } from "./fixtures/no_git_path";
+import {
+  privateEnv,
+  startPrivateServer,
+  stopPrivateServer,
+} from "../dev/private_server";
 
 interface Case {
   name: string;
@@ -21,6 +29,7 @@ interface Case {
     olderCommit?: boolean;
     remote?: "updated" | "unmapped" | "unavailable";
     files?: Record<string, string>;
+    path?: string;
     api?: {
       conversations?: Record<string, unknown>[];
       spawn_status?: string;
@@ -40,6 +49,7 @@ interface Case {
     agent: string | null;
   }>;
 }
+
 const tool = resolve(import.meta.dir, "../../tools/subagent.ts");
 const token = "subagent-fixture-token";
 
@@ -250,6 +260,7 @@ async function runOne(spec: Case): Promise<{
     env.RECURSE_BIN_DIR = join(root, "bin");
     env.WORKTREE_ROOT = data;
     if (spec.input.agent) env.RECURSE_AGENT_ID = spec.input.agent;
+    if (spec.input.path) env.PATH = spec.input.path;
     if (spec.input.spawn_wait !== undefined)
       env.RECURSE_SPAWN_WAIT_SECONDS = spec.input.spawn_wait;
     const cwd = spec.input.repo ? repo : root;
@@ -299,6 +310,163 @@ async function runOne(spec: Case): Promise<{
     rmSync(root, { recursive: true, force: true });
   }
 }
+
+// Feature: #3172 CLI and HTTP moves preserve the subtree and worktree when returning an agent to top level. (also Regression #3741 opposite concurrent moves both passed the cycle check and formed a parent cycle.)
+test("subagent move returns a live agent to top level", async () => {
+  const root = await mkdtemp(join(tmpdir(), "subagent-move-"));
+  const data = join(root, "data");
+  const probe = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response(),
+  });
+  const port = probe.port!;
+  await probe.stop(true);
+  if (!port || port === 8000)
+    throw new Error("An explicit free test port is required");
+  const env = privateEnv(root, data, {
+    RECURSE_AGENT_ID: "",
+    PORT: String(port),
+  });
+  await mkdir(join(root, "repo"), { recursive: true });
+  await mkdir(data, { recursive: true });
+  let owned: { pid: number; exited: Promise<number> } | undefined;
+  try {
+    const server = await startPrivateServer({
+      env,
+      logFile: join(root, "server.log"),
+      port,
+      owned: (pid, exited) => {
+        owned = { pid, exited };
+      },
+      signal: new AbortController().signal,
+    });
+    const { token } = JSON.parse(
+      await readFile(join(data, "server.json"), "utf8"),
+    );
+    const headers = {
+      cookie: server.cookie,
+      "x-loopback-token": token,
+      "x-recurse-bundled-tool": "subagent",
+      "content-type": "application/json",
+    };
+    const post = (path: string, body: unknown) =>
+      fetch(`${server.base}${path}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+    const create = async (parent: string | null = null) => {
+      const response = await post("/api/conversations", { parent });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { id: string }).id;
+    };
+    const agent = async (id: string) => {
+      const response = await fetch(`${server.base}/api/v1/agents/${id}`, {
+        headers,
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
+        parent: string | null;
+        workdir: string;
+      };
+    };
+    const run = (...args: string[]) =>
+      captureFixture(["bun", tool, ...args], { env });
+    const first = await create();
+    const second = await create();
+    const child = await create(first);
+    const grandchild = await create(child);
+    const workdir = (await agent(child)).workdir;
+    expect(workdir).toBe(join(root, "repo"));
+    for (const args of [
+      ["move", child],
+      ["move", child, "--to", second, "--top-level"],
+    ]) {
+      const result = await run(...args);
+      expect(result.exitCode).toBe(2);
+      expect(result.stderr.toString()).toContain(
+        "choose exactly one of --to or --top-level",
+      );
+      expect((await agent(child)).parent).toBe(first);
+    }
+    const moved = await run("move", child, "--to", second);
+    expect(moved.exitCode, moved.stderr.toString()).toBe(0);
+    expect((await agent(child)).parent).toBe(second);
+    expect(
+      (
+        await post(`/api/conversations/${second}/reparent`, {
+          parent: grandchild,
+        })
+      ).status,
+    ).toBe(409);
+    for (const body of [{}, { parent: "" }, { parent: 42 }])
+      expect(
+        (await post(`/api/conversations/${child}/reparent`, body)).status,
+      ).toBe(422);
+    const detached = await run("move", child, "--top-level");
+    expect(detached.exitCode, detached.stderr.toString()).toBe(0);
+    expect(detached.stdout.toString()).toContain("will become top-level");
+    expect(await agent(child)).toMatchObject({ parent: null, workdir });
+    expect((await agent(grandchild)).parent).toBe(child);
+    const repeated = await run("move", child, "--top-level");
+    expect(repeated.exitCode, repeated.stderr.toString()).toBe(0);
+    expect(repeated.stdout.toString()).toContain("already top-level");
+    const reattached = await post(`/api/conversations/${child}/reparent`, {
+      parent: first,
+    });
+    expect(reattached.status).toBe(200);
+    const response = await post(`/api/conversations/${child}/reparent`, {
+      parent: null,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true,
+      from: first,
+      to: null,
+      moved: true,
+    });
+    expect(await agent(child)).toMatchObject({ parent: null, workdir });
+    const left = await create();
+    const right = await create();
+    const opposite = await Promise.all([
+      post(`/api/conversations/${left}/reparent`, { parent: right }),
+      post(`/api/conversations/${right}/reparent`, { parent: left }),
+    ]);
+    expect(opposite.map((r) => r.status).sort()).toEqual([200, 409]);
+    const parents = [(await agent(left)).parent, (await agent(right)).parent];
+    expect(parents.filter((p) => p === null)).toHaveLength(1);
+    const doomed = await create();
+    const leaving = await create(doomed);
+    const arriving = await create();
+    const [moveOut, moveIn, removed] = await Promise.all([
+      post(`/api/conversations/${leaving}/reparent`, { parent: null }),
+      post(`/api/conversations/${arriving}/reparent`, { parent: doomed }),
+      fetch(`${server.base}/api/conversations/${doomed}`, {
+        method: "DELETE",
+        headers,
+      }),
+    ]);
+    expect(removed.status).toBe(202);
+    const exists = async (id: string) =>
+      (await fetch(`${server.base}/api/v1/agents/${id}`, { headers }))
+        .status === 200;
+    await until(async () => !(await exists(doomed)));
+    expect(await exists(leaving)).toBe(moveOut.status === 200);
+    if (moveOut.status === 200)
+      expect((await agent(leaving)).parent).toBe(null);
+    if (await exists(arriving))
+      expect((await agent(arriving)).parent).not.toBe(doomed);
+    expect([200, 409]).toContain(moveIn.status);
+  } catch (error) {
+    throw new Error(await readFile(join(root, "server.log"), "utf8"), {
+      cause: error,
+    });
+  } finally {
+    if (owned) await stopPrivateServer(owned.pid, owned.exited);
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function createArgs(...options: string[]): string[] {
   return ["create", "--title", "Kid", ...options, "task"];
@@ -419,31 +587,16 @@ test("subagent create rejects invalid worktree flags before spawning", async () 
     expect(got.err).toContain(message);
     expect(got.calls).toEqual([]);
   }
-});
-
-test("subagent move --top-level clears the parent", async () => {
-  const conversations: Record<string, unknown>[] = [
-    { id: "aaaaaaaaaaaa", parent: null },
-    { id: "bbbbbbbbbbbb", parent: "aaaaaaaaaaaa" },
-  ];
-  const moved = await runOne({
+  const noGit = await runOne({
     input: {
-      args: ["move", "bbbbbbbbbbbb", "--top-level"],
-      api: { conversations },
+      args: createArgs("--worktree", "kid"),
+      repo: true,
+      path: noGitPath(mkdtempSync(join(tmpdir(), "subagent-no-git-"))),
     },
   } as Case);
-  expect(moved.exit).toBe(0);
-  expect(moved.out).toContain("will become top-level");
-  expect(moved.calls).toContainEqual(
-    expect.objectContaining({
-      method: "POST",
-      path: "/api/conversations/<ID>/reparent",
-      body: { parent: null },
-    }),
-  );
-  const ambiguous = await runOne({
-    input: { args: ["move", "bbbbbbbbbbbb"], api: { conversations } },
-  } as Case);
-  expect(ambiguous.exit).toBe(2);
-  expect(ambiguous.err).toContain("choose exactly one of --to or --top-level");
+  expect([noGit.exit, noGit.err, noGit.calls]).toEqual([
+    1,
+    "Install git to use worktrees.\n",
+    [],
+  ]);
 });

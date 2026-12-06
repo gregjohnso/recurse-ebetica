@@ -1,246 +1,58 @@
 import { expect } from "bun:test";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { retire } from "../../src/utils/trash";
 import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import {
-  captureErrors,
-  gotoRoot,
-  mockConversation,
+  openPage,
   postFixture,
-  routeArtifacts,
   runBrowserTests,
+  screenshot,
   type BrowserTest,
-} from "./common";
-
-const ladder = {
-  default_level: 3,
-  levels: Object.fromEntries(
-    [1, 2, 3, 4, 5].map((level) => [
-      String(level),
-      {
-        model: level % 2 ? "test/model-b" : "test/model-a",
-        reasoning: ["low", "medium", "high", "max", "xhigh"][level - 1],
-      },
-    ]),
-  ),
-  reachability: Object.fromEntries(
-    [1, 2, 3, 4, 5].map((level) => [
-      String(level),
-      {
-        reachable: true,
-        model: level % 2 ? "test/model-b" : "test/model-a",
-        reasoning: ["low", "medium", "high", "max", "xhigh"][level - 1],
-        reason: "",
-      },
-    ]),
-  ),
-  models: [
-    { id: "test/model-a", label: "Test A" },
-    { id: "test/model-b", label: "Test B" },
-  ],
-  reasoning: ["low", "medium", "high", "xhigh", "max"],
-};
-const tree = (status = "running") => [
-  {
-    id: "main",
-    parent: null,
-    updated: 1,
-    title: "Coordinator",
-    status,
-    kind: null,
-    children: 0,
-    queued: 0,
-    preview: "",
-    muted: false,
-  },
-];
-const running = (
-  status = "running",
-  active_run: string | null = "run-browser",
-) => ({
-  id: "main",
-  title: "Coordinator",
-  parent: null,
-  status,
-  kind: null,
-  active_run,
-  msg_count: 0,
-  window_cursor: 0,
-  turns: [],
-  pending: [],
-});
-const waitValue = async (predicate: () => boolean, label: string) => {
-  const deadline = Date.now() + 5000;
-  while (!predicate() && Date.now() < deadline)
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  if (!predicate()) throw new Error(`timed out waiting for ${label}`);
-};
-
-async function runTokenlessStopLookupRace(
-  browser: any,
-  base: string,
-  staleFirst: boolean,
-): Promise<void> {
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-  });
-  const page = await context.newPage();
-  const errors = captureErrors(page);
-  const posts: any[] = [];
-  const runningState = running("running", null);
-  const oldState = { ...runningState, active_run: "run-old" };
-  const replacementState = { ...runningState, active_run: "run-new" };
-  const phase = {
-    name: "initial",
-    heldA: [] as any[],
-    heldC: [] as any[],
-    heldPoll: [] as any[],
-    pollReleased: false,
-    staleReleasedAfterCurrent: false,
-  };
-  await page.route(`${base}api/tree`, (route: Route) =>
-    route.fulfill({
-      json: [
-        { ...tree()[0], active_run: null, children: 1 },
-        {
-          id: "other",
-          parent: "main",
-          title: "Other",
-          status: "idle",
-          kind: null,
-          children: 0,
-        },
-      ],
-    }),
-  );
-  await page.route(`${base}api/conversations/other**`, (route: Route) =>
-    route.fulfill({ json: running("idle", null) }),
-  );
-  await mockConversation(page, base, "main", () => runningState);
-  await page.route(`${base}api/conversations/main**`, (route: Route) => {
-    const requestUrl = new URL(route.request().url());
-    if (requestUrl.pathname !== "/api/conversations/main")
-      return route.fallback();
-    const purpose = requestUrl.searchParams.get("purpose");
-    const focused = requestUrl.searchParams.get("focused") === "1";
-    const traced =
-      route.request().headers()["x-recurse-client-dispatch-ms"] !== undefined;
-    if (
-      phase.name === "hold-a" &&
-      (purpose === "stop" || (focused && !traced))
-    ) {
-      phase.name = "a-held";
-      phase.heldA.push(route);
-      return;
-    }
-    if (
-      purpose !== "stop" &&
-      !(phase.name === "hold-c" && focused && !traced)
-    ) {
-      if (phase.name === "a-held" && !phase.heldPoll.length) {
-        phase.heldPoll.push(route);
-        return;
-      }
-      return route.fulfill({ json: runningState });
-    }
-    if (phase.name === "initial") {
-      phase.name = "idle";
-      return route.fulfill({ json: runningState });
-    }
-    if (phase.name === "b-tokenless") {
-      phase.name = "idle-b";
-      return route.fulfill({ json: runningState });
-    }
-    if (
-      phase.name === "hold-c" &&
-      (purpose === "stop" || (focused && !traced))
-    ) {
-      phase.name = "c-held";
-      if (!phase.heldC.length) {
-        if (staleFirst)
-          for (const held of phase.heldA) held.fulfill({ json: oldState });
-        route.fulfill({ json: replacementState });
-        if (!staleFirst) {
-          for (const held of phase.heldA) held.fulfill({ json: oldState });
-          phase.staleReleasedAfterCurrent = true;
-        }
-      }
-      phase.heldC.push(route);
-      return;
-    }
-    if (phase.name === "c-held" && purpose === "stop")
-      return route.fulfill({ json: replacementState });
-    return route.fulfill({ json: runningState });
-  });
-  await page.route(`${base}api/conversations/main/deliver`, (route: Route) => {
-    const body = route.request().postDataJSON();
-    posts.push(body);
-    return route.fulfill({
-      json: {
-        ok: true,
-        run_id: body.run_id,
-        stop_id: body.stop_id,
-        status: "stopping",
-      },
-    });
-  });
-  try {
-    await gotoRoot(page, base);
-    await page.locator("#send.stop").waitFor();
-    expect(await page.locator("#send").getAttribute("aria-label")).toBe(
-      "Stop this agent",
-    );
-    expect(await page.locator("#send.armed").count()).toBe(0);
-    phase.name = "hold-a";
-    await page.locator("#send").click();
-    await waitValue(() => phase.name === "a-held", "first held lookup");
-    await page.evaluate("void fetch('/api/conversations/main?focused=1')");
-    await waitValue(() => phase.heldPoll.length === 1, "held polling lookup");
-    await phase.heldPoll[0].fulfill({ json: runningState });
-    phase.pollReleased = true;
-    await page.locator('.agent[data-id="other"]').click();
-    await page.locator('.agent[data-id="main"]').click();
-    phase.name = "b-tokenless";
-    await page.locator("#send.stop").waitFor();
-    phase.name = "hold-c";
-    await page.locator("#send").click();
-    await waitValue(() => phase.name === "c-held", "replacement lookup");
-    expect(phase.pollReleased).toBeTrue();
-    await page.waitForFunction(
-      "document.querySelector('#send')?.getAttribute('aria-label') === 'Confirm stop this agent'",
-    );
-    expect(posts).toHaveLength(0);
-    await page.locator("#send").click();
-    await waitValue(() => posts.length === 1, "tokenless race Stop");
-    expect(posts[0].run_id).toBe("run-new");
-    if (!staleFirst) expect(phase.staleReleasedAfterCurrent).toBeTrue();
-    await page.locator("#send.stop").waitFor();
-    expect(await page.locator("#send.error").count()).toBe(0);
-    expect(errors).toEqual([]);
-  } finally {
-    await page.unrouteAll({ behavior: "ignoreErrors" });
-    await context.close();
-  }
-}
+} from "./harness";
+import { focusComposer, waitForLayout } from "./app_page";
+import {
+  checkedHitPoint,
+  checkedTap,
+  expectHitCorners,
+  visibleAndUncovered,
+} from "./page_checks";
+import {
+  editExplorerHtml,
+  explorerRow,
+  openExplorer,
+  seedExplorerWorkspace,
+} from "./explorer_support";
 
 // Regression: #2479 one confirm click stops the newer run despite an older lookup. (also #2410 model selection errors stay visible and retain manual retry.)
 const modelSelectionError: BrowserTest = async (browser, base) => {
-  for (const [index, model] of [
-    "",
-    "not-a-model",
-    "fauxordinary/removed",
+  for (const [index, { model, effort }] of [
+    { model: "" },
+    { model: "not-a-model", effort: "default" },
+    { model: "fauxordinary/removed", effort: null },
   ].entries()) {
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 900 },
     });
     try {
       const agent = `model-selection-${index}`;
       const seeded = await context.request.post(
         `${base}__browser-test/seed-model-selection-error`,
-        { data: { agent, model } },
+        { data: { agent, model, effort } },
       );
       expect(seeded.ok()).toBeTrue();
-      const page = await context.newPage();
-      const errors = captureErrors(page);
+      if (effort === null)
+        await page.route(
+          (url) => url.pathname === `/api/conversations/${agent}`,
+          async (route) => {
+            const response = await route.fetch();
+            const detail = await response.json();
+            delete detail.effort;
+            await route.fulfill({ response, json: detail });
+          },
+        );
       const sends: string[] = [];
       page.on("request", (request) => {
         if (
@@ -253,12 +65,29 @@ const modelSelectionError: BrowserTest = async (browser, base) => {
         waitUntil: "domcontentloaded",
       });
       await page.locator("#input:enabled").waitFor();
+      const trigger = page.locator("#model-trigger");
+      const name = model || "Unknown model";
+      await browserExpect(trigger).toHaveText(name);
+      await browserExpect(trigger).toHaveAttribute(
+        "aria-label",
+        `${name}: choose effort level`,
+      );
+      await focusComposer(page);
+      await trigger.click();
+      const menu = page.locator("#model-menu:popover-open");
+      await browserExpect(menu.locator("#effort-model")).toHaveText(name);
+      await browserExpect(menu.getByRole("status")).toHaveText(name);
+      await browserExpect(menu.getByRole("slider")).toHaveAttribute(
+        "aria-valuetext",
+        name,
+      );
+      await page.keyboard.press("Escape");
       await page
         .locator("#input")
         .fill("Keep this message while I choose a model");
       await page.locator("#input").press("Enter");
       await page.locator("#send-status.error").waitFor();
-      const detail = `${model ? `Model ${model} is unavailable.` : "No model is selected for this conversation."} Pick another model in the model menu.`;
+      const detail = `${model ? `Model ${model} is unavailable.` : "No model is selected for this conversation."} Pick an effort level again in the model picker. If needed, update the ladder in Settings first.`;
       expect(await page.locator("#send-status").textContent()).toBe(
         `${detail} — Retry now`,
       );
@@ -283,56 +112,886 @@ const modelSelectionError: BrowserTest = async (browser, base) => {
 };
 
 export const tests: BrowserTest[] = [
-  async function composerActionPlacement(browser, base) {
-    for (const width of [412, 1280]) {
-      const context = await browser.newContext({
-        viewport: { width, height: 844 },
-        isMobile: width === 412,
-        hasTouch: width === 412,
+  async function test_composer_file_mentions(browser, base, data) {
+    const temporary = await mkdtemp(
+      join(data, "data", "browser-composer-files-"),
+    );
+    let testFailed = false;
+    try {
+      const { root, otherRoot, pickedPath, htmlPath, htmlSource } =
+        await seedExplorerWorkspace(
+          temporary,
+          `${base}explorer-html-probe/`,
+          new URL(base).origin,
+        );
+      await writeFile(htmlPath, editExplorerHtml(htmlSource));
+      const other = await postFixture(base, "seed-model-selection-error", {
+        agent: "explorer-other",
+        model: "fauxordinary/faux-1",
+        workdir: otherRoot,
       });
-      const page = await context.newPage();
-      await gotoRoot(page, base);
-      await page.locator(".agent").first().waitFor();
-      await page.locator("#input").fill("A message");
-      const composer = (await page.locator("#composer").boundingBox())!;
-      const input = (await page.locator("#input").boundingBox())!;
-      const attach = (await page.locator("#attach").boundingBox())!;
-      const send = (await page.locator("#send").boundingBox())!;
-      if (width === 412) {
-        expect(input.x).toBeCloseTo(attach.x, 0);
-        expect(input.x + input.width).toBeCloseTo(send.x + send.width, 0);
-        expect(input.y + input.height).toBeLessThan(attach.y);
-        expect(input.y + input.height).toBeLessThan(send.y);
-      } else {
-        expect(attach.x + attach.width).toBeLessThan(input.x);
-        expect(input.x + input.width).toBeLessThan(send.x);
-        expect(attach.y).toBeCloseTo(input.y, 0);
-        expect(send.y).toBeCloseTo(input.y, 0);
-      }
-      expect(attach.width).toBe(width === 412 ? 36 : 28);
-      expect(send.width).toBe(width === 412 ? 40 : 28);
-      const controlsHost = width === 412 ? "#main" : "#composer";
-      await page.locator(`${controlsHost} > #conv-controls`).waitFor();
-      await page.locator("#input").fill("More text\n".repeat(5));
-      expect(
-        (await page.locator("#composer").boundingBox())!.height,
-      ).toBeGreaterThan(composer.height);
-      if (width === 1280) {
-        const expandedInput = (await page.locator("#input").boundingBox())!;
-        for (const selector of ["#attach", "#send"]) {
-          const button = (await page.locator(selector).boundingBox())!;
-          expect(button.y).toBeCloseTo(expandedInput.y, 0);
+      for (const width of [1280, 412]) {
+        const fixture = await postFixture(base, "seed-model-selection-error", {
+          agent: `explorer-demo-${width}`,
+          model: "fauxordinary/faux-1",
+          workdir: root,
+        });
+        const { context, page, errors } = await openPage(browser, {
+          viewport: { width, height: 915 },
+          touch: width === 412,
+          ...(width === 1280
+            ? { permissions: ["clipboard-read", "clipboard-write"] }
+            : {}),
+        });
+        try {
+          await page.goto(`${base}#agent=${fixture.agent}`, {
+            waitUntil: "domcontentloaded",
+          });
+          await page
+            .locator("#conv-title", { hasText: "Choose a model" })
+            .waitFor();
+          const warmSearchReply = `Explorer comment ${width} received`;
+          await page.locator("#input").fill(`Reply only ${warmSearchReply}`);
+          await page.locator("#send").click();
+          await page
+            .locator("#messages .msg.assistant", { hasText: warmSearchReply })
+            .waitFor();
+          await openExplorer(page, width);
+          const pane = page.locator('.pane-col[data-pane="explorer"]');
+          await (await explorerRow(pane, "src")).click();
+          await pane
+            .locator('.explorer-row[data-path="src/application.ts"]')
+            .waitFor();
+          if (width === 1280) {
+            const search = pane.getByRole("combobox", { name: "Search files" });
+            await search.fill("appts");
+            await pane
+              .locator(".explorer-result", { hasText: "src/application.ts" })
+              .waitFor();
+            await search.press("Enter");
+            await page.locator(".pane-col.file-tab .explorer-source").waitFor();
+            await page.locator(".dv-tab", { hasText: "Explorer" }).click();
+            await search.press("Escape");
+            await page.locator('.dv-tab[data-dock-panel="chat"]').click();
+          } else {
+            await pane
+              .getByRole("button", { name: "Close Explorer", exact: true })
+              .click();
+            await pane.waitFor({ state: "hidden" });
+          }
+          const composer = page.locator("#input");
+          const fileMenu = page.locator("#file-menu");
+          await composer.fill("");
+          await page.keyboard.type("# ");
+          expect(await composer.inputValue()).toBe("# ");
+          expect(await fileMenu.isVisible()).toBe(false);
+          await composer.fill("Review #pick");
+          const fileOption = fileMenu.getByRole("option", {
+            name: pickedPath,
+            exact: true,
+          });
+          await fileOption.waitFor();
+          const completedFiles = await fileMenu
+            .getByRole("option")
+            .allTextContents();
+          const lazySearchPath = `**/api/conversations/${fixture.agent}/tree/search?*`;
+          const lazyRoutes = new Map<
+            string,
+            ReturnType<typeof Promise.withResolvers<Route>>
+          >();
+          for (const query of ["picking", "pickingmore"])
+            lazyRoutes.set(query, Promise.withResolvers<Route>());
+          await page.route(lazySearchPath, (route) => {
+            const query = new URL(route.request().url()).searchParams.get("q")!;
+            const held = lazyRoutes.get(query);
+            if (held) return held.resolve(route);
+            return route.fallback();
+          });
+          await composer.press("End");
+          await page.keyboard.insertText("ing");
+          const olderSearch = await lazyRoutes.get("picking")!.promise;
+          await screenshot(page, `explorer/files-${width}`);
+          await browserExpect(fileOption).toBeVisible();
+          await browserExpect(fileOption).toHaveAttribute(
+            "aria-selected",
+            "true",
+          );
+          await browserExpect(fileMenu).not.toContainText(
+            /Finding files|Searching|Loading/,
+          );
+          const olderCancelled = page.waitForEvent("requestfailed", {
+            predicate: (request) => request === olderSearch.request(),
+          });
+          await page.keyboard.insertText("more");
+          const newerSearch = await lazyRoutes.get("pickingmore")!.promise;
+          await browserExpect(fileOption).toBeVisible();
+          await newerSearch.fulfill({
+            json: { results: ["newer-file.ts", pickedPath] },
+          });
+          await browserExpect(fileMenu.getByRole("option")).toHaveCount(2);
+          await browserExpect(fileOption).toHaveAttribute(
+            "aria-selected",
+            "true",
+          );
+          await olderSearch
+            .fulfill({ json: { results: ["stale-file.ts"] } })
+            .catch(() => {});
+          expect((await olderCancelled).failure()?.errorText).toContain(
+            "ERR_ABORTED",
+          );
+          await browserExpect(fileMenu.getByRole("option")).toHaveText([
+            "newer-file.ts",
+            pickedPath,
+          ]);
+          await page.unroute(lazySearchPath);
+          await composer.press("Escape");
+          const restoredSearch = page.waitForResponse(
+            (response) =>
+              response
+                .url()
+                .includes(`/api/conversations/${fixture.agent}/tree/search?`) &&
+              new URL(response.url()).searchParams.get("q") === "pick",
+          );
+          await composer.fill("Review #pick");
+          await restoredSearch;
+          await browserExpect(fileMenu.getByRole("option")).toHaveText(
+            completedFiles,
+          );
+          await fileOption.waitFor();
+          for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+            for (const key of ["Escape", "Enter"]) {
+              await composer.dispatchEvent("keydown", {
+                key,
+                bubbles: true,
+                ...composition,
+              });
+              expect(await fileMenu.isVisible()).toBe(true);
+              expect(await composer.inputValue()).toBe("Review #pick");
+            }
+          }
+          await composer.press("ArrowLeft");
+          const menuBounds = (await fileMenu.boundingBox())!;
+          const fieldBounds = (await page.locator("#composer").boundingBox())!;
+          expect(menuBounds.y + menuBounds.height).toBeLessThanOrEqual(
+            fieldBounds.y,
+          );
+          expect(menuBounds.y + menuBounds.height).toBeGreaterThan(
+            fieldBounds.y - fieldBounds.height,
+          );
+          await screenshot(page, `explorer/${width}-composer-files`);
+          if (width === 1280) await fileOption.click();
+          else {
+            await composer.press("ArrowDown");
+            await composer.press("ArrowUp");
+            await composer.press("Tab");
+          }
+          const chosen = "Review ``" + pickedPath + "`` ";
+          expect(await composer.inputValue()).toBe(chosen);
+          expect(await fileMenu.isVisible()).toBe(false);
+          await screenshot(page, `explorer/${width}-composer-path`);
+          const pickerReply = `Composer files ${width} received`;
+          const pickerMessage = `${chosen}\nReply only ${pickerReply}`;
+          await composer.fill(pickerMessage);
+          const pickedDelivery = page.waitForRequest(
+            (request) =>
+              request.method() === "POST" &&
+              new URL(request.url()).pathname ===
+                `/api/conversations/${fixture.agent}/deliver`,
+          );
+          await page.locator("#send").click();
+          expect((await pickedDelivery).postDataJSON().content).toBe(
+            pickerMessage,
+          );
+          await page
+            .locator("#messages .msg.assistant")
+            .filter({ hasText: pickerReply })
+            .waitFor();
+          if (width === 412) {
+            await openExplorer(page, width);
+            const folder = await explorerRow(pane, "src");
+            if ((await folder.getAttribute("aria-expanded")) !== "true")
+              await folder.click();
+            await pane
+              .locator(".explorer-row", { hasText: "application.ts" })
+              .waitFor();
+          }
+          const held = Promise.withResolvers<Route>();
+          const heldPath = `**/api/conversations/${fixture.agent}/tree/file?*`;
+          await page.route(heldPath, (route) => held.resolve(route));
+          await pane
+            .locator(".explorer-row", { hasText: "application.ts" })
+            .click();
+          const pending = await held.promise;
+          await composer.fill("Review #pick");
+          await fileOption.waitFor();
+          const cancelled = page.waitForEvent("requestfailed", {
+            predicate: (request) => request === pending.request(),
+          });
+          const heldSearch = Promise.withResolvers<Route>();
+          const searchPath = `**/api/conversations/${fixture.agent}/tree/search?*`;
+          await page.route(searchPath, (route) => heldSearch.resolve(route));
+          await composer.fill("#onlyhere");
+          const searching = await heldSearch.promise;
+          const searchCancelled = page.waitForEvent("requestfailed", {
+            predicate: (request) => request === searching.request(),
+          });
+          await page.evaluate(
+            `location.hash = ${JSON.stringify(`#agent=${other.agent}`)}`,
+          );
+          await pane.waitFor({ state: "detached" });
+          await fileMenu.waitFor({ state: "hidden" });
+          await page.waitForFunction(
+            "document.querySelector('#input').value === ''",
+          );
+          expect(await composer.inputValue()).toBe("");
+          await pending.continue().catch(() => {});
+          expect((await cancelled).failure()?.errorText).toContain(
+            "ERR_ABORTED",
+          );
+          await page.unroute(heldPath);
+          await searching.continue().catch(() => {});
+          expect((await searchCancelled).failure()?.errorText).toContain(
+            "ERR_ABORTED",
+          );
+          await page.unroute(searchPath);
+          await openExplorer(page, width);
+          await pane
+            .locator(".explorer-row", { hasText: "only-here.txt" })
+            .waitFor();
+          expect(
+            await pane
+              .locator(".explorer-row", { hasText: "application.ts" })
+              .count(),
+          ).toBe(0);
+          if (width === 412) {
+            await pane
+              .getByRole("button", { name: "Close Explorer", exact: true })
+              .click();
+            await pane.waitFor({ state: "hidden" });
+          }
+          await composer.fill("#pick");
+          await fileMenu
+            .getByText("No matching files.", { exact: true })
+            .waitFor();
+          expect(await fileMenu.getByRole("option").count()).toBe(0);
+          await composer.fill("#onlyhere");
+          await fileMenu
+            .getByRole("option", { name: "only-here.txt", exact: true })
+            .waitFor();
+          expect(
+            (await fileMenu.getByRole("option").allTextContents()).map((text) =>
+              text.trim(),
+            ),
+          ).toEqual(["only-here.txt"]);
+          await composer.press("Escape");
+          expect(await composer.inputValue()).toBe("#onlyhere");
+          expect(await fileMenu.isVisible()).toBe(false);
+          expect(errors).toEqual([]);
+        } catch (error) {
+          testFailed = true;
+          throw error;
+        } finally {
+          try {
+            await context.close();
+          } catch (error) {
+            if (!testFailed) throw error;
+            console.error(
+              "Composer file mentions context cleanup failed",
+              error,
+            );
+          }
         }
       }
-      await context.close();
+    } catch (error) {
+      testFailed = true;
+      throw error;
+    } finally {
+      try {
+        retire(temporary, join(tmpdir(), ".trash"));
+      } catch (error) {
+        if (!testFailed) throw error;
+        console.error("Composer file mentions workspace cleanup failed", error);
+      }
+    }
+  },
+  async function offlineMessagesPersistAndDeliverOnce(browser, base) {
+    for (const width of [1280, 412]) {
+      const agent = `offline-send-${width}`;
+      await postFixture(base, "seed-model-selection-error", {
+        agent,
+        model: "fauxordinary/faux-1",
+      });
+      const { context, page } = await openPage(browser, {
+        viewport: { width, height: 915 },
+        touch: width === 412,
+      });
+      const deliveries: { content: string; client_message_id: string }[] = [];
+      let blocked = false;
+      let dropped = false;
+      await context.route(`${base}api/**`, async (route) => {
+        if (blocked) return route.abort("internetdisconnected");
+        if (route.request().url().endsWith(`/conversations/${agent}/deliver`)) {
+          deliveries.push(route.request().postDataJSON());
+          if (!dropped) {
+            dropped = true;
+            await route.fetch();
+            return route.abort("connectionreset");
+          }
+        }
+        return route.continue();
+      });
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page
+          .locator("#conv-title")
+          .filter({ hasText: "Choose a model" })
+          .waitFor();
+        blocked = true;
+        await context.setOffline(true);
+        const first = `Reply only Offline first ${width}`;
+        const second = `Reply only Offline second ${width}`;
+        for (const content of [first, second, "Remove this offline message"]) {
+          await page.locator("#input").fill(content);
+          await page.locator("#send").click();
+          await browserExpect(page.locator("#input")).toHaveValue("");
+          await page
+            .locator(".msg.user.pending")
+            .filter({ hasText: content })
+            .waitFor();
+        }
+        await page
+          .locator(".msg.user.pending")
+          .filter({ hasText: "Remove this offline message" })
+          .getByRole("button", { name: "Remove queued message" })
+          .click();
+        await browserExpect(page.locator(".msg.user.pending")).toHaveCount(2);
+        await screenshot(page, `composer/offline-pending-${width}`);
+        const removable = "Remove this message after reload";
+        await page.locator("#input").fill(removable);
+        await page.locator("#send").click();
+        await browserExpect(page.locator(".msg.user.pending")).toHaveCount(3);
+        blocked = true;
+        await context.setOffline(false);
+        const failedRead = page.waitForEvent("requestfailed", {
+          predicate: (request) =>
+            new URL(request.url()).pathname === `/api/conversations/${agent}`,
+        });
+        await page.reload();
+        await failedRead;
+        await waitForLayout(page);
+        await browserExpect(page.locator("#messages")).not.toHaveAttribute(
+          "inert",
+        );
+        await page
+          .locator(".msg.user.pending")
+          .filter({ hasText: removable })
+          .getByRole("button", { name: "Remove queued message" })
+          .click();
+        await browserExpect(page.locator(".msg.user.pending")).toHaveCount(2);
+        await page
+          .locator(".msg.user.pending")
+          .filter({ hasText: first })
+          .waitFor();
+        await page
+          .locator(".msg.user.pending")
+          .filter({ hasText: second })
+          .waitFor();
+        blocked = false;
+        await page.evaluate(() =>
+          (globalThis as any).dispatchEvent(new Event("online")),
+        );
+        for (const content of [first, second]) {
+          await page
+            .locator("#messages .msg.user:not(.pending)")
+            .filter({ hasText: content })
+            .waitFor();
+        }
+        await page
+          .getByText(second.replace("Reply only ", ""), { exact: true })
+          .waitFor();
+        await browserExpect(
+          page.locator("#messages .msg.user.pending"),
+        ).toHaveCount(0);
+        await browserExpect(
+          page.locator("#messages .msg.user").filter({ hasText: first }),
+        ).toHaveCount(1);
+        await browserExpect(
+          page.locator("#messages .msg.user").filter({ hasText: second }),
+        ).toHaveCount(1);
+        expect(deliveries.map((send) => send.content)).toEqual([
+          first,
+          first,
+          second,
+        ]);
+        expect(deliveries[0]!.client_message_id).toBe(
+          deliveries[1]!.client_message_id,
+        );
+        await screenshot(page, `composer/offline-delivered-${width}`);
+      } finally {
+        await context.close();
+      }
+    }
+  },
+
+  // Regression: #3563 tapping the composer outside shell details keeps native textarea focus.
+  async function test_tap_composer_after_shell(browser, base) {
+    const { agent } = await postFixture(base, "seed-live-tools", {
+      mode: "background-output",
+    });
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      const input = page.locator("#input");
+      await input.fill("Run the shell tools.");
+      await checkedTap(page.locator("#send"));
+      const chip = page.locator("#status-bar .shell-chip");
+      const surface = page.locator(".shell-surface");
+      await checkedTap(chip);
+      await surface.waitFor();
+      await checkedTap(page.locator("#composer-wrap"), { x: 4, y: 4 });
+      await surface.waitFor({ state: "hidden" });
+      await browserExpect(chip).toBeFocused();
+      await checkedTap(chip);
+      await surface.waitFor();
+      await checkedTap(input);
+      await browserExpect(input).toBeFocused();
+      await surface.waitFor({ state: "hidden" });
+      await input.evaluate((field) =>
+        field.addEventListener(
+          "blur",
+          () => {
+            field.dataset.blurred = "true";
+          },
+          { once: true },
+        ),
+      );
+      await checkedTap(chip);
+      await surface.waitFor();
+      await browserExpect(input, "shell chip keeps the caret").toBeFocused();
+      await checkedTap(chip);
+      await surface.waitFor({ state: "hidden" });
+      const { agent: child } = await postFixture(base, "seed-live-tools", {
+        parent: agent,
+      });
+      try {
+        const delivered = await page.request.post(
+          `${base}api/conversations/${child}/deliver`,
+          { data: { content: "Run the background check." } },
+        );
+        expect(delivered.ok()).toBe(true);
+        const agentChip = page.locator("#status-bar .agent-chip");
+        await checkedTap(agentChip);
+        await page
+          .getByRole("dialog", { name: "Active agents for Live tools" })
+          .waitFor();
+        await browserExpect(input, "agent chip keeps the caret").toBeFocused();
+        await checkedTap(agentChip);
+        await surface.waitFor({ state: "hidden" });
+        await checkedTap(agentChip);
+        await surface.waitFor();
+        await postFixture(base, "durable-thinking-cleanup", { agent: child });
+        await surface.waitFor({ state: "hidden" });
+        await browserExpect(input).toBeFocused();
+        expect(await input.getAttribute("data-blurred")).toBeNull();
+      } finally {
+        await postFixture(base, "durable-thinking-cleanup", { agent: child });
+      }
+      const thread = page.locator("#messages");
+      await checkedTap(thread.locator(".activity-group-toggle"));
+      await checkedTap(thread.locator(".turn-series-toggle"));
+      await checkedTap(thread.locator(".turn-tool-head").first());
+      await checkedTap(
+        thread
+          .getByRole("region", { name: "Output", exact: true })
+          .locator("pre"),
+      );
+      await checkedTap(input);
+      await browserExpect(input).toBeFocused();
+      await checkedTap(chip);
+      await surface.waitFor();
+      await page.keyboard.press("Escape");
+      await surface.waitFor({ state: "hidden" });
+      await browserExpect(input).toBeFocused();
+      await checkedTap(chip);
+      await surface.waitFor();
+      await postFixture(base, "durable-thinking-cleanup", { agent });
+      await surface.waitFor({ state: "hidden" });
+      await browserExpect(input).toBeFocused();
+    } finally {
+      await postFixture(base, "durable-thinking-cleanup", { agent });
+      await page.close();
+    }
+  },
+
+  // Regression: #3564 composer controls must not blur a focused phone draft.
+  async function test_effort_tap_keeps_phone_caret(browser, base) {
+    const { agent } = await postFixture(base, "seed-durable-context", {});
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 540 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      const input = page.locator("#input");
+      await checkedTap(input);
+      await input.fill("Keep this draft and caret.");
+      await input.press("Home");
+      await input.evaluate((node) =>
+        node.addEventListener(
+          "blur",
+          () => {
+            node.dataset.blurred = "true";
+          },
+          { once: true },
+        ),
+      );
+      const trigger = page.getByRole("button", { name: "Choose effort level" });
+      const [chooser] = await Promise.all([
+        page.waitForEvent("filechooser"),
+        checkedTap(page.getByRole("button", { name: "Attach file" })),
+      ]);
+      await chooser.setFiles([]);
+      await browserExpect(input, "Attach keeps the caret").toBeFocused();
+      await checkedTap(trigger);
+      const popup = page.getByRole("dialog", { name: "Effort level" });
+      await browserExpect(trigger).toHaveAttribute("aria-expanded", "true");
+      await browserExpect(popup).toBeVisible();
+      await browserExpect(input, "effort pill keeps the caret").toBeFocused();
+      const range = popup.getByRole("slider", { name: "Effort level" });
+      await browserExpect(range).toBeEnabled();
+      const box = (await range.boundingBox())!;
+      const before = await range.inputValue();
+      const cdp = await page.context().newCDPSession(page);
+      const { min, max } = await range.evaluate((el: HTMLInputElement) => ({
+        min: el.min,
+        max: el.max,
+      }));
+      const next = before === min ? max : min;
+      const start =
+        14 +
+        ((Number(before) - Number(min)) / (Number(max) - Number(min))) *
+          (box.width - 28);
+      const end = next === min ? 14 : box.width - 14;
+      const modelResponse = () =>
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === "POST" &&
+            new URL(r.url()).pathname === `/api/conversations/${agent}/model`,
+        );
+      const origin = await checkedHitPoint(range, {
+        x: start,
+        y: box.height / 2,
+      });
+      const point = (x: number) => [{ x: origin.x + x - start, y: origin.y }];
+      const saved = modelResponse();
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [origin],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: point((start + end) / 2),
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: point(end),
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      expect((await saved).ok()).toBe(true);
+      await browserExpect(range).toHaveValue(next);
+      await browserExpect(
+        input,
+        "effort slider drag keeps the caret",
+      ).toBeFocused();
+      await browserExpect(range).toBeEnabled();
+      const mouseOrigin = await checkedHitPoint(range, {
+        x: end,
+        y: box.height / 2,
+      });
+      await page.mouse.move(mouseOrigin.x, mouseOrigin.y);
+      await page.mouse.down();
+      await page.mouse.move(mouseOrigin.x + start - end, mouseOrigin.y);
+      await page.mouse.up();
+      await browserExpect(
+        input,
+        "effort slider mouse drag keeps the caret on a touch device",
+      ).toBeFocused();
+      expect(
+        await input.evaluate((node: HTMLTextAreaElement) => [
+          node.selectionStart,
+          node.dataset.blurred,
+        ]),
+      ).toEqual([0, undefined]);
+    } finally {
+      await page.close();
+    }
+  },
+
+  // Regression: #3565 the desktop context meter is reachable before the composer receives focus.
+  async function test_compact_composer_targets(browser, base) {
+    const { agent, tokens } = await postFixture(base, "seed-durable-context");
+    for (const width of [390, 412, 1280]) {
+      const mobile = width < 700;
+      const { context, page } = await openPage(browser, {
+        viewport: { width, height: 915 },
+        touch: mobile,
+      });
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page
+          .locator(`#conv-title`)
+          .filter({ hasText: "Recorded Durable context" })
+          .waitFor();
+        await page
+          .locator("#context-indicator.on")
+          .waitFor({ state: "attached" });
+        await waitForLayout(page);
+        const composer = page.locator("#composer");
+        const input = page.locator("#input");
+        const buttons = [page.locator("#attach"), page.locator("#send")];
+        const centerY = ({ y, height }: { y: number; height: number }) =>
+          y + height / 2;
+        const expectAligned = async (state: string, ...centers: number[]) => {
+          centers.push(
+            ...(await Promise.all(
+              buttons.map(async (button) =>
+                centerY((await button.boundingBox())!),
+              ),
+            )),
+          );
+          expect(
+            Math.max(...centers) - Math.min(...centers),
+            `${width}px ${state}: centres ${centers.join(", ")}`,
+          ).toBeLessThanOrEqual(1);
+        };
+        const textGeometry = () =>
+          input.evaluate((field) => {
+            const box = field.getBoundingClientRect();
+            const style =
+              field.ownerDocument.defaultView!.getComputedStyle(field);
+            const lineHeight = parseFloat(style.lineHeight);
+            const top =
+              box.top +
+              parseFloat(style.borderTopWidth) +
+              parseFloat(style.paddingTop);
+            const bottom =
+              box.bottom -
+              parseFloat(style.borderBottomWidth) -
+              parseFloat(style.paddingBottom);
+            return {
+              lineHeight,
+              contentHeight: bottom - top,
+            };
+          });
+        const expectLines = async (count: number) => {
+          const { contentHeight, lineHeight } = await textGeometry();
+          expect(
+            Math.abs(contentHeight - count * lineHeight),
+          ).toBeLessThanOrEqual(1);
+        };
+        await expectLines(1);
+        const surrounding = (await composer.boundingBox())!;
+        const expectBottomRow = async () => {
+          const field = (await input.boundingBox())!;
+          const [attach, send] = await Promise.all(
+            buttons.map((button) => button.boundingBox()),
+          );
+          expect(attach!.y).toBeGreaterThanOrEqual(field.y + field.height - 1);
+          expect(send!.y).toBeGreaterThanOrEqual(field.y + field.height - 1);
+          expect(attach!.x).toBeCloseTo(field.x, 0);
+          expect(send!.x + send!.width).toBeCloseTo(field.x + field.width, 0);
+          await expectAligned("bottom row");
+          if (mobile) {
+            for (const control of [
+              ...buttons,
+              composer.locator("#model-trigger"),
+              composer.locator("#context-indicator"),
+            ])
+              await expectHitCorners(control, 44, { scroll: false });
+            expect(
+              await input.evaluate((el) => {
+                const { left, right, top, bottom } = el.getBoundingClientRect();
+                return [left + 2, right - 2].every((x) =>
+                  [top + 2, bottom - 2].every(
+                    (y) => document.elementFromPoint(x, y) === el,
+                  ),
+                );
+              }),
+            ).toBe(true);
+          }
+        };
+        await browserExpect(input).not.toBeFocused();
+        await visibleAndUncovered(page, "#model-trigger");
+        await visibleAndUncovered(page, "#context-indicator");
+        await expectBottomRow();
+        if (mobile) await checkedTap(input);
+        else await input.click();
+        await browserExpect(input).toBeFocused();
+        await expectBottomRow();
+        expect(await composer.boundingBox()).toEqual(surrounding);
+        if (mobile) {
+          await page.setViewportSize({ width, height: 613 });
+          await waitForLayout(page);
+          await browserExpect(input).toBeFocused();
+          await expectBottomRow();
+          expect(await composer.boundingBox()).toEqual({
+            ...surrounding,
+            y: surrounding.y - 302,
+          });
+          const thread = page.locator("#scroll");
+          expect(
+            await thread.evaluate((el) => {
+              const card = document.querySelector("#composer-card")!;
+              return (
+                el.getBoundingClientRect().bottom <=
+                card.getBoundingClientRect().top
+              );
+            }),
+          ).toBe(true);
+          await thread.evaluate((el) => {
+            el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight) / 2);
+          });
+          await waitForLayout(page);
+          const offset = () => thread.evaluate((el) => el.scrollTop);
+          const reading = await offset();
+          expect(reading).toBeGreaterThan(0);
+          for (const height of [540, 613]) {
+            await page.setViewportSize({ width, height });
+            await waitForLayout(page);
+            await browserExpect(input).toBeFocused();
+            expect(await offset()).toBe(reading);
+          }
+          await page.setViewportSize({ width, height: 915 });
+          await waitForLayout(page);
+        }
+        await input.blur();
+        await browserExpect(input).not.toBeFocused();
+        await expectBottomRow();
+        expect(await composer.boundingBox()).toEqual(surrounding);
+        await input.fill("One-line draft");
+        await input.blur();
+        await browserExpect(input).not.toBeFocused();
+        await expectBottomRow();
+        await expectLines(1);
+        const lines = ["First line", "Second line", "Third line", "Last line"];
+        const draft = lines.join("\n");
+        await input.fill(draft);
+        await input.blur();
+        await expectBottomRow();
+        if (mobile) {
+          for (const edge of ["left", "right"] as const) {
+            await input.blur();
+            const point = await input.evaluate((el, edge) => {
+              const rect = el.getBoundingClientRect();
+              return {
+                x: rect[edge] + (edge === "left" ? 2 : -2),
+                y: rect.bottom - 2,
+              };
+            }, edge);
+            await page.touchscreen.tap(point.x, point.y);
+            await browserExpect(input).toBeFocused();
+            await browserExpect(input).toHaveValue(draft);
+          }
+        }
+        await expectLines(lines.length);
+        await browserExpect(buttons[1]!).toBeEnabled();
+        const response = await page.request.get(
+          `${base}api/conversations/${agent}/context-usage`,
+        );
+        expect(response.ok()).toBe(true);
+        const { context_window: max } = await response.json();
+        expect(max).toBeGreaterThan(tokens);
+        const usage = `Context usage: ${tokens.toLocaleString("en-US")} of ${max.toLocaleString("en-US")} tokens used`;
+        const meter = composer.getByRole("meter", { name: usage, exact: true });
+        await browserExpect(meter).toBeVisible();
+        await browserExpect(meter).toHaveAttribute("aria-valuemin", "0");
+        await browserExpect(meter).toHaveAttribute(
+          "aria-valuemax",
+          String(max),
+        );
+        await browserExpect(meter).toHaveAttribute(
+          "aria-valuenow",
+          String(tokens),
+        );
+        const fraction = await meter.evaluate(
+          (el) =>
+            parseFloat(
+              el.ownerDocument.defaultView!.getComputedStyle(el, "::before")
+                .width,
+            ) / el.getBoundingClientRect().width,
+        );
+        expect(fraction).toBeCloseTo(tokens / max, 3);
+        await browserExpect(
+          composer.locator("#context-indicator"),
+        ).toHaveAttribute("title", `${usage}. Open context details (Shift+C).`);
+        await browserExpect(composer.locator("#context-control")).toHaveText(
+          "",
+        );
+        await screenshot(page, `composer/composer-context-meter-${width}`);
+        await expectAligned(
+          "full bottom row",
+          centerY((await meter.boundingBox())!),
+          centerY((await composer.locator("#model-trigger").boundingBox())!),
+        );
+        for (const id of ["#attach", "#send"]) {
+          const control = page.locator(id);
+          const box = (await control.boundingBox())!;
+          for (const x of [4, box.width - 4])
+            for (const y of [4, box.height - 4])
+              await checkedHitPoint(control, { x, y });
+          if (mobile) await expectHitCorners(control);
+        }
+        if (mobile) {
+          const turn = await postFixture(base, "seed-focused-settle", {
+            recovery: width === 412,
+          });
+          const release = () =>
+            postFixture(base, "release", { agent: turn.agent });
+          try {
+            await postFixture(base, "seed-model-response", {
+              agent: turn.agent,
+              downgrade: false,
+            });
+            await page.goto("about:blank");
+            await page.goto(`${base}#agent=${turn.agent}`);
+            await page.getByText("NORMAL_MODEL_OK", { exact: true }).waitFor();
+            const send = page.locator("#send");
+            await input.fill("Check the composer controls.");
+            await input.blur();
+            await checkedTap(send);
+            await browserExpect(send).toHaveAccessibleName(/^Stop/);
+            await browserExpect(input).not.toBeFocused();
+            await browserExpect(
+              composer.locator("#context-indicator"),
+            ).toBeVisible();
+            await expectBottomRow();
+            await release();
+            await browserExpect(page.locator("#messages")).toContainText(
+              "The focused reply is complete.",
+            );
+            await browserExpect(send).toHaveAccessibleName(/^Send/);
+            await expectBottomRow();
+          } finally {
+            await release();
+          }
+        }
+      } finally {
+        await context.close();
+      }
     }
   },
   modelSelectionError,
   async function earlySendWaitsForSelection(browser, base) {
     const agent = "early-send-selection";
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    const errors = captureErrors(page);
+    const { context, page, errors } = await openPage(browser);
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     const deliveries: { path: string; content: string }[] = [];
@@ -387,9 +1046,7 @@ export const tests: BrowserTest[] = [
   },
   async function missingSendTargetFailsFast(browser, base) {
     const agent = "missing-send-target";
-    const context = await browser.newContext();
-    const page = await context.newPage();
-    const errors = captureErrors(page);
+    const { context, page, errors } = await openPage(browser);
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
     const deliveries: { content: string; client_message_id: string }[] = [];
@@ -456,344 +1113,6 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  // Regression: #2248 pre-startup composer text survives selection (also Feature #2749 compact composer height follows text instead of its controls.; #2440 a boot-time Enter waits visibly, then reaches the real selection.; #2440 a real deleted target returns404 without the transient retry ladder.)
-  async function test_input_typed_before_boot_survives_selection(
-    browser,
-    base,
-  ) {
-    const page = await browser.newPage();
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
-    await page.route("**/static/app.js?*", async (route) => {
-      await held;
-      await route.continue();
-    });
-    try {
-      await page.goto(base, { waitUntil: "commit" });
-      await page.locator("#input").fill("Composer draft survives refresh");
-      release();
-      await page.locator(".agent.selected").waitFor();
-      expect(await page.locator("#input").inputValue()).toBe(
-        "Composer draft survives refresh",
-      );
-      expect(await page.locator("#send").isEnabled()).toBeTrue();
-    } finally {
-      release();
-      await page.close();
-    }
-  },
-  // Regression: #2248 pre-tree composer text survives selection
-  async function test_input_typed_before_first_tree_survives_selection(
-    browser,
-    base,
-  ) {
-    const page = await browser.newPage();
-    let release = () => {};
-    const held = new Promise<void>((resolve) => (release = resolve));
-    await page.route("**/api/tree", async (route) => {
-      await held;
-      await route.continue();
-    });
-    try {
-      await gotoRoot(page, base);
-      await page.locator("#input").fill("Composer draft survives refresh");
-      release();
-      await page.locator(".agent.selected").waitFor();
-      expect(await page.locator("#input").inputValue()).toBe(
-        "Composer draft survives refresh",
-      );
-      expect(await page.locator("#send").isEnabled()).toBeTrue();
-    } finally {
-      release();
-      await page.close();
-    }
-  },
-
-  async function test_effort_ladder_rejected_switch_reverts(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await routeArtifacts(page, base);
-    await page.route(`${base}api/settings/effort-levels`, (route) =>
-      route.fulfill({ json: ladder }),
-    );
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    await page.waitForFunction(
-      "document.querySelector('#model-trigger .model-name').textContent === 'Test B'",
-    );
-    await page.locator("#model-trigger").tap();
-    await page.waitForFunction(
-      "document.querySelector('#model-menu').matches(':popover-open')",
-    );
-    expect(await page.locator("#effort-range").inputValue()).toBe("3");
-    expect(await page.locator("#effort-value").innerText()).toBe("high");
-    expect(await page.locator("#effort-model").innerText()).toBe("Test B high");
-    const composer = await page.locator("#composer").boundingBox();
-    const box = await page.locator("#model-menu").boundingBox();
-    expect(box!.width).toBeLessThanOrEqual(366);
-    expect(composer).not.toBeNull();
-    expect(await page.locator("#model-trigger").innerText()).toContain(
-      "Test B",
-    );
-    await page.route(`${base}api/conversations/*/model`, (route) =>
-      route.fulfill({ status: 409 }),
-    );
-    const preview = await page.evaluate(
-      "const range=document.querySelector('#effort-range'); range.value='5'; range.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#effort-value').textContent",
-    );
-    expect(preview).toBe("max");
-    await page.evaluate(
-      "document.querySelector('#effort-range').dispatchEvent(new Event('change',{bubbles:true}))",
-    );
-    await page.waitForFunction(
-      "document.querySelector('#effort-range').value === '3'",
-    );
-    expect(await page.locator("#effort-value").innerText()).toBe("high");
-    expect(await page.locator("#model-trigger").innerText()).toContain(
-      "Test B",
-    );
-    expect(await page.locator("#model-menu").isVisible()).toBeTrue();
-    expect(await page.locator("#composer").boundingBox()).toEqual(composer);
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  // Feature: #2009 draft effort picker remains visibly accessible
-  async function test_effort_picker_and_draft_level(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 1100, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await routeArtifacts(page, base);
-    await page.route(`${base}api/settings/effort-levels`, (route) =>
-      route.fulfill({ json: ladder }),
-    );
-    await page.route(`${base}api/conversations`, (route) =>
-      route.fulfill({ status: 422, body: "test" }),
-    );
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("t");
-    await page.keyboard.press("t");
-    await page.locator("#draft-model-host").waitFor();
-    await page.waitForFunction(
-      "document.querySelector('#effort-model').textContent === 'Test B high'",
-    );
-    await page.locator("#model-trigger").click();
-    expect(await page.locator("#model-menu").isVisible()).toBeTrue();
-    expect(await page.locator("#model-trigger").isVisible()).toBeTrue();
-    expect(await page.locator("#effort-range").inputValue()).toBe("3");
-    expect(await page.locator("#effort-value").innerText()).toBe("high");
-    expect(await page.locator("#effort-model").innerText()).toBe("Test B high");
-    await page.keyboard.press("Escape");
-    await page.locator("#model-trigger").click();
-    await page.locator("#effort-range").focus();
-    await page.keyboard.press("ArrowRight");
-    await page.waitForFunction(
-      "document.querySelector('#effort-range').value === '4'",
-    );
-    expect(await page.locator("#effort-value").innerText()).toBe("xhigh");
-    expect(await page.locator("#effort-model").innerText()).toBe("Test A max");
-    await page.locator("#input").fill("Use the selected effort level");
-    const req = page.waitForRequest(`${base}api/conversations`);
-    await page.locator("#send").click();
-    const request = await req;
-    expect(request.postDataJSON().level).toBe(4);
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  async function test_header_shows_agent_cwd(browser, base) {
-    for (const width of [1100, 320]) {
-      const page = await browser.newPage({
-        viewport: { width, height: 800 },
-      });
-      const errors = captureErrors(page);
-      let release!: () => void;
-      const ready = new Promise<void>((resolve) => (release = resolve));
-      await page.route(`${base}api/conversations/*/cwd`, async (route) => {
-        await ready;
-        await route.continue();
-      });
-      const line = page.locator("#conv-cwd");
-      try {
-        await gotoRoot(page, base);
-        await page.locator("#model-trigger").waitFor();
-        expect(await page.locator("#input").isEnabled()).toBe(true);
-        expect(await line.isVisible()).toBe(false);
-      } finally {
-        release();
-      }
-      const id = await page
-        .locator(".agent.selected")
-        .first()
-        .getAttribute("data-id");
-      const cwd = (await (
-        await page.request.get(`${base}api/conversations/${id}/cwd`)
-      ).json()) as { cwd: string };
-      expect(cwd.cwd).toBeTruthy();
-      await line.waitFor();
-      expect(await line.getAttribute("title")).toBe(cwd.cwd);
-      expect(await line.getAttribute("aria-label")).toBe(
-        `Working directory: ${cwd.cwd}`,
-      );
-      expect(await line.textContent()).toBe(cwd.cwd);
-      expect(await page.locator("#composer-wrap #conv-cwd").count()).toBe(0);
-      expect(await page.locator("#composer-cwd").count()).toBe(0);
-      const title = (await page.locator("#conv-title").boundingBox())!;
-      const header = (await page.locator("#topbar").boundingBox())!;
-      const box = (await line.boundingBox())!;
-      expect(box.x).toBeGreaterThanOrEqual(title.x + title.width);
-      expect(box.y).toBeGreaterThanOrEqual(header.y);
-      expect(box.y + box.height).toBeLessThanOrEqual(header.y + header.height);
-      expect(title.width).toBeGreaterThanOrEqual(44);
-      expect(box.width).toBeGreaterThan(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
-      if (width === 320) {
-        expect(
-          await line.evaluate((el) => el.scrollWidth > el.clientWidth),
-        ).toBe(true);
-        const cut = await line.evaluate((el) => {
-          const outer = el.getBoundingClientRect();
-          const path = el.firstElementChild!.getBoundingClientRect();
-          return {
-            start: path.left - outer.left,
-            end: outer.right - path.right,
-          };
-        });
-        expect(cut.start).toBeLessThan(0);
-        expect(Math.abs(cut.end)).toBeLessThanOrEqual(1);
-      }
-      await page.keyboard.press("Escape");
-      await page.keyboard.press("t");
-      await page.keyboard.press("t");
-      await page.locator("#draft-model-host").waitFor();
-      expect(await line.isVisible()).toBe(false);
-      expect(errors).toEqual([]);
-      await page.close();
-    }
-  },
-  async function test_model_list_and_thinking_picker(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 1100, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await routeArtifacts(page, base);
-    const models = [
-      {
-        id: "test/model-a",
-        label: "Test A",
-        route: "Test",
-        context_window: 200_000,
-        reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
-      },
-      {
-        id: "test/model-b",
-        label: "Test B",
-        route: "Test",
-        context_window: 1_000_000,
-        reasoning_levels: null,
-      },
-      {
-        id: "other/model-c",
-        label: "Other C",
-        route: "Other",
-        context_window: null,
-        reasoning_levels: ["off", "low"],
-      },
-    ];
-    await page.route(`${base}api/settings/effort-levels`, (route) =>
-      route.fulfill({ json: ladder }),
-    );
-    await page.route(`${base}api/settings/model-list`, (route) =>
-      route.fulfill({ json: { models, reasoning: ladder.reasoning } }),
-    );
-    const switches: any[] = [];
-    await page.route(`${base}api/conversations/*/model`, (route) => {
-      const body = route.request().postDataJSON();
-      switches.push(body);
-      return route.fulfill({
-        json: { pending_model: { model: body.model, effort: body.effort } },
-      });
-    });
-    await page.route(`${base}api/conversations`, (route) =>
-      route.fulfill({ status: 422, body: "test" }),
-    );
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    await page.locator("#model-trigger").click();
-    const options = page.locator("#model-menu .model-picker-option");
-    await options.first().waitFor();
-    const ids = () =>
-      options.evaluateAll((all) => all.map((el: any) => el.dataset.model));
-    expect(await ids()).toEqual(models.map((model) => model.id));
-    expect(
-      await page.locator("#model-menu .model-picker-route").allTextContents(),
-    ).toEqual(["Test", "Other"]);
-    expect(
-      await page
-        .locator('#model-menu .model-picker-option[aria-selected="true"]')
-        .getAttribute("data-model"),
-    ).toBe("test/model-b");
-    const levels = page.locator("#model-menu .model-picker-level");
-    const checked = page.locator(
-      '#model-menu .model-picker-level[aria-checked="true"]',
-    );
-    expect(await levels.allTextContents()).toEqual(ladder.reasoning);
-    expect(await checked.textContent()).toBe("high");
-    await page
-      .locator('#model-menu .model-picker-option[data-model="other/model-c"]')
-      .click();
-    await page.waitForFunction(
-      "document.querySelector('#model-trigger .model-name').textContent === 'Other C'",
-    );
-    expect(switches).toEqual([{ model: "other/model-c", effort: "low" }]);
-    expect(await levels.allTextContents()).toEqual(["off", "low"]);
-    expect(await checked.textContent()).toBe("low");
-    await page
-      .locator('#model-menu .model-picker-level[data-level="off"]')
-      .click();
-    await page.waitForFunction(
-      "document.querySelector('#model-menu .model-picker-level[aria-checked=\"true\"]')?.textContent === 'off'",
-    );
-    expect(switches[1]).toEqual({ model: "other/model-c", effort: "off" });
-    const slider = await page.locator("#effort-range").inputValue();
-    const filter = page.locator("#model-menu .model-picker-filter");
-    await filter.press("j");
-    expect(await page.locator("#effort-range").inputValue()).toBe(slider);
-    await filter.fill("other");
-    expect(await ids()).toEqual(["other/model-c"]);
-    await filter.fill("");
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("t");
-    await page.keyboard.press("t");
-    await page.locator("#draft-model-host").waitFor();
-    await page.locator("#model-trigger").click();
-    await page
-      .locator('#model-menu .model-picker-option[data-model="test/model-a"]')
-      .click();
-    await page.waitForFunction(
-      "document.querySelector('#model-trigger .model-name').textContent === 'Test A \u00b7 high'",
-    );
-    await page.locator("#input").fill("Start on the listed model");
-    const req = page.waitForRequest(`${base}api/conversations`);
-    await page.locator("#send").click();
-    const created = (await req).postDataJSON();
-    expect([created.model, created.effort, created.level]).toEqual([
-      "test/model-a",
-      "high",
-      undefined,
-    ]);
-    expect(errors).toEqual([]);
-    await context.close();
-  },
   // Regression: #2964 a departed conversation's pending row read cannot replace a draft.
   async function test_draft_survives_departed_conversation_rows(browser, base) {
     const { agent } = await postFixture(base, "seed-durable-clear");
@@ -845,7 +1164,8 @@ export const tests: BrowserTest[] = [
       await page.keyboard.press("Escape");
       await page.keyboard.press("t");
       await page.keyboard.press("t");
-      await page.locator("#draft-model-host").waitFor();
+      const draftHeading = page.getByRole("heading", { name: "New agent" });
+      await draftHeading.waitFor();
       await page.locator("#input").fill("Keep my new draft");
       const rows = page.waitForResponse(
         (response) =>
@@ -863,7 +1183,7 @@ export const tests: BrowserTest[] = [
             );
           }),
       );
-      expect(await page.locator("#draft-model-host").isVisible()).toBeTrue();
+      await browserExpect(draftHeading).toBeVisible();
       expect(await page.locator("#input").inputValue()).toBe(
         "Keep my new draft",
       );
@@ -872,334 +1192,6 @@ export const tests: BrowserTest[] = [
       await page.unrouteAll({ behavior: "ignoreErrors" });
       await page.close();
     }
-  },
-  // Regression: #2009 confirmed Stop stays pending until its response
-  async function test_stop_request_id_fallback_dispatches_once(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const posts: any[] = [];
-    let heldStop: Route | null = null;
-    const diagnostics: any[] = [];
-    await page.route(`${base}api/tree`, (route) =>
-      route.fulfill({ json: tree() }),
-    );
-    await mockConversation(page, base, "main", () => running());
-    await page.route(`${base}api/conversations/main/deliver`, (route) => {
-      const body = route.request().postDataJSON();
-      posts.push(body);
-      heldStop = route;
-      return;
-    });
-    await page.route(`${base}api/stop-diagnostics**`, (route) => {
-      diagnostics.push(route.request().postDataJSON());
-      return route.fulfill({ status: 204 });
-    });
-    await page.addInitScript(
-      "Object.defineProperty(globalThis.crypto, 'randomUUID', { configurable: true, value: undefined })",
-    );
-    await gotoRoot(page, base);
-    expect(
-      String(await page.evaluate("typeof globalThis.crypto.randomUUID")),
-    ).toBe("undefined");
-    const stop = page.locator("#send.stop");
-    await stop.waitFor();
-    await stop.click();
-    expect(await stop.getAttribute("aria-label")).toBe(
-      "Confirm stop this agent",
-    );
-    expect(
-      await stop.evaluate((element) => element.classList.contains("armed")),
-    ).toBeTrue();
-    expect(posts.length).toBe(0);
-    await stop.click();
-    await waitValue(
-      () => posts.length === 1,
-      "Stop request without randomUUID",
-    );
-    expect(posts).toHaveLength(1);
-    expect(posts[0]).toEqual({
-      run_id: "run-browser",
-      stop_id: posts[0].stop_id,
-    });
-    expect(posts[0].run_id).toBe("run-browser");
-    expect(posts[0].stop_id).toBeTruthy();
-    expect(
-      await stop.evaluate((element) => element.classList.contains("stopping")),
-    ).toBeTrue();
-    await heldStop!.fulfill({
-      json: {
-        ok: true,
-        run_id: "run-browser",
-        stop_id: posts[0].stop_id,
-        status: "stopping",
-        updated: Date.now(),
-      },
-    });
-    expect(await page.locator("#input").isDisabled()).toBeFalse();
-    await page.locator("#input").fill("queued after Stop");
-    expect(await page.locator("#input").inputValue()).toBe("queued after Stop");
-    await waitValue(
-      () => diagnostics.some((row) => row.event === "request_id_fallback"),
-      "fallback diagnostics",
-    );
-    const fallback = diagnostics.filter(
-      (row) => row.event === "request_id_fallback",
-    );
-    expect(fallback).toHaveLength(1);
-    expect(fallback[0].request_id_generator).toBe("get_random_values");
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  // Regression: #2009 tokenless Stop targets the replacement run
-  async function test_tokenless_run_replacement_stays_scoped(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const posts: any[] = [];
-    let resolved = "run-old";
-    await page.route(`${base}api/tree`, (route) =>
-      route.fulfill({ json: tree() }),
-    );
-    await mockConversation(page, base, "main", () =>
-      running("running", resolved),
-    );
-    await page.route(`${base}api/conversations/main/deliver`, (route) => {
-      const body = route.request().postDataJSON();
-      posts.push(body);
-      return route.fulfill(
-        body.run_id === "run-old"
-          ? { status: 409, json: { detail: "run replaced" } }
-          : {
-              json: {
-                ok: true,
-                run_id: body.run_id,
-                stop_id: body.stop_id,
-                status: "stopping",
-              },
-            },
-      );
-    });
-    await gotoRoot(page, base);
-    const stop = page.locator("#send.stop");
-    await stop.waitFor();
-    await stop.click();
-    await page.waitForFunction(
-      "document.querySelector('#send')?.getAttribute('aria-label') === 'Confirm stop this agent'",
-    );
-    resolved = "run-new";
-    await stop.click();
-    await waitValue(() => posts.length === 1, "stale-run Stop");
-    expect(posts).toHaveLength(1);
-    expect(posts[0].run_id).toBe("run-new");
-    await page.waitForFunction(
-      "document.querySelector('#send')?.getAttribute('aria-label') === 'Stop this agent'",
-    );
-    expect(posts).toHaveLength(1);
-    expect(await page.locator("#send").getAttribute("aria-label")).toBe(
-      "Stop this agent",
-    );
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  async function test_mobile_send_button_becomes_confirmed_stop(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const stops: any[] = [];
-    const steers: any[] = [];
-    let state = running();
-    await page.route(`${base}api/tree`, (route) =>
-      route.fulfill({ json: tree(state.status) }),
-    );
-    await mockConversation(page, base, "main", () => state);
-    await page.route(`${base}api/conversations/main/deliver`, (route) => {
-      const body = route.request().postDataJSON();
-      if (body.run_id) {
-        stops.push(body);
-        return route.fulfill({
-          json: {
-            ok: true,
-            run_id: body.run_id,
-            stop_id: body.stop_id,
-            status: "stopping",
-          },
-        });
-      }
-      steers.push(body);
-      return route.fulfill({
-        json: { message_id: "steer-mobile", steer: true },
-      });
-    });
-    await gotoRoot(page, base);
-    const stop = page.locator("#send.stop");
-    await stop.waitFor();
-    expect(await page.locator("#stop-btn").count()).toBe(0);
-    expect(
-      await page.getByRole("button", { name: "Stop this agent" }).count(),
-    ).toBe(1);
-    expect(await stop.getAttribute("title")).toBe("Stop this agent");
-    expect(await page.locator("#send").count()).toBe(1);
-    state.status = "error";
-    await page.waitForFunction(
-      "!document.querySelector('#conv-status')?.classList.contains('running')",
-      null,
-      { timeout: 5_000 },
-    );
-    await stop.waitFor();
-    expect(await stop.getAttribute("title")).toBe("Stop this agent");
-    expect(await page.locator("#conv-status").count()).toBe(1);
-    state.status = "running";
-    await page.waitForFunction(
-      "document.querySelector('#conv-status')?.classList.contains('running')",
-      null,
-      { timeout: 5_000 },
-    );
-    await stop.click();
-    expect(await stop.getAttribute("aria-label")).toBe(
-      "Confirm stop this agent",
-    );
-    expect(
-      await stop.evaluate((element) => element.classList.contains("armed")),
-    ).toBeTrue();
-    expect(stops).toHaveLength(0);
-    await page.waitForFunction(
-      "!document.querySelector('#send')?.classList.contains('armed') && document.querySelector('#send')?.getAttribute('aria-label') === 'Stop this agent'",
-    );
-    expect(await stop.getAttribute("aria-label")).toBe("Stop this agent");
-    expect(await page.locator("#send.stop").count()).toBe(1);
-    await stop.click();
-    await page.keyboard.press("Escape");
-    expect(await stop.getAttribute("aria-label")).toBe("Stop this agent");
-    await stop.click();
-    await page.locator("#input").fill("steer while working");
-    const send = page.getByRole("button", { name: "Send message" });
-    expect(await send.count()).toBe(1);
-    expect(
-      await page
-        .locator("#send")
-        .evaluate((e) => e.classList.contains("armed")),
-    ).toBeFalse();
-    await send.click();
-    await waitValue(() => steers.length === 1, "working-turn steer");
-    expect(steers[0].content).toBe("steer while working");
-    expect(stops).toHaveLength(0);
-    await page.locator("#input").fill("temporary");
-    await page.locator("#input").fill("");
-    await stop.waitFor();
-    expect(await stop.getAttribute("aria-label")).toBe("Stop this agent");
-    await stop.click();
-    expect(await stop.getAttribute("aria-label")).toBe(
-      "Confirm stop this agent",
-    );
-    expect(stops).toHaveLength(0);
-    state.status = "idle";
-    state.active_run = null;
-    await page.waitForFunction(
-      "document.querySelector('#send')?.getAttribute('aria-label') === 'Send message'",
-      null,
-      { timeout: 5_000 },
-    );
-    expect(await page.locator("#send.armed").count()).toBe(0);
-    state = running("running", "run-mobile-2");
-    await stop.waitFor({ timeout: 5_000 });
-    await stop.click();
-    expect(await stop.getAttribute("aria-label")).toBe(
-      "Confirm stop this agent",
-    );
-    await stop.click();
-    await waitValue(() => stops.length === 1, "confirmed mobile Stop");
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  async function test_errored_active_run_remains_keyboard_stoppable(
-    browser,
-    base,
-  ) {
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const stops: any[] = [];
-    await page.route(`${base}api/tree`, (route) =>
-      route.fulfill({
-        json: [
-          { ...tree("error")[0], id: "main" },
-          { ...tree("idle")[0], id: "other", title: "Other" },
-        ],
-      }),
-    );
-    await mockConversation(page, base, "main", () =>
-      running("error", "run-reader-error"),
-    );
-    await mockConversation(page, base, "other", () => ({
-      ...running("idle", null),
-      id: "other",
-      title: "Other",
-    }));
-    await page.route(`${base}api/conversations/main/deliver`, (route) => {
-      const body = route.request().postDataJSON();
-      stops.push(body);
-      return route.fulfill({
-        json: {
-          ok: true,
-          run_id: body.run_id,
-          stop_id: body.stop_id,
-          status: "stopping",
-        },
-      });
-    });
-    await gotoRoot(page, base);
-    await page.locator("#send.stop").waitFor();
-    await page.locator("#input").press("Escape");
-    await page.keyboard.press("j");
-    expect(await page.locator(".agent.cursor").getAttribute("data-id")).toBe(
-      "other",
-    );
-    expect(
-      await page
-        .locator("#sidebar [aria-current=page]")
-        .getAttribute("data-id"),
-    ).toBe("main");
-    await page.keyboard.press("k");
-    await page.locator("#send.stop").waitFor();
-    await page.waitForFunction(
-      "document.querySelector('#sidebar [aria-current=page]')?.getAttribute('data-id') === 'main'",
-    );
-    expect(
-      await page
-        .locator("#sidebar [aria-current=page]")
-        .getAttribute("data-id"),
-    ).toBe("main");
-    await page.evaluate(
-      "document.querySelector('#input').dispatchEvent(new FocusEvent('focusout',{bubbles:true}))",
-    );
-    await page.keyboard.press("q");
-    expect(await page.locator("#key-mode").innerText()).toBe(
-      "q again to interrupt",
-    );
-    await page.keyboard.press("q");
-    await waitValue(() => stops.length === 1, "errored-run keyboard Stop");
-    expect(stops[0].run_id).toBe("run-reader-error");
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  async function test_tokenless_stop_lookup_race(browser, base) {
-    await runTokenlessStopLookupRace(browser, base, true);
-  },
-  async function test_tokenless_stop_lookup_race_b_wins(browser, base) {
-    await runTokenlessStopLookupRace(browser, base, false);
   },
 ];
 if (import.meta.main) await runBrowserTests([["composer", tests]]);

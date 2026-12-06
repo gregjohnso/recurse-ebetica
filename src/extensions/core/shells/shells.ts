@@ -1,7 +1,7 @@
 // Shell tasks use only agent env/private overrides. Checkpoint notices before
 // idempotent submission; retain ownership until groups are proven gone.
 // Recovery verifies identities (see its setsid limit). Run abort stops only
-// foreground; background abort/Stop processes stop tasks.
+// foreground; background abort/Stop processes stop tasks. ShellHandoff steps.
 
 import { Type } from "typebox";
 import { randomUUID } from "node:crypto";
@@ -12,7 +12,7 @@ import {
   procIds,
   procText,
 } from "../../../utils/process_table.ts";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import {} from "@earendil-works/pi-ai";
 import {
   type ConversationId,
@@ -27,8 +27,12 @@ import {
   type JsonObject,
   type TaskId,
   type TaskRuntime,
+  type ToolExecutionApi,
   type ToolExecutionResult,
+  type ToolRegistration,
+  UsageDoc,
 } from "@earendil-works/pi-durable";
+import { RecurseUsageDoc } from "../context/durable-compaction.ts";
 import { delayMsForStep, fmtWait } from "./backoff.ts";
 import { fileSize, readRange } from "./fileio.ts";
 import {
@@ -40,16 +44,23 @@ import {
   type Shell,
   type ShellConfig,
   ShellRegistry,
-  TOOL_CALL_ID_ENV,
 } from "./registry.ts";
+import { TOOL_CALL_ID_ENV } from "./launch.ts";
 import { RegistryStore } from "./persist.ts";
+import { modelStep } from "../../../utils";
 import { middleElide } from "./status.ts";
+import {
+  createScripts,
+  SCRIPT_TASK,
+  type ScriptInput,
+  scriptLabel,
+} from "./scripts.ts";
 
 export const SHELL_TASK = "recurse.shell";
 /** The tool-task memo holding a bash call's launch id. */
 const LAUNCH_MEMO = "recurse.shell";
 // Call launch id inherited by every shell descendant.
-export const LAUNCH_ENV = "RECURSE_SHELL_LAUNCH";
+const LAUNCH_ENV = "RECURSE_SHELL_LAUNCH";
 
 // Call-specific launch and publish ownership ids. The launch's 32 hex digits
 // form a stable, unique run id across resume.
@@ -77,7 +88,7 @@ export type ShellGroup = {
   boot_id: string | null;
 };
 
-export type DurableShellScope = {
+type DurableShellScope = {
   /** Stable per Recurse conversation; one registry per key. */
   key: string;
   cwd: string;
@@ -98,6 +109,8 @@ export type ShellsOptions = {
   stopGroup(group: ShellGroup): Promise<boolean>;
   monitor?: Partial<MonitorWakeConfig>;
   report?(error: unknown): void;
+  /** The codemode tool background scripts run. */
+  script?(): ToolRegistration | undefined;
 };
 
 type Ownership = {
@@ -141,7 +154,7 @@ type Watch = {
   shell: Shell;
   exit?: string;
   monitor?: MonitorWakeCoalescer;
-  batches: { id: string; message: string }[];
+  batches: { id: string; message: string; chatty: boolean }[];
   wake?: () => void;
   // Wait timeout step; move the next still-running notice one step later.
   waitStep?: number;
@@ -227,6 +240,28 @@ function ownershipOf(shell: Shell): Ownership | undefined {
 function inactivityMs(seconds: number | undefined, fallbackMs: number): number {
   if (seconds === 0) return 0;
   return Math.max(0, (seconds ?? fallbackMs / 1000) * 1000);
+}
+
+/** Conversation growth so far: new input, cache-write and output tokens of
+ * every model response, Pi's and Recurse's compaction summaries included. */
+async function conversationTokens(
+  reader: DocumentReader,
+  conversationId: ConversationId,
+  context: Context,
+): Promise<number> {
+  const [pi, recurse] = await Promise.all([
+    reader.snapshot(UsageDoc, conversationId, context),
+    reader.snapshot(RecurseUsageDoc, conversationId, context),
+  ]);
+  const models = [
+    ...Object.values(pi?.models ?? {}),
+    ...Object.values(recurse?.models ?? {}),
+  ] as Partial<Record<"input" | "cacheWrite" | "output", unknown>>[];
+  let tokens = 0;
+  for (const usage of models)
+    for (const value of [usage.input, usage.cacheWrite, usage.output])
+      if (typeof value === "number") tokens += value;
+  return tokens;
 }
 
 function lostText(input: ShellInput, gone: boolean): string {
@@ -324,18 +359,14 @@ export function createShells(host: ShellsOptions) {
       if (opts.completion) {
         const id = opts.completion.id;
         queueMicrotask(() => {
-          void registries
-            .get(key)
-            ?.completionPersistence()
-            ?.acknowledge([id])
-            .catch(report);
+          void registries.get(key)?.acknowledgeCompletions([id]).catch(report);
         });
         const watch = watches.get(id);
         if (!watch) return;
         watch.exit = text;
         watch.monitor?.dispose();
         watch.wake?.();
-      } else if (opts.monitor && !opts.triggerTurn) {
+      } else if (opts.monitor) {
         watches
           .get(opts.monitor.shellId)
           ?.monitor?.send(opts.monitor.shellId, opts.monitor.lines);
@@ -374,7 +405,11 @@ export function createShells(host: ShellsOptions) {
           ],
         },
         new RegistryStore(host.stateDir, key, { keepTerminated: 0 }),
-        { ownerId: key, environment: () => envs.get(key) ?? {} },
+        {
+          ownerId: key,
+          environment: () => envs.get(key) ?? {},
+          scripts: () => scripts.running(key).length,
+        },
       );
       registries.set(key, registry);
     }
@@ -384,18 +419,27 @@ export function createShells(host: ShellsOptions) {
   function watch(registry: ShellRegistry, shell: Shell): Watch {
     const entry: Watch = { registry, shell, batches: [] };
     if (shell.mode === "monitor") {
-      entry.monitor = new MonitorWakeCoalescer((message, _trigger, details) => {
-        entry.batches.push({ id: details.monitorBatchId, message });
+      entry.monitor = new MonitorWakeCoalescer((message, details) => {
+        entry.batches.push({
+          id: details.monitorBatchId,
+          message,
+          chatty: details.chatty,
+        });
         entry.wake?.();
       }, host.monitor);
     }
     watches.set(shell.id, entry);
+    modelStep("ShellHandoff", "Watch", shell.id);
     return entry;
   }
 
-  function unwatch(shellId: string): void {
-    watches.get(shellId)?.monitor?.dispose();
+  // closing: abort, shutdown or release drops the watch on purpose.
+  function unwatch(shellId: string, closing = false): void {
+    const entry = watches.get(shellId);
+    if (!entry) return;
+    entry.monitor?.dispose();
     watches.delete(shellId);
+    modelStep("ShellHandoff", "Unwatch", shellId, { params: { c: closing } });
   }
 
   type Runtime = TaskRuntime<ShellInput, ShellCheckpoint, ShellResult, object>;
@@ -407,38 +451,56 @@ export function createShells(host: ShellsOptions) {
     content: string,
     context: Context,
   ) {
+    // Spec: Still-running/inactivity notices do not end a wait.
+    await notice(
+      runtime,
+      input.key,
+      `shell:${input.shellId}:${event}`,
+      content,
+      !/^(running|idle):/.test(event),
+      context,
+    );
+    modelStep("ShellHandoff", "Post", input.shellId);
+  }
+
+  async function notice(
+    runtime: Pick<Runtime, "conversation" | "conversationId"> & DocumentReader,
+    key: string,
+    requestId: string,
+    content: string,
+    endsWait: boolean,
+    context: Context,
+  ) {
     const conversation = await runtime.conversation(
       runtime.conversationId,
       context,
     );
     if (!conversation)
       throw new Error(`conversation ${runtime.conversationId} is gone`);
-    const entry = noticesOf(input.key);
+    const entry = noticesOf(key);
     // Spec: shellNotice marks stored text through pi-messages; provider
     // adapters rebuild text without that mark.
     const part = { type: "text" as const, text: content, shellNotice: true };
-    // Spec: Still-running/inactivity notices do not end a wait.
     const posting = conversation
       .submit(
-        {
-          type: "input",
-          content: [part],
-          whenBusy: "steer",
-          requestId: `shell:${input.shellId}:${event}`,
-        },
+        { type: "input", content: [part], whenBusy: "steer", requestId },
         context,
       )
-      .then((submission) =>
-        entry.ids.set(submission.id, !/^(running|idle):/.test(event)),
-      );
+      .then((submission) => entry.ids.set(submission.id, endsWait));
     entry.posting.add(posting);
     try {
       await posting;
     } finally {
       entry.posting.delete(posting);
     }
-    await queued(runtime, input.key, runtime.conversationId, context);
+    await queued(runtime, key, runtime.conversationId, context);
   }
+
+  const scripts = createScripts({
+    tool: () => host.script?.(),
+    notice,
+    schedule: (key) => registries.get(key)?.cfg.scheduleSeconds,
+  });
 
   const done = (event: ShellResult["event"], gone: boolean) => ({
     status: "terminal" as const,
@@ -448,17 +510,19 @@ export function createShells(host: ShellsOptions) {
   const ShellTask = defineTask<ShellInput, ShellCheckpoint, ShellResult>({
     name: SHELL_TASK,
     version: 1,
-    initial: (input): ShellCheckpoint =>
-      input.stopRetryAt !== undefined
-        ? { phase: "stop", attempts: 1, retryAt: input.stopRetryAt }
-        : {
-            phase: "watch",
-            step: 0,
-            noticeAt: input.noticeAt,
-            quietSince: input.backgroundedAt,
-            reminders: 0,
-            batches: 0,
-          },
+    initial: (input): ShellCheckpoint => {
+      if (input.stopRetryAt !== undefined)
+        return { phase: "stop", attempts: 1, retryAt: input.stopRetryAt };
+      modelStep("ShellHandoff", "Handoff", input.shellId);
+      return {
+        phase: "watch",
+        step: 0,
+        noticeAt: input.noticeAt,
+        quietSince: input.backgroundedAt,
+        reminders: 0,
+        batches: 0,
+      };
+    },
     phases: {
       watch: async (task, runtime, context) => {
         const input = task.input;
@@ -469,22 +533,29 @@ export function createShells(host: ShellsOptions) {
           const gone = await host.stopGroup(groupOf(input));
           await post(runtime, input, "lost", lostText(input, gone), context);
           const retryAt = runtime.now() + STOP_RETRY_MS;
-          await runtime.commit(
-            () =>
-              gone
-                ? done("lost", true)
-                : {
-                    status: "running",
-                    checkpoint: { phase: "stop", attempts: 1, retryAt },
-                  },
-            context,
-          );
+          await runtime.commit(() => {
+            modelStep("ShellHandoff", "Lost", input.shellId, {
+              params: { g: gone },
+            });
+            return gone
+              ? done("lost", true)
+              : {
+                  status: "running",
+                  checkpoint: { phase: "stop", attempts: 1, retryAt },
+                };
+          }, context);
           return;
         }
         const { registry, shell } = entry;
-        const withReminder = (text: string) => {
-          const reminder = registry.backgroundShellReminder();
-          return reminder ? `${text}\n\n${reminder}` : text;
+        const withReminder = async (text: string, chatty = false) => {
+          registry.reminders.advance(
+            await conversationTokens(runtime, runtime.conversationId, context),
+          );
+          const notes = [
+            chatty ? registry.reminders.advice("chatty-monitor") : undefined,
+            registry.backgroundShellReminder(),
+          ];
+          return [text, ...notes.filter((note) => note)].join("\n\n");
         };
         let state = task.state.checkpoint;
         const advance = async (next: typeof state) => {
@@ -496,14 +567,14 @@ export function createShells(host: ShellsOptions) {
         };
         for (;;) {
           if (entry.exit !== undefined) {
-            const message = withReminder(entry.exit);
-            await runtime.commit(
-              () => ({
+            const message = await withReminder(entry.exit);
+            await runtime.commit(() => {
+              modelStep("ShellHandoff", "Checkpoint", input.shellId);
+              return {
                 status: "running",
                 checkpoint: { phase: "notify", message },
-              }),
-              context,
-            );
+              };
+            }, context);
             return;
           }
           const batch = entry.batches.shift();
@@ -512,7 +583,7 @@ export function createShells(host: ShellsOptions) {
               runtime,
               input,
               `monitor:${state.batches}`,
-              withReminder(batch.message),
+              await withReminder(batch.message, batch.chatty),
               context,
             );
             entry.monitor?.turnEnded(new Set([batch.id]));
@@ -538,7 +609,7 @@ export function createShells(host: ShellsOptions) {
               runtime,
               input,
               `running:${state.step}`,
-              withReminder(running),
+              await withReminder(running),
               context,
             );
             const step = state.step + 1;
@@ -572,7 +643,7 @@ export function createShells(host: ShellsOptions) {
               runtime,
               input,
               `idle:${state.reminders}`,
-              withReminder(text),
+              await withReminder(text),
               context,
             );
             await advance({ ...state, reminders, quietSince: now });
@@ -595,7 +666,10 @@ export function createShells(host: ShellsOptions) {
         const state = task.state.checkpoint;
         await post(runtime, task.input, "exit", state.message, context);
         unwatch(task.input.shellId);
-        await runtime.commit(() => done("exit", true), context);
+        await runtime.commit(() => {
+          modelStep("ShellHandoff", "FinishTask", task.input.shellId);
+          return done("exit", true);
+        }, context);
       },
       // Invariant: Retain group ownership until the group is proven gone.
       stop: async (task, runtime, context) => {
@@ -608,27 +682,29 @@ export function createShells(host: ShellsOptions) {
         const next =
           runtime.now() +
           Math.min(MAX_STOP_RETRY_MS, STOP_RETRY_MS * 2 ** attempts);
-        await runtime.commit(
-          () =>
-            gone
-              ? done("lost", true)
-              : {
-                  status: "sleeping",
-                  until: next,
-                  checkpoint: {
-                    phase: "stop",
-                    attempts: attempts + 1,
-                    retryAt: next,
-                  },
+        await runtime.commit(() => {
+          if (gone) modelStep("ShellHandoff", "StopRetry", task.input.shellId);
+          return gone
+            ? done("lost", true)
+            : {
+                status: "sleeping",
+                until: next,
+                checkpoint: {
+                  phase: "stop",
+                  attempts: attempts + 1,
+                  retryAt: next,
                 },
-          context,
-        );
+              };
+        }, context);
       },
     },
     abort: async (task, runtime, context) => {
-      unwatch(task.input.shellId);
+      unwatch(task.input.shellId, true);
       const gone = await host.stopGroup(groupOf(task.input));
       await runtime.commit(async (tx) => {
+        modelStep("ShellHandoff", "Abort", task.input.shellId, {
+          params: { g: gone },
+        });
         // Invariant: Abort must end this task; a successor retains unresolved
         // group ownership.
         if (!gone) {
@@ -686,6 +762,9 @@ export function createShells(host: ShellsOptions) {
       }
       const scope = await host.scope(api, context);
       const registry = registryFor(scope);
+      registry.reminders.advance(
+        await conversationTokens(api, api.conversationId, context),
+      );
       advisories = registry.commandAdvisories(command);
       const mode = args.monitor
         ? "monitor"
@@ -697,7 +776,13 @@ export function createShells(host: ShellsOptions) {
       const launch = await api.memo<string>(LAUNCH_MEMO, randomUUID(), context);
       // Invariant: Tasks own inactivity reminders; keep the registry timer off.
       launching = { launch, callId: api.callId };
-      const shell = registry.run(command, mode, scope.cwd, 0);
+      const shell = registry.run(
+        command,
+        mode,
+        scope.cwd,
+        undefined,
+        api.callId,
+      );
       using _output = registry.retainOutput(shell);
       launching = undefined;
       const quietMs = inactivityMs(
@@ -860,7 +945,7 @@ export function createShells(host: ShellsOptions) {
       // Invariant: Watch before backgrounding; the registry emits exit only
       // once.
       watch(registry, shell);
-      if (!registry.backgroundify(shell, 0)) {
+      if (!registry.backgroundify(shell)) {
         unwatch(shell.id);
         return capFull();
       }
@@ -895,13 +980,10 @@ export function createShells(host: ShellsOptions) {
           api.conversationId,
           context,
         );
-        const running = registry
-          .list()
-          .filter(
-            (shell) =>
-              (shell.mode === "background" || shell.mode === "monitor") &&
-              shell.status === "running",
-          );
+        const running = [
+          ...registry.runningDetached(),
+          ...scripts.running(scope.key),
+        ];
         if (answers > 0)
           return "A backgrounded shell reported; its notice follows this result.";
         if (running.length === 0) return "No backgrounded shells to wait for.";
@@ -958,7 +1040,16 @@ export function createShells(host: ShellsOptions) {
         entry.waitStep = Math.max(entry.waitStep ?? 0, stepIndex);
         entry.wake?.();
       }
-      const lines = await registry.stillRunningLines();
+      scripts.waited(scope.key, stepIndex);
+      const lines = [
+        ...(await registry.stillRunningLines()),
+        ...scripts
+          .running(scope.key)
+          .map(
+            (input) =>
+              `Script \`${input.scriptId}\` (${scriptLabel(input.code)}) still running.`,
+          ),
+      ];
       const detail = lines.length > 0 ? `\n${lines.join("\n")}` : "";
       return text(
         `Waited for ${fmtWait(seconds)}. Call wait again to wait longer.${detail}`,
@@ -970,16 +1061,39 @@ export function createShells(host: ShellsOptions) {
   const extension: Extension = defineExtension({
     name: "recurse-shells",
     tools: [bash, wait],
-    tasks: [ShellTask],
+    tasks: [ShellTask, scripts.task],
   });
 
   return {
     extension,
     task: ShellTask,
+    // Run the model's codemode call; long scripts continue in the background.
+    async codemode(
+      code: string,
+      api: ToolExecutionApi,
+      context: Context,
+    ): Promise<ToolExecutionResult> {
+      const scope = await host.scope(api, context);
+      const registry = registryFor(scope);
+      return scripts.call(
+        scope.key,
+        code,
+        api,
+        registry.cfg.foregroundWaitMs,
+        () => registry.hasDetachedSlot(),
+        context,
+      );
+    },
+    /** Keep scripts started so far, in every conversation these shells
+     * serve, from backgrounding; stop those that did. */
+    holdScripts(): void {
+      scripts.hold();
+    },
     // Refuse commands and stop all owned groups, independently of Harness join.
     async shutdown(): Promise<void> {
+      scripts.shutdown();
       closing = true;
-      for (const id of [...watches.keys()]) unwatch(id);
+      for (const id of Array.from(watches.keys())) unwatch(id, true);
       await Promise.all(
         [...registries.values()].map((registry) => registry.shutdown()),
       );
@@ -991,8 +1105,9 @@ export function createShells(host: ShellsOptions) {
     async release(key: string): Promise<void> {
       const registry = registries.get(key);
       for (const [id, entry] of watches)
-        if (entry.registry === registry) unwatch(id);
+        if (entry.registry === registry) unwatch(id, true);
       registries.delete(key);
+      scripts.release(key);
       envs.delete(key);
       notices.delete(key);
       waitCalls.delete(key);
@@ -1001,8 +1116,8 @@ export function createShells(host: ShellsOptions) {
   };
 }
 
-// Abort shell tasks and await their stop handlers. Return proven-gone group
-// count and surviving shell ids.
+// Abort shell and script tasks and await their stop handlers. Return
+// proven-gone count and surviving shell or script ids.
 export async function stopConversationShells(
   harness: Harness,
   conversationId: ConversationId,
@@ -1012,7 +1127,8 @@ export async function stopConversationShells(
     .map((task) => task.record)
     .filter(
       (record) =>
-        record.kind === SHELL_TASK && record.conversationId === conversationId,
+        (record.kind === SHELL_TASK || record.kind === SCRIPT_TASK) &&
+        record.conversationId === conversationId,
     );
   await Promise.all(tasks.map((task) => harness.abortTask(task.id, context)));
   let stopped = 0;
@@ -1026,7 +1142,11 @@ export async function stopConversationShells(
     const gone =
       "result" in outcome && outcome.result ? outcome.result.gone : false;
     if (gone) stopped++;
-    else pending.push((task.input as ShellInput).shellId);
+    else
+      pending.push(
+        (task.input as ShellInput).shellId ??
+          (task.input as ScriptInput).scriptId,
+      );
   }
   return { stopped, pending };
 }
@@ -1072,7 +1192,9 @@ export async function recoverInterruptedCommands(
           continue;
         }
       }
-      await store.remove(record.id);
+      const removed = store.remove(record.id);
+      modelStep("ShellHandoff", "Recover", record.id);
+      await removed;
     }
     await rmdir(store.dir).catch(() => undefined);
   }

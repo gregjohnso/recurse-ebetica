@@ -85,7 +85,7 @@ test("Durable sections are byte-identical to Pi's custom-prompt path", async () 
     );
     state = {
       ...(await snapshot()),
-      ...(await loadPromptResources(repo, agent, [skill], root)),
+      ...(await loadPromptResources(repo, agent, [skill])),
     };
     expect(
       state.contextFiles.some((file) => file.path === join(repo, "AGENTS.md")),
@@ -152,7 +152,7 @@ test("tree memory is shared within the current tree only", async () => {
       snapshotRecursePrompt(
         world.instance.prompts,
         row,
-        world.instance.conversations.captureDigestInputs(),
+        world.instance.treeView.captureDigestInputs(),
         cwd,
         await world.instance.prompts.captureMemoryPrompt(row),
         { contextFiles: [], skills: [] },

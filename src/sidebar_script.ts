@@ -5,9 +5,16 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ArrangementError, checkSections } from "../web/sidebar/arrangement.ts";
-import { sidebarRows, type RowSource } from "../web/sidebar/rows.ts";
-import { MAX_SCRIPT_BYTES, type ScriptResult } from "../web/sidebar/sandbox.ts";
+import {
+  ArrangementError,
+  checkSections,
+  checkNewAgent,
+  sidebarRows,
+  runRetryingTimeout,
+  type RowSource,
+  type ScriptResult,
+} from "./sidebar_script/index.ts";
+import { MAX_SCRIPT_BYTES } from "./sidebar_script/engine/index.ts";
 
 export const DEFAULT_SCRIPT = join(
   import.meta.dir,
@@ -17,7 +24,7 @@ const KEEP = 10;
 /** The dry run's bound, including the worker's engine start. */
 const DRY_RUN_MS = 5000;
 
-export interface ScriptVersion {
+interface ScriptVersion {
   at: number;
   by: string;
   script: string | null;
@@ -124,26 +131,15 @@ export class SidebarScript {
       throw new SidebarScriptError("The script is over 16 KB.");
     const now = this.now();
     const rows = sidebarRows(this.tree(), now);
-    const worker = new Worker(
-      join(import.meta.dir, "sidebar_dry_run.worker.ts"),
-    );
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const result = await runRetryingTimeout(() => runDryRun(script, rows, now));
     try {
-      const result = await new Promise<ScriptResult>((resolve, reject) => {
-        timer = setTimeout(
-          () => reject(new SidebarScriptError("The script did not finish.")),
-          DRY_RUN_MS,
-        );
-        worker.onmessage = (event) => resolve(event.data);
-        worker.onerror = (event) => reject(new Error(event.message));
-        worker.postMessage({ script, rows, now });
-      });
       if ("error" in result)
         throw new SidebarScriptError(
           result.line === null
             ? result.error
             : `${result.error} (line ${result.line})`,
         );
+      checkNewAgent(result.newAgent);
       return checkSections(result.sections, rows).map((section) => ({
         title: section.title,
         rows: section.ids.length,
@@ -152,10 +148,31 @@ export class SidebarScript {
       if (error instanceof ArrangementError)
         throw new SidebarScriptError(error.message);
       throw error;
-    } finally {
-      clearTimeout(timer);
-      worker.terminate();
     }
+  }
+}
+
+/** Runs `script` once in a fresh dry-run worker. */
+export async function runDryRun(
+  script: string,
+  rows: unknown[],
+  now: number,
+): Promise<ScriptResult> {
+  const worker = new Worker(join(import.meta.dir, "sidebar_dry_run.worker.ts"));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<ScriptResult>((resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new SidebarScriptError("The script did not finish.")),
+        DRY_RUN_MS,
+      );
+      worker.onmessage = (event) => resolve(event.data);
+      worker.onerror = (event) => reject(new Error(event.message));
+      worker.postMessage({ script, rows, now });
+    });
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
   }
 }
 

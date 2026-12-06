@@ -1,24 +1,21 @@
 // Comments persist before the viewer closes, with crops and idempotency keys.
-// comment-lock.ts serializes upload/send/discard across tabs even on HTTP,
+// send-lock.ts serializes upload/send/discard across tabs even on HTTP,
 // without a lease expiring and exposing a paused send's crops to deletion.
 // Crop identity and recipient stay fixed; saved bytes are indexed by send.
+import { askToConfirm } from "../confirm-dialog.js";
 import { html, type TemplateResult } from "lit";
-import {
-  backendFor,
-  parseConversationId,
-  resolveUrl,
-} from "../backends/backend.js";
+import { backendFor, resolveUrl } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { state } from "../state.js";
-import { paint } from "../conversation/thread.js";
+import { addOptimisticPending, paint } from "../conversation/thread.js";
 import {
   deliverQueuedOperatorMessage,
   startOperatorSend,
 } from "../conversation/operator-send.js";
-import { addOptimisticPending } from "../pending-queue.js";
 import { refreshConv } from "../conversation/fetch.js";
 import { uploadBlob, type PreparedCrop } from "./comment-crops.js";
 import { readCrop, removeCrop, saveCrop } from "./crop-store.js";
-import { withCommentLock } from "./comment-lock.js";
+import { withBrowserSendLock } from "./send-lock/index.js";
 
 interface Crop {
   token: string;
@@ -27,7 +24,7 @@ interface Crop {
   expires?: number;
   url?: string;
 }
-export interface CommentSend {
+interface CommentSend {
   recipient: string;
   text: string;
   snapshot: string;
@@ -195,7 +192,7 @@ function observeLock(send: Send, key: string): void {
   send.failed = false;
   let activity: string | undefined;
   let acquired = false;
-  void withCommentLock(key, async () => {
+  void withBrowserSendLock(key, async () => {
     acquired = true;
     try {
       const data: unknown = JSON.parse(localStorage.getItem(key) || "null");
@@ -281,7 +278,7 @@ addEventListener("storage", (event: StorageEvent) => {
     scheduleRestore(true);
   if (event.key?.startsWith(PREFIX)) reconcile(event.key);
   else if (event.key === null)
-    for (const send of [...sends]) reconcile(PREFIX + send.data.clientId);
+    for (const send of sends.slice()) reconcile(PREFIX + send.data.clientId);
 });
 /** Whether browser-only comments are still sending or need retry. */
 export function hasCommentSends(): boolean {
@@ -352,7 +349,7 @@ async function withSendLock(
       persist(send);
       await work();
     };
-    await withCommentLock(PREFIX + send.data.clientId, locked);
+    await withBrowserSendLock(PREFIX + send.data.clientId, locked);
   } catch {
     send.failed = true;
   } finally {
@@ -371,11 +368,14 @@ async function discard(send: Send, ask = true): Promise<void> {
   const confirmedDeliveryMode = send.data.deliveryMode;
   if (
     ask &&
-    !confirm(
-      confirmedDeliveryMode
+    (!(await askToConfirm({
+      title: confirmedDeliveryMode
         ? "Delivery may have succeeded. Discard this retry?"
         : "Discard these comments?",
-    )
+      keep: "Keep comments",
+      confirm: "Discard",
+    })) ||
+      send.busy)
   )
     return;
   await withSendLock(send, async () => {
@@ -558,11 +558,6 @@ export function queueComments(
     sends.push(send);
     void attempt(send);
     repaint(data.recipient);
-    // Invariant: Sent comments show in the chat, so a hidden chat tab shows,
-    // after the click that sent them has settled on its pane.
-    requestAnimationFrame(() =>
-      dispatchEvent(new Event("recurse:show-chat", { cancelable: true })),
-    );
     return true;
   });
 }

@@ -1,7 +1,7 @@
 // DOM-free ownership helpers for staged attachments. Upload callers snapshot an
 // owner promise before any network wait, so later navigation cannot retarget a
 // file to a different saved agent or draft.
-export interface ConversationIdLease {
+interface ConversationIdLease {
   convIdReady: Promise<string>;
   resolveConvId: (id: string) => void;
 }
@@ -22,7 +22,7 @@ export function conversationIdLease(
   return { convIdReady, resolveConvId };
 }
 
-export interface AttachmentDraftLease {
+interface AttachmentDraftLease {
   attachmentDraft?: string;
   attachmentDraftPromise?: Promise<string>;
   creator?: { convIdReady?: Promise<string> };
@@ -37,7 +37,7 @@ export interface AttachmentSelection {
   draft: AttachmentDraftLease | null;
 }
 
-export function ensureAttachmentDraft(
+function ensureAttachmentDraft(
   draft: AttachmentDraftLease,
   create: () => Promise<string>,
 ): Promise<string> {
@@ -81,11 +81,12 @@ export function attachmentOwnerForSelection(
   return Promise.resolve({ kind: "owner", id: selectedId });
 }
 
-export interface ConversationDraftSpec {
+interface ConversationDraftSpec {
   parent?: string | null;
   model?: string | null;
   effort?: string | null;
   level?: number | null;
+  tags?: string[];
   attachmentDraft?: string | null;
   muted?: boolean;
 }
@@ -94,6 +95,7 @@ export function conversationCreationBody(
   spec: ConversationDraftSpec,
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { parent: spec.parent };
+  if (spec.tags?.length) body.tags = spec.tags;
   if (spec.model) body.model = spec.model;
   if (spec.effort) body.effort = spec.effort;
   if (typeof spec.level === "number") body.level = spec.level;

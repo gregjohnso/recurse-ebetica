@@ -12,20 +12,18 @@ import { STRICT_ISOLATED_PATH_ENV } from "../src/local_roots.ts";
 import { Config } from "../src/config.ts";
 
 export function liveModel(provider: string, config = new Config()) {
-  const levels = config.effortLevels();
+  const levels = config.levels.effortLevels();
   const order = [
-    config.defaultEffortLevel(),
+    config.levels.defaultEffortLevel(),
     ...Object.keys(levels).map(Number),
   ];
   for (const level of order) {
     const id = levels[level]!.model;
     const separator = id.indexOf("/");
     if (id.slice(0, separator) !== provider) continue;
-    const unlisted = config.unlistedModelSentence(id, level);
-    if (unlisted) throw new Error(unlisted);
     return { id, route: { provider, modelId: id.slice(separator + 1) } };
   }
-  throw new Error(`Set an effort level to a ${provider} model`);
+  throw new Error(`Choose a ${provider} model in Settings > Effort levels`);
 }
 
 export function liveSecondModel(models: LiveJson[], config = new Config()) {
@@ -37,7 +35,7 @@ export function liveSecondModel(models: LiveJson[], config = new Config()) {
 
 export type LiveJson = Record<string, any>;
 
-export const LIVE_AUTH_SAFE_WINDOW_MS = 60 * 60 * 1000;
+const LIVE_AUTH_SAFE_WINDOW_MS = 60 * 60 * 1000;
 
 type AuthObject = Record<string, unknown>;
 

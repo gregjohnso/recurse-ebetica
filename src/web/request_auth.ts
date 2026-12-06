@@ -4,6 +4,8 @@
 // Operator routes refuse agent markers; callback tokens reach one route only.
 
 import { constants } from "node:fs";
+import { BRAND_ICON_NAMES } from "../branding";
+import { APP_STATE_MAX_BYTES } from "../artifact_app_state_protocol";
 import { open, readFile, rename } from "node:fs/promises";
 import { isIP, isIPv6 } from "node:net";
 import { join } from "node:path";
@@ -18,6 +20,7 @@ import {
 import { CALLBACK_TOKEN_PREFIX } from "../backends/connected";
 import { keyedLabel } from "../backends/label";
 import { COOKIE_NAME, type OperatorAuth } from "../auth/session";
+import { EXPLORER_EDIT_BYTES } from "./explorer_io";
 import {
   SERVICE_BODY_MAX_BYTES,
   serviceCapability,
@@ -32,21 +35,19 @@ import {
   logEvent,
   type RuntimeLogger,
 } from "../observability/runtime_logging";
-import { parsePythonJson } from "../utils/py_compact_json";
+import { parsePythonJson } from "../utils/python-json";
 import type { Middleware } from "../server";
-import { jsonResponse, type Exchange } from "./router";
+import { authMethod } from "./request";
+import { HttpError, jsonResponse, type Exchange } from "./router";
 import { loopbackAudience } from "./route_audience";
 
 export const LOGIN_MAX_FREE = 5;
-export const LOGIN_LOCK_BASE = 1.0;
+const LOGIN_LOCK_BASE = 1.0;
 export const LOGIN_LOCK_CAP = 300.0;
 export const LOGIN_FORGET = 3600.0;
 export const LOGIN_PASSWORD_MAX_CHARS = 1024;
-export const LOGIN_BODY_MAX_BYTES = 16 * 1024;
-export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
-  "127.0.0.1",
-  "::1",
-]);
+const LOGIN_BODY_MAX_BYTES = 16 * 1024;
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "::1"]);
 
 const valueError = (message: string) =>
   Object.assign(new Error(message), { name: "ValueError" });
@@ -239,6 +240,15 @@ async function cookieAuthed(
   return true;
 }
 
+/** Recheck cookie authority after acquiring the credential-change queue. */
+export async function requireCurrentSession(
+  ex: Exchange,
+  operator: OperatorAuth,
+): Promise<void> {
+  if (authMethod(ex) === "cookie" && !(await cookieAuthed(ex, operator)))
+    throw new HttpError(401, "unauthorized");
+}
+
 /**
  * Publish `DATA_DIR/server.json` (0600, atomic rename) with the port and a
  * stable loopback token, keeping an existing token. Returns the token.
@@ -339,7 +349,7 @@ export function serviceRequestPolicy(ex: Exchange): ServicePolicy | null {
   return validateServicePolicy(ex.state.service_policy);
 }
 
-export function auditService(
+function auditService(
   logger: RuntimeLogger,
   ex: Exchange,
   action: string,
@@ -368,7 +378,7 @@ export function htmlResponse(
   });
 }
 
-export interface RequestAuthDeps {
+interface RequestAuthDeps {
   readonly operator: OperatorAuth;
   readonly service: ServiceAuth;
   readonly backendKeys?: BackendKeys;
@@ -387,6 +397,25 @@ export interface RequestAuthDeps {
   readonly homeSeen?: () => void;
 }
 
+export { authMethod } from "./request";
+
+/**
+ * The operator's browser session (cookie, Tailscale or local). With
+ * `allowBackendKey`, a connected home's backend key also counts.
+ */
+export function isOperator(
+  ex: Exchange,
+  { allowBackendKey = false }: { allowBackendKey?: boolean } = {},
+): boolean {
+  const method = String(ex.state.auth_method);
+  return (
+    method === "cookie" ||
+    method === "tailscale" ||
+    method === "local" ||
+    (allowBackendKey && method === "backend-key")
+  );
+}
+
 /** Fail closed on raw marker presence, even with an invalid agent id. */
 export function agentMarked(ex: Exchange): boolean {
   return (
@@ -397,10 +426,13 @@ export function agentMarked(ex: Exchange): boolean {
 }
 
 function operatorConversationPath(path: string): boolean {
-  return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote)$/.test(
+  return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote|path-image|unread)$/.test(
     path.replace(/\/+$/, ""),
   );
 }
+
+const appStatePath =
+  /^\/api\/(?:backends\/[^/]+\/)?artifacts\/[^/]+\/app-state\/?$/;
 
 function operatorOnlyPath(path: string): boolean {
   const normalized = path.replace(/\/+$/, "");
@@ -412,6 +444,7 @@ function operatorOnlyPath(path: string): boolean {
     normalized === "/api/v1/agents/tags" ||
     normalized.startsWith("/api/pi/") ||
     ["/login", "/logout", "/api/password"].includes(normalized) ||
+    appStatePath.test(normalized) ||
     operatorConversationPath(normalized)
   );
 }
@@ -448,8 +481,22 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       );
     const mintKey =
       ex.path === "/api/backend-keys" && ex.request.method === "POST";
-    if (ex.path === "/login" || mintKey) ex.bodyLimit = LOGIN_BODY_MAX_BYTES;
+    if (
+      ex.path === "/login" ||
+      mintKey ||
+      ex.path === "/api/settings/two-factor"
+    )
+      ex.bodyLimit = LOGIN_BODY_MAX_BYTES;
     if (ex.path === "/api/ui-timing") ex.bodyLimit = 24 * 1024;
+    if (ex.request.method === "PUT" && appStatePath.test(ex.path))
+      ex.bodyLimit = APP_STATE_MAX_BYTES;
+    if (
+      ex.request.method === "PUT" &&
+      /^\/api\/(?:backends\/[^/]+\/)?conversations\/[^/]+\/tree\/file\/?$/.test(
+        ex.path,
+      )
+    )
+      ex.bodyLimit = EXPLORER_EDIT_BYTES;
     // Invariant: CSRF before auth: a forged cross-site mutation is refused
     // regardless of session state.
     if (!csrfOk(ex.request.method, headers)) {
@@ -575,9 +622,16 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
       ex.state.auth_method = "tailscale";
       return operator(ex);
     }
+    if (
+      ["GET", "HEAD"].includes(ex.request.method) &&
+      (ex.path === "/manifest.webmanifest" ||
+        ex.path === "/app-icon" ||
+        BRAND_ICON_NAMES.some((name) => ex.path === `/static/brand/${name}`))
+    )
+      return next(ex);
     if (loopbackAuthenticated(ex, deps.loopbackToken)) {
       const audience = loopbackAudience(ex.request.method, ex.path);
-      const bundled = ["subagent", "worktree", "supervisor"].includes(
+      const bundled = ["subagent", "worktree", "hooks", "supervisor"].includes(
         headers.get("x-recurse-bundled-tool") ?? "",
       );
       if (

@@ -1,3 +1,5 @@
+<p align="center"><img src="web/brand/mark.svg" alt="Recurse logo" width="96"></p>
+
 # recurse
 
 Recurse is yet another coding harness built off of [Pi](https://pi.dev). We
@@ -12,13 +14,6 @@ We only provide a web frontend. This is because TUIs are of a previous era, and
 a web frontend enables anybody to access it with ssh tunnel access.
 
 ## Quickstart
-
-Recurse needs [Bun](https://bun.sh) 1.4.0 or newer and `git`. Install Bun if
-you do not have it:
-
-```bash
-curl -fsSL https://bun.sh/install | bash
-```
 
 To install Recurse:
 

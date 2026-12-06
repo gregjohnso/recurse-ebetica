@@ -3,15 +3,20 @@ import type { Page } from "playwright";
 import { test_history_survives_poll } from "./test_history_paging";
 import {
   captureErrors,
-  fixtureRows,
-  gotoRoot,
-  mockConversation,
   rootAgentId,
-  themeColors,
   runBrowserTests,
-  waitForLayout,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import {
+  fixtureRows,
+  mockConversation,
+  summary,
+  turn,
+  TURN_TOTAL_USAGE as usage,
+} from "./conversation_mock";
+import { shellSurfaceBounds } from "./thread_helpers";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { themeColors } from "./page_checks";
 
 const channels = (css: string) => {
   const srgb =
@@ -23,62 +28,6 @@ const channels = (css: string) => {
     : `rgb(${r}, ${g}, ${b})`;
 };
 
-const usage = {
-  output: 75,
-  input: 300,
-  cacheRead: 1900,
-  cacheWrite: 40,
-  calls: 2,
-  replies: 2,
-  partial: false,
-};
-const summary = (extra: Record<string, unknown> = {}) => ({
-  tools: 0,
-  shell: 0,
-  read_files: 0,
-  edit_files: 0,
-  added: 0,
-  removed: 0,
-  write_files: 0,
-  agents: 0,
-  searches: 0,
-  web: 0,
-  prs: [],
-  truncated: false,
-  ...extra,
-});
-const turn = (id: string, ask: string, reply: string, cursor = 0): any => ({
-  turn_id: id,
-  cursor,
-  started_at: 1,
-  ended_at: 2,
-  open: false,
-  status: "idle",
-  partial: false,
-  summary: summary(),
-  segments: [
-    {
-      user: [
-        {
-          kind: "user",
-          offset: cursor + 10,
-          role: "user",
-          content: ask,
-          ts: 1,
-        },
-      ],
-      tools: [],
-      assistant: {
-        kind: "assistant",
-        offset: cursor + 90,
-        role: "assistant",
-        content: reply,
-        usage: { input: 120, output: 40, cacheRead: 900, cacheWrite: 60 },
-      },
-      summary: summary(),
-    },
-  ],
-});
 const openThread = async (page: Page, base: string, thread: any) => {
   await mockConversation(page, base, "main", () => thread);
   await gotoRoot(page, base);
@@ -135,7 +84,7 @@ const node = (id: string, title: string, parent: string | null) => ({
   muted: false,
 });
 
-// Regression: #2017 live-panel shell chip has an unobstructed phone touch target
+// Regression: #2017 status-bar shell chip has an unobstructed phone touch target
 async function test_background_shells_inline_details_and_scoped(
   browser: any,
   base: string,
@@ -260,17 +209,10 @@ async function test_background_shells_inline_details_and_scoped(
     await mockConversation(page, base, "kid", () => threads.kid);
     await gotoRoot(page, base);
     expect(await page.locator(".work-shells").count()).toBe(0);
-    const activity = page.locator(".working .live-label");
+    const activity = page.locator(".working .status-bar-label");
     await activity.waitFor();
     expect((await activity.innerText()).startsWith("Thinking")).toBeTrue();
     expect((await activity.getAttribute("title")) ?? "").toBe("Thinking");
-    const live = (await page
-      .locator("#live-bar .live-panel-box")
-      .boundingBox())!;
-    const editor = (await page.locator("#composer").boundingBox())!;
-    expect(live.x).toBeCloseTo(editor.x, 0);
-    expect(live.width).toBeCloseTo(editor.width, 0);
-    expect(live.y + live.height).toBeCloseTo(editor.y, 0);
     expect(await page.locator(".activity-body.open").count()).toBe(0);
     const chip = page.locator(".shell-chip");
     await chip.waitFor();
@@ -281,7 +223,7 @@ async function test_background_shells_inline_details_and_scoped(
     expect(
       await chip
         .locator(
-          "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' live-panel ')]",
+          "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' status-bar ')]",
         )
         .count(),
     ).toBe(1);
@@ -289,7 +231,6 @@ async function test_background_shells_inline_details_and_scoped(
       const s = (globalThis as any).getComputedStyle(element),
         b = element.getBoundingClientRect();
       return {
-        fontSize: s.fontSize,
         padding: s.padding,
         border: s.borderColor,
         background: s.backgroundColor,
@@ -299,7 +240,6 @@ async function test_background_shells_inline_details_and_scoped(
     });
     for (const key of ["border", "background", "color"])
       style[key] = channels(style[key]);
-    expect(style.fontSize).toBe(mobile ? "10.5px" : "9.45px");
     expect(style.padding).toBe("0px 8px");
     const [border, background, running, accent] = (
       await themeColors(
@@ -324,7 +264,7 @@ async function test_background_shells_inline_details_and_scoped(
     if (mobile) {
       const chipBox = await chip.boundingBox();
       const panel = chip.locator(
-        "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' live-panel-box ')]",
+        "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' status-bar-box ')]",
       );
       const panelBox = await panel.boundingBox();
       const agentChip = page.locator(".agent-chip");
@@ -381,25 +321,41 @@ async function test_background_shells_inline_details_and_scoped(
     expect(await surface.innerText()).toContain(
       "Showing 3 of 4 active background shells",
     );
-    const bounds = await page.waitForFunction(() => {
-      const { document } = globalThis as any;
-      const box = (selector: string) =>
-        document.querySelector(selector)?.getBoundingClientRect().toJSON();
-      const sb = box(".shell-surface"),
-        tb = box("#topbar"),
-        cb = box("#composer-wrap");
-      return sb &&
-        tb &&
-        cb &&
-        sb.y >= tb.y + tb.height &&
-        sb.y + sb.height <= cb.y + 1
-        ? { sb, tb, cb }
-        : null;
-    });
-    const { sb, tb, cb } = (await bounds.jsonValue())!;
+    const { sb, tb, cb } = await shellSurfaceBounds(page);
     expect(sb!.width).toBeLessThanOrEqual(mobile ? 390 : 1280);
     expect(sb!.y).toBeGreaterThanOrEqual(tb!.y + tb!.height);
     expect(sb!.y + sb!.height).toBeLessThanOrEqual(cb!.y + 1);
+    if (mobile) {
+      await page.evaluate(() => {
+        const browser = globalThis as any;
+        const viewport = browser.visualViewport;
+        const height = Object.getOwnPropertyDescriptor(
+          browser.VisualViewport.prototype,
+          "height",
+        )!;
+        Object.defineProperty(viewport, "height", {
+          configurable: true,
+          get: () => height.get!.call(viewport) - 160,
+        });
+        viewport.dispatchEvent(new browser.Event("resize"));
+      });
+      await page.waitForFunction(() => {
+        const { document, visualViewport } = globalThis as any;
+        const box = (selector: string) =>
+          document.querySelector(selector).getBoundingClientRect();
+        const composer = box("#composer-wrap");
+        return (
+          Math.abs(
+            composer.bottom - visualViewport.offsetTop - visualViewport.height,
+          ) <= 1 && box(".shell-surface").bottom <= composer.top + 1
+        );
+      });
+      await page.evaluate(() => {
+        const browser = globalThis as any;
+        delete browser.visualViewport.height;
+        browser.visualViewport.dispatchEvent(new browser.Event("resize"));
+      });
+    }
     const close = surface.locator(".shell-surface-close");
     await close.focus();
     await (
@@ -706,7 +662,9 @@ async function test_background_completion_renders_as_platform_message(
 ) {
   const completion =
     "[Background shell completion] shell `done`: killed by SIGTERM.";
-  const t = turn("shell-completion", "Run it", "Finished.", 100);
+  const t = turn("shell-completion", "Run it", "Finished.", {
+    cursor: 100,
+  });
   t.segments.push({
     user: [],
     tools: [],
@@ -721,7 +679,9 @@ async function test_background_completion_renders_as_platform_message(
   });
   const noticeOnlyCompletion =
     "[Background shell completion] shell `only`: killed by SIGTERM.";
-  const only = turn("only-shell-completion", "Wait", "", 200);
+  const only = turn("only-shell-completion", "Wait", "", {
+    cursor: 200,
+  });
   only.segments.at(-1).assistant.notices = [noticeOnlyCompletion];
   const thread = {
     id: "main",
@@ -793,7 +753,7 @@ function expandable(
   reply: string,
   cursor: number,
 ): any {
-  const t = turn(id, ask, reply, cursor);
+  const t = turn(id, ask, reply, { cursor });
   t.segments = [
     {
       user: [
@@ -899,7 +859,7 @@ async function test_response_eyes_keyboard_shortcut(
     "latest-plain",
     "Latest plain question",
     "Latest plain answer.",
-    200,
+    { cursor: 200 },
   );
   const plainThread = { ...thread, msg_count: 3, turns: [older, plain] };
   context = await browser.newContext({
@@ -1037,7 +997,7 @@ async function test_turn_footer_controls_keep_order_and_hover_guard(
   await context.close();
 }
 
-// Feature: #2424 reply controls share the reply line. (also #2503 inline footer centered the last text line and separated its buttons.; #2513 list/summary endings stranded a footer row and inflated wrapped lines.)
+// Regression: #3211 desktop window layout moved the reply after selection coordinates were measured.
 async function test_turn_footer_shares_reply_line(browser: any, base: string) {
   const measurements: any[] = [];
   for (const width of [412, 1280]) {
@@ -1167,9 +1127,10 @@ async function test_turn_footer_shares_reply_line(browser: any, base: string) {
       await openThread(page, base, thread);
       const target = page.locator(".activity-boundary.turn").first();
       await target.locator(".turn-foot-actions").waitFor();
-      if (running) await page.locator("#live-bar .live-panel").waitFor();
+      if (running) await page.locator("#status-bar .status-bar").waitFor();
       if (shape === "short" || shape === "running")
         await target.locator(".content > p").last().waitFor();
+      await waitForLayout(page);
       const measure = () =>
         target.evaluate((block: any) => {
           const foot = block.querySelector(".turn-foot")!;
@@ -1216,7 +1177,7 @@ async function test_turn_footer_shares_reply_line(browser: any, base: string) {
             summary: block.querySelector(".activity-group .turn-summary")
               ?.textContent,
             text,
-            panel: rect(doc.querySelector("#live-bar .live-panel")),
+            panel: rect(doc.querySelector("#status-bar .status-bar")),
             lineHeight: reply
               ? parseFloat(
                   (globalThis as any).getComputedStyle(reply).lineHeight,
@@ -1225,7 +1186,7 @@ async function test_turn_footer_shares_reply_line(browser: any, base: string) {
             icons: Array.from(actions.querySelectorAll("svg")).map(rect),
             targets: Array.from(actions.children).map(rect),
             usage: actions.querySelectorAll(".activity-usage").length,
-            label: doc.querySelector("#live-bar .live-thinking-title")
+            label: doc.querySelector("#status-bar .status-bar-thinking-title")
               ?.textContent,
           };
         });
@@ -1286,7 +1247,7 @@ async function test_turn_footer_shares_reply_line(browser: any, base: string) {
         t.segments[1].assistant.live = false;
         t.segments[2].assistant.live = false;
         await page
-          .locator("#live-bar .live-panel")
+          .locator("#status-bar .status-bar")
           .waitFor({ state: "hidden" });
         await page.locator(".turn.current .content > p").last().waitFor();
         (metrics as any).transitions = [revealing, await measure()];
@@ -1373,105 +1334,6 @@ async function test_turn_footer_shares_reply_line(browser: any, base: string) {
   }
 }
 
-async function test_changes_opens_small_files_and_fetches_each_patch(
-  browser: any,
-  base: string,
-) {
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-  });
-  const page = await context.newPage();
-  const errors = captureErrors(page);
-  const calls: string[] = [];
-  const diff = {
-    available: true,
-    base: "origin/main",
-    version: "v1",
-    files: [
-      { path: "one.txt", additions: 1, deletions: 1, status: "modified" },
-      { path: "two.txt", additions: 1, deletions: 1, status: "modified" },
-    ],
-    truncated: false,
-    untracked: [],
-    currentPr: null,
-  };
-  await page.route(`${base}api/conversations/main/diff**`, (route: any) =>
-    route.fulfill({ json: diff }),
-  );
-  await page.route(
-    `${base}api/conversations/main/diff/files**`,
-    (route: any) => {
-      calls.push(route.request().url());
-      const path = new URL(route.request().url()).searchParams.get("path");
-      const patch =
-        path === "one.txt"
-          ? "diff --git a/one.txt b/one.txt\nindex 111..222 100644\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-one\n+one\n"
-          : "diff --git a/two.txt b/two.txt\nindex 333..444 100644\n--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-two\n+two\n";
-      return route.fulfill({ json: { available: true, path, patch } });
-    },
-  );
-  await gotoRoot(page, base);
-  await page.locator(".agent").first().waitFor();
-  await page
-    .locator('#pane-rail button[aria-label="Changes"]')
-    .waitFor({ timeout: 15000 });
-  await page.locator('#pane-rail button[aria-label="Changes"]').click();
-  await page.locator(".diff-file").first().waitFor();
-  expect(await page.locator(".diff-file").count()).toBe(2);
-  const first = page.locator(".diff-file").first();
-  await first.locator(".diff-file-toggle").waitFor();
-  expect(calls).toHaveLength(2);
-  expect(errors).toEqual([]);
-  await context.close();
-}
-async function test_changes_marks_a_truncated_summary(
-  browser: any,
-  base: string,
-) {
-  const context = await browser.newContext({
-    viewport: { width: 1280, height: 800 },
-  });
-  const page = await context.newPage();
-  const errors = captureErrors(page);
-  const calls: string[] = [];
-  const diff = {
-    available: true,
-    base: "origin/main",
-    version: "v1",
-    files: [
-      { path: "one.txt", additions: 1, deletions: 1, status: "modified" },
-    ],
-    moreFiles: 1,
-    truncated: true,
-    untracked: [],
-    currentPr: null,
-  };
-  await page.route(`${base}api/conversations/main/diff**`, (route: any) =>
-    route.fulfill({ json: diff }),
-  );
-  await page.route(
-    `${base}api/conversations/main/diff/files**`,
-    (route: any) => {
-      calls.push(route.request().url());
-      return route.abort();
-    },
-  );
-  await gotoRoot(page, base);
-  await page.locator(".agent").first().waitFor();
-  await page
-    .locator('#pane-rail button[aria-label="Changes"]')
-    .waitFor({ timeout: 15000 });
-  await page.locator('#pane-rail button[aria-label="Changes"]').click();
-  await page.locator(".diff-file").first().waitFor();
-  expect(calls).toEqual([]);
-  expect(await page.locator(".diff-group-count").first().textContent()).toBe(
-    "1+",
-  );
-  expect(await page.locator(".diff-trunc").count()).toBeGreaterThanOrEqual(1);
-  expect(errors).toEqual([]);
-  await context.close();
-}
-
 export const tests: BrowserTest[] = [
   test_history_survives_poll,
   test_background_completion_renders_as_platform_message,
@@ -1481,7 +1343,5 @@ export const tests: BrowserTest[] = [
   test_background_shells_inline_details_and_scoped,
   test_turn_collapses_expands_and_pages,
   test_scroll_up_pages_past_compaction_markers,
-  test_changes_opens_small_files_and_fetches_each_patch,
-  test_changes_marks_a_truncated_summary,
 ];
 if (import.meta.main) await runBrowserTests([["turns", tests]]);

@@ -1,125 +1,23 @@
 import { expect } from "bun:test";
 import {
   captureErrors,
-  closeWithRoutes,
-  gotoRoot,
-  routeArtifacts,
   runBrowserTests,
   startServer,
   stopServer,
-  visibleAndUncovered,
   LOGIN,
   type BrowserTest,
-  openSettingsPanel,
-} from "./common";
-import type { Page } from "playwright";
+} from "./harness";
+import { gotoRoot, openSettingsPanel } from "./app_page";
+import { visibleAndUncovered, expectHitCorners } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
+import { fontSize, openDetail, showCategory } from "./settings_support";
 import { expect as browserExpect } from "playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readRelease, releaseLabel } from "../../src/release";
 import { generateTheme, themePalettes } from "../../src/themes";
 
-const LIST_OPUS = {
-  id: "anthropic/claude-opus-5-5",
-  label: "Claude Opus 5.5",
-  route: "Claude",
-  context_window: 1_000_000,
-  reasoning_levels: ["low", "medium", "high", "xhigh", "max"],
-};
-const ALL_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-type LadderEntry = { model: string; reasoning: string };
-
-const fontSize = (el: unknown) =>
-  (globalThis as any).getComputedStyle(el).fontSize;
-
-async function routeLadder(
-  page: Page,
-  base: string,
-  options: { levels: LadderEntry[]; list: object[] },
-) {
-  const levels = Object.fromEntries(
-    options.levels.map((entry, i) => [String(i + 1), entry]),
-  );
-  const listed = new Set(
-    options.list.map((model) => (model as { id: string }).id),
-  );
-  const ladder = {
-    default_level: 3,
-    levels,
-    reachability: Object.fromEntries(
-      options.levels.map((entry, i) => [
-        String(i + 1),
-        listed.has(entry.model)
-          ? { ...entry, reachable: true, reason: "" }
-          : {
-              ...entry,
-              reachable: false,
-              reason: `level ${i + 1} model ${entry.model} is not in Pi's model list`,
-            },
-      ]),
-    ),
-    models: [...new Set(options.levels.map((entry) => entry.model))].map(
-      (id) => ({ id, label: id, context_window: null }),
-    ),
-    reasoning: ALL_LEVELS,
-  };
-  await page.route(`${base}api/settings/effort-levels`, (route) =>
-    route.fulfill({ json: ladder }),
-  );
-  await page.route(`${base}api/settings/model-list`, (route) =>
-    route.fulfill({
-      json: { models: options.list, reasoning: ALL_LEVELS, shown: null },
-    }),
-  );
-}
-
-async function openDetail(page: Page, name: RegExp): Promise<void> {
-  if (page.viewportSize()!.width <= 700)
-    await page.getByRole("button", { name }).click();
-}
-
-async function closeDetails(page: Page): Promise<void> {
-  const sheets = page.locator("dialog.settings-sheet[open]");
-  while (await sheets.count())
-    await sheets
-      .last()
-      .getByRole("button", { name: /^Close / })
-      .click();
-}
-
-async function showCategory(page: Page, cat: string): Promise<void> {
-  await closeDetails(page);
-  const back = page.locator(".settings-cat:not([hidden]) .settings-back");
-  if (await back.isVisible()) await back.click();
-  await page.locator(`#settings-nav button[data-cat="${cat}"]`).click();
-}
-
 export const tests: BrowserTest[] = [
-  // Regression: #2904 skipped updates do not offer an update button.
-  async function test_skipped_updates_hide_button(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    try {
-      const status = await (
-        await page.request.get(base + "api/settings/update")
-      ).json();
-      expect(status.skipped).toBeTruthy();
-      await gotoRoot(page, base);
-      await page.locator(".agent").first().waitFor();
-      await page.locator("#settings-btn").click();
-      await openDetail(page, /^Software update/);
-      await page
-        .locator(".update-status")
-        .getByText(status.skipped, { exact: true })
-        .waitFor();
-      expect(await page.locator(".update-now").isVisible()).toBeFalse();
-    } finally {
-      await context.close();
-    }
-  },
   async function test_settings_category_list_back_and_deep_links(
     browser,
     base,
@@ -136,23 +34,24 @@ export const tests: BrowserTest[] = [
     await openSettingsPanel(page);
     await page.locator("#settings-overlay.on").waitFor();
     const nav = page.locator("#settings-nav button");
-    await browserExpect(nav).toHaveText([
-      "Account",
-      "Appearance",
-      "Authentication",
+    const labels = [
+      "Providers",
       "Models",
-      "MCPs",
-      "Keyboard shortcuts",
-      "Agent status",
-    ]);
+      "Agents",
+      "Appearance",
+      "Remotes",
+      "Account",
+    ];
+    await browserExpect(nav).toHaveText(labels);
     for (const button of await nav.all())
       expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await browserExpect(page.locator("#settings-sections")).toBeHidden();
-    await page.locator("#settings-release").waitFor();
-    await visibleAndUncovered(page, "#settings-release");
-    await nav.getByText("Authentication", { exact: true }).tap();
+    const version = page.locator("#settings-release .settings-version");
+    await browserExpect(version).toBeVisible();
+    await expectHitCorners(version, 2);
+    await nav.getByText("Providers", { exact: true }).tap();
     const title = page.getByRole("heading", {
-      name: "Authentication",
+      name: "Providers",
       exact: true,
     });
     await browserExpect(title).toBeVisible();
@@ -168,10 +67,10 @@ export const tests: BrowserTest[] = [
     await back.tap();
     await browserExpect(title).toBeHidden();
     await browserExpect(
-      nav.getByText("Authentication", { exact: true }),
+      nav.getByText("Providers", { exact: true }),
     ).toBeVisible();
     await browserExpect(
-      page.locator('#settings-nav [data-cat="auth"]'),
+      page.locator('#settings-nav [data-cat="providers"]'),
     ).toBeFocused();
     const url = page.url();
     await nav.getByText("Models", { exact: true }).tap();
@@ -206,26 +105,57 @@ export const tests: BrowserTest[] = [
     ).toBeFocused();
     await page.locator("#settings-close").tap();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.evaluate(() =>
-      (globalThis as any).dispatchEvent(
-        new CustomEvent("recurse:open-settings", { detail: "models" }),
-      ),
-    );
+    await openSettingsPanel(page);
+    await browserExpect(nav).toHaveText(labels);
     const models = page.locator('#settings-nav button[data-cat="models"]');
     await browserExpect(models).toBeFocused();
     await browserExpect(
       page.getByRole("heading", { name: "Models", exact: true }),
     ).toBeVisible();
-    await showCategory(page, "account");
-    await openDetail(page, /^Add a remote$/);
+    await showCategory(page, "remotes");
+    await page.reload();
+    await openSettingsPanel(page);
+    await browserExpect(
+      page.locator('#settings-nav button[data-cat="remotes"]'),
+    ).toBeFocused();
+    await openDetail(page, /^Add a remote/);
     await browserExpect(
       page.locator(".remote-add input").first(),
     ).toBeVisible();
     for (const input of await page.locator(".remote-add input:visible").all())
       expect((await input.boundingBox())!.height).toBeLessThanOrEqual(44);
+    await page.addInitScript(() => {
+      const storage = (globalThis as any).Storage.prototype;
+      for (const name of ["getItem", "setItem"]) {
+        const original = storage[name];
+        storage[name] = function (key: string, ...rest: unknown[]) {
+          if (key === "recurse.settingsCategory")
+            throw new DOMException("Storage is denied", "SecurityError");
+          return original.call(this, key, ...rest);
+        };
+      }
+    });
+    await page.reload();
+    const providers = page.locator(
+      '#settings-nav button[data-cat="providers"]',
+    );
+    await openSettingsPanel(page);
+    await browserExpect(providers).toBeFocused();
+    await showCategory(page, "appearance");
+    await browserExpect(
+      page.getByRole("heading", {
+        name: "Appearance",
+        exact: true,
+        level: 2,
+      }),
+    ).toBeVisible();
+    await page.locator("#settings-close").click();
+    await openSettingsPanel(page);
+    await browserExpect(providers).toBeFocused();
     expect(errors).toEqual([]);
     await context.close();
   },
+  // Regression: #3540 a typed app name survives the settings load.
   async function test_phone_settings_branding_name_and_icon(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 412, height: 915 },
@@ -239,6 +169,7 @@ export const tests: BrowserTest[] = [
     await page.locator("#menu-btn").tap();
     await page.locator("#sidebar.open").waitFor();
     const mark = page.locator("#brand img");
+    expect(await page.locator("#brand-name").isVisible()).toBe(false);
     expect(await mark.isVisible()).toBe(true);
     expect(await mark.getAttribute("src")).toBe("/static/brand/mark.svg");
     await page.waitForFunction(
@@ -252,7 +183,7 @@ export const tests: BrowserTest[] = [
     const open = async () => {
       await openSettingsPanel(page);
       await page.locator('#settings-nav button[data-cat="appearance"]').tap();
-      await page.getByRole("button", { name: /^Name and icon / }).tap();
+      await page.getByRole("button", { name: /^Name and icon\b/ }).tap();
     };
     try {
       await gotoRoot(page, base);
@@ -261,6 +192,12 @@ export const tests: BrowserTest[] = [
         .locator('link[rel="icon"]')
         .last()
         .getAttribute("href");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/api/settings/branding", async (route) => {
+        if (route.request().method() === "GET") await held;
+        await route.fallback();
+      });
       await open();
       const section = page.locator(".settings-section").filter({
         has: page.getByRole("heading", {
@@ -269,6 +206,14 @@ export const tests: BrowserTest[] = [
         }),
       });
       const name = section.getByLabel("App name", { exact: true });
+      const controls = section
+        .locator("form.brand-settings")
+        .locator("input,button");
+      await browserExpect(controls).toHaveCount(5);
+      for (const control of await controls.all())
+        await browserExpect(control).toBeDisabled();
+      release();
+      await browserExpect(name).toBeEnabled();
       await name.fill(customName);
       await section
         .getByRole("button", { name: "Save name", exact: true })
@@ -291,14 +236,32 @@ export const tests: BrowserTest[] = [
       await page.locator("#settings-btn").waitFor({ state: "attached" });
       expect(await page.title()).toBe(customName);
       expect(await page.locator("#brand-name").textContent()).toBe(customName);
+      expect(
+        await page.locator("#brand-name").getAttribute("hidden"),
+      ).toBeNull();
+      const manifest = await (
+        await page.request.get(base + "manifest.webmanifest")
+      ).json();
+      expect(manifest.name).toBe(customName);
       const favicon = await page
         .locator('link[rel="icon"]')
         .last()
         .getAttribute("href");
       expect(favicon).toStartWith("/app-icon?v=");
+      expect(manifest.icons.map((icon: { src: string }) => icon.src)).toEqual([
+        favicon,
+      ]);
+      for (const link of await page.locator('link[rel="icon"]').all())
+        expect(await link.getAttribute("href")).toBe(favicon);
+      expect(await page.locator("#brand img").getAttribute("src")).toBe(
+        favicon,
+      );
       expect(
         await page.locator('link[rel="apple-touch-icon"]').getAttribute("href"),
       ).toBe(favicon);
+      await page.waitForFunction(
+        "document.querySelector('#brand img')?.naturalWidth > 0",
+      );
       const direct = await context.newPage();
       await direct.goto(base + favicon!.slice(1));
       expect(
@@ -313,10 +276,7 @@ export const tests: BrowserTest[] = [
         exact: true,
       });
       for (const control of await editor.locator("input,button").all()) {
-        await control.scrollIntoViewIfNeeded();
-        const box = await control.boundingBox();
-        expect(box!.height).toBeGreaterThanOrEqual(44);
-        expect(box!.width).toBeGreaterThanOrEqual(44);
+        await expectHitCorners(control);
       }
       await section.locator('[name="reset-name"]').tap();
       await section.getByRole("status").filter({ hasText: "Saved." }).waitFor();
@@ -324,12 +284,13 @@ export const tests: BrowserTest[] = [
       await section.getByRole("status").filter({ hasText: "Saved." }).waitFor();
       await page.reload();
       expect(await page.title()).toBe(originalTitle);
-      expect(await page.locator("#brand-name").textContent()).toBe(
-        originalTitle,
-      );
+      expect(await page.locator("#brand-name").isVisible()).toBe(false);
       expect(
         await page.locator('link[rel="icon"]').last().getAttribute("href"),
       ).toBe(originalIcon);
+      expect(await page.locator("#brand img").getAttribute("src")).toBe(
+        "/static/brand/mark.svg",
+      );
       expect(errors).toEqual([]);
     } finally {
       await context.request.post(base + "api/settings/branding", {
@@ -377,39 +338,17 @@ export const tests: BrowserTest[] = [
     await routeArtifacts(page, base);
     await gotoRoot(page, base);
     await page.locator(".agent").first().waitFor();
-    await page.route(`${base}api/settings/update`, (route) =>
-      route.fulfill({
-        json: {
-          release: { version: "0.1.0", commit: "abc1234" },
-          skipped: null,
-          checking: false,
-          channel: "release",
-          installed: "v0.1.0",
-          available: "v0.2.0",
-          checked_at: 1,
-          error: null,
-          update: null,
-        },
-      }),
-    );
     await openSettingsPanel(page);
     await page.locator("#settings-overlay.on").waitFor();
-    await page.locator("#settings-release").waitFor();
-    expect(await page.locator("#settings-release").innerText()).toBe(
+    const version = page.locator("#settings-release .settings-version");
+    await browserExpect(version).toHaveText(
       `Recurse ${releaseLabel(await readRelease())}`,
     );
-    await visibleAndUncovered(page, "#settings-release");
+    await browserExpect(version).toBeVisible();
+    await expectHitCorners(version, 2);
+    await browserExpect(page.locator("#settings-nav button")).toHaveCount(6);
     await page.locator('#settings-nav button[data-cat="account"]').tap();
-    await page.getByRole("button", { name: /^Software update/ }).tap();
-    const updateNow = page.getByRole("button", { name: "Update now" });
-    await updateNow.scrollIntoViewIfNeeded();
-    expect(await page.locator(".update-status").innerText()).toBe(
-      "Recurse v0.2.0 is available (installed: v0.1.0, newest release).",
-    );
-    await visibleAndUncovered(page, ".update-now");
-    await closeDetails(page);
-    expect(await page.locator("#settings-nav button").count()).toBe(7);
-    expect(await page.locator("#settings-modal .signout").count()).toBe(3);
+    expect(await page.locator("#settings-modal .signout").count()).toBe(0);
     expect(
       await page
         .getByRole("heading", {
@@ -419,12 +358,6 @@ export const tests: BrowserTest[] = [
         })
         .count(),
     ).toBe(0);
-    const [titleBox, groupBox] = await Promise.all([
-      page.getByRole("heading", { name: "Account", exact: true }).boundingBox(),
-      page.locator(".settings-section .group:visible").first().boundingBox(),
-    ]);
-    expect(Math.round(groupBox!.x)).toBe(Math.round(titleBox!.x));
-    expect(groupBox!.x + groupBox!.width).toBeLessThanOrEqual(390);
     await page
       .getByRole("button", { name: "Change password", exact: true })
       .tap();
@@ -433,7 +366,7 @@ export const tests: BrowserTest[] = [
     );
     expect(await password.first().evaluate(fontSize)).toBe("16px");
     expect((await password.first().boundingBox())!.height).toBe(44);
-    await closeDetails(page);
+    await showCategory(page, "agents");
     const notify = page.getByRole("switch", {
       name: "Notify me when a top-level agent finishes",
     });
@@ -477,34 +410,14 @@ export const tests: BrowserTest[] = [
     expect(
       await page.locator(".settings-section .msg.err:visible").textContent(),
     ).toBe("Registration failed - permission denied");
-    const other = String(
-      (
-        await page.evaluate(
-          async () =>
-            (
-              await fetch("/api/conversations", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: "{}",
-              })
-            ).json() as Promise<any>,
-        )
-      ).id,
-    );
-    const worker = context
-      .serviceWorkers()
-      .find((each) => each.url().endsWith("/push-worker.js"))!;
-    await worker.evaluate(
-      (cid) => (globalThis as any).openAgent(cid).catch(() => undefined),
-      other,
-    );
-    await page.waitForFunction(
-      (cid) =>
-        new URLSearchParams((globalThis as any).location.hash.slice(1)).get(
-          "agent",
-        ) === cid,
-      other,
-    );
+    const created = await context.request.post(`${base}api/conversations`, {
+      data: {},
+    });
+    const other = String((await created.json()).id);
+    await page.evaluate((cid) => {
+      (globalThis as any).location.hash = `agent=${cid}`;
+    }, other);
+    await page.waitForURL(`**/#agent=${other}`);
     await page.getByRole("button", { name: "Back to all settings" }).tap();
     await page.locator('#settings-nav button[data-cat="models"]').tap();
     expect(
@@ -556,23 +469,64 @@ export const tests: BrowserTest[] = [
       });
       const page = await context.newPage();
       const errors = captureErrors(page);
-      const open = async () => {
+      const open = async (category = "models") => {
         await page.locator(".agent").first().waitFor();
         await openSettingsPanel(page);
-        await page.locator('#settings-nav button[data-cat="models"]').click();
+        await showCategory(page, category);
       };
       await gotoRoot(page, base);
       await open();
       const warming = page.getByRole("switch", {
-        name: "Keep prompt cache warm while agents work",
+        name: "Keep context cached while agents work",
+        exact: true,
       });
       await browserExpect(warming).toBeEnabled();
       await browserExpect(warming).toBeChecked();
+      const compacting = page.getByRole("switch", {
+        name: "Compact long idle conversations before their cache expires",
+        exact: true,
+      });
+      await browserExpect(compacting).toBeEnabled();
+      await browserExpect(compacting).not.toBeChecked();
+      for (const [control, hint] of [
+        [
+          warming,
+          "Before the provider's cache expires, Recurse may resend the last request so the next reply can be faster and cheaper. Resends use tokens.",
+        ],
+        [
+          compacting,
+          "Older messages are summarized for the model; the thread keeps them.",
+        ],
+      ] as const) {
+        await browserExpect(control).toHaveAccessibleDescription(hint);
+        await browserExpect(control.locator("xpath=..")).toContainText(hint);
+      }
+      const minimum = page.getByRole("spinbutton", {
+        name: "Minimum conversation length for idle compaction (tokens)",
+      });
+      await browserExpect(minimum).not.toBeVisible();
+      await expectHitCorners(compacting.locator("xpath=.."));
+      await compacting.check();
+      await browserExpect(compacting).toBeEnabled();
+      await browserExpect(minimum).toBeVisible();
+      await browserExpect(minimum).toHaveValue("120000");
+      await expectHitCorners(minimum, width === 412 ? 44 : 36);
+      await minimum.fill("140000");
+      await minimum.press("Tab");
+      await browserExpect(minimum).toBeEnabled();
       await warming.uncheck();
       await browserExpect(warming).toBeEnabled();
       await page.reload({ waitUntil: "domcontentloaded" });
       await open();
       await browserExpect(warming).not.toBeChecked();
+      await browserExpect(compacting).toBeChecked();
+      await browserExpect(minimum).toHaveValue("140000");
+      await minimum.fill("120000");
+      await minimum.press("Tab");
+      await browserExpect(minimum).toBeEnabled();
+      await compacting.uncheck();
+      await browserExpect(compacting).toBeEnabled();
+      await browserExpect(minimum).not.toBeVisible();
       await warming.check();
       await browserExpect(warming).toBeEnabled();
       await openDetail(page, /^Maximum context window /);
@@ -582,76 +536,141 @@ export const tests: BrowserTest[] = [
       const slider = page.getByRole("slider", {
         name: "Maximum context window slider (tokens)",
       });
-      const limit = page.getByRole("switch", { name: "Limit context window" });
-      await browserExpect(limit).not.toBeChecked();
-      await browserExpect(maximum).toBeHidden();
-      await limit.check();
-      await browserExpect(maximum).toHaveValue("400000");
       expect(await slider.count()).toBe(1);
-      expect(await slider.inputValue()).toBe("400000");
+      await browserExpect(maximum).toHaveValue(/./);
+      const original = await maximum.inputValue();
+      expect(await slider.inputValue()).toBe(original);
       for (const control of [slider, maximum]) {
         const bounds = (await control.boundingBox())!;
-        expect(bounds.height).toBeGreaterThanOrEqual(width === 412 ? 44 : 36);
+        await expectHitCorners(control, width === 412 ? 44 : 36);
         expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
       }
-      await slider.fill("500000");
-      expect(await maximum.inputValue()).toBe("500000");
-      await maximum.fill("500123");
-      expect(await slider.inputValue()).toBe("500123");
-      await slider.focus();
-      await slider.press("ArrowRight");
-      expect(await maximum.inputValue()).toBe("500124");
-      expect(await slider.inputValue()).toBe("500124");
-      expect(
-        await maximum.evaluate(
-          (el) =>
-            (el as unknown as { validity: { valid: boolean } }).validity.valid,
-        ),
-      ).toBeTrue();
-      const card = page.locator("form", {
-        has: page.locator("#maximum-context-window"),
+      const card = maximum.locator("xpath=ancestor::form");
+      expect(await card.getByRole("button").count()).toBe(0);
+      const endpoint = "api/settings/maximum-context-window";
+      const stored = async () => {
+        const response = await page.request.get(base + endpoint);
+        return (await response.json()).maximum_context_window;
+      };
+      const savedNote = card.getByText(
+        "Saved. Applies when an agent process next starts.",
+      );
+      await page.evaluate((endpoint) => {
+        const browser = globalThis as any;
+        const trace: string[] = (browser.contextTrace = []);
+        browser.addEventListener("pointerup", () => trace.push("release"), {
+          once: true,
+        });
+        const send = browser.fetch;
+        browser.fetch = async (input: unknown, init?: any) => {
+          if (!String(input).endsWith(endpoint)) return send(input, init);
+          const name =
+            init?.method === "POST"
+              ? `POST ${JSON.parse(init.body).maximum_context_window}`
+              : "GET";
+          trace.push(name);
+          const response = await send(input, init);
+          trace.push(`${name} done`);
+          return response;
+        };
+      }, `/${endpoint}`);
+      const trace = (): Promise<string[]> =>
+        page.evaluate(() => (globalThis as any).contextTrace);
+      const sent = (name: string) => [name, `${name} done`];
+      const status = card.locator(".msg");
+      const remount = async () => {
+        await showCategory(page, "agents");
+        await showCategory(page, "models");
+        await openDetail(page, /^Maximum context window /);
+      };
+      const track = (await slider.boundingBox())!;
+      const y = track.y + track.height / 2;
+      await page.mouse.move(track.x + track.width / 2, y);
+      await page.mouse.down();
+      await page.mouse.move(track.x + track.width * 0.75, y, { steps: 5 });
+      const dragged = Number(await maximum.inputValue());
+      expect(dragged).toBe(Number(await slider.inputValue()));
+      await page.mouse.up();
+      await savedNote.waitFor();
+      expect(await trace()).toEqual(["release", ...sent(`POST ${dragged}`)]);
+      expect(await stored()).toBe(dragged);
+      const held: Array<() => void> = [];
+      let holding = true;
+      await page.route(`**/${endpoint}`, async (request) => {
+        if (holding && request.request().method() === "POST")
+          await new Promise<void>((resolve) => held.push(resolve));
+        await request.continue();
       });
-      await maximum.fill("63999");
-      await card.getByRole("button", { name: "Save", exact: true }).click();
-      expect(
-        await maximum.evaluate(
-          (el) =>
-            (el as unknown as { validity: { rangeUnderflow: boolean } })
-              .validity.rangeUnderflow,
-        ),
-      ).toBeTrue();
-      expect(await card.locator(".msg").innerText()).toBe("");
+      const release = () => {
+        holding = false;
+        for (const resolve of held.splice(0)) resolve();
+      };
+      try {
+        await maximum.fill("500123");
+        expect(await slider.inputValue()).toBe("500123");
+        await slider.focus();
+        await browserExpect.poll(() => held.length).toBe(1);
+        await slider.press("ArrowRight");
+        expect(await maximum.inputValue()).toBe("500124");
+        await browserExpect(slider).toBeFocused();
+        await browserExpect(status).toHaveText("Saving…");
+        held.shift()!();
+        await browserExpect.poll(() => held.length).toBe(1);
+        await browserExpect(status).toHaveText("Saving…");
+        await remount();
+        await browserExpect(slider).toBeDisabled();
+        held.shift()!();
+        await browserExpect(maximum).toHaveValue("500124");
+        await browserExpect(slider).toBeEnabled();
+        await slider.focus();
+        await slider.press("ArrowRight");
+        await browserExpect.poll(() => held.length).toBe(1);
+        await maximum.fill("777777");
+        release();
+        await browserExpect.poll(stored).toBe(500125);
+        await browserExpect(status).toHaveText("");
+        expect(await maximum.inputValue()).toBe("777777");
+      } finally {
+        release();
+        await page.unroute(`**/${endpoint}`);
+      }
       await maximum.fill("500123");
-      await card.getByRole("button", { name: "Save", exact: true }).click();
-      await page
-        .getByText("Saved. Applies when an agent process next starts.")
-        .waitFor();
+      await maximum.press("Enter");
+      await savedNote.waitFor();
+      await browserExpect(maximum).toBeFocused();
+      await maximum.fill("63999");
+      await maximum.press("Enter");
+      await browserExpect(maximum).toBeFocused();
+      await browserExpect(maximum).toHaveJSProperty(
+        "validationMessage",
+        "Value must be greater than or equal to 64000.",
+      );
+      await browserExpect(status).toHaveText("");
+      await remount();
+      await browserExpect(maximum).toHaveValue("500123");
+      await browserExpect(slider).toBeEnabled();
+      expect(await trace()).toEqual([
+        "release",
+        ...[`POST ${dragged}`, "POST 500123", "POST 500124", "GET"].flatMap(
+          sent,
+        ),
+        ...["POST 500125", "POST 500123", "GET"].flatMap(sent),
+      ]);
       await page.reload({ waitUntil: "domcontentloaded" });
       await open();
       await openDetail(page, /^Maximum context window /);
-      await page.waitForFunction(
-        "document.querySelector('#maximum-context-window').value === '500123'",
-      );
+      await browserExpect(maximum).toHaveValue("500123");
       expect(await slider.inputValue()).toBe("500123");
-      await browserExpect(limit).toBeChecked();
-      await limit.uncheck();
-      await browserExpect(maximum).toBeHidden();
-      await card.getByRole("button", { name: "Save", exact: true }).click();
-      await page
-        .getByText("Saved. Applies when an agent process next starts.")
-        .waitFor();
-      const stored = await page.request.get(
-        base + "api/settings/maximum-context-window",
-      );
-      expect((await stored.json()).maximum_context_window).toBeNull();
-      await showCategory(page, "account");
+      await maximum.fill(original);
+      await maximum.press("Tab");
+      await browserExpect.poll(stored).toBe(Number(original));
+      await savedNote.waitFor();
+      await showCategory(page, "agents");
       await openDetail(page, /^Deleted agents' history /);
       const retention = page.getByRole("spinbutton", {
         name: "Keep deleted agents' history (days)",
       });
-      await page.waitForFunction(
-        "document.querySelector('#deleted-agent-history')?.value !== ''",
-      );
+      await browserExpect(retention).toHaveValue(/./);
       const kept = await retention.inputValue();
       expect(Number(kept)).toBe(90);
       const history = retention.locator("xpath=ancestor::form");
@@ -666,12 +685,9 @@ export const tests: BrowserTest[] = [
         ).json(),
       ).toEqual({ days: 120 });
       await page.reload({ waitUntil: "domcontentloaded" });
-      await open();
-      await showCategory(page, "account");
+      await open("agents");
       await openDetail(page, /^Deleted agents' history /);
-      await page.waitForFunction(
-        "document.querySelector('#deleted-agent-history')?.value === '120'",
-      );
+      await browserExpect(retention).toHaveValue("120");
       await retention.fill(kept);
       await history.getByRole("button", { name: "Save", exact: true }).click();
       await history
@@ -681,8 +697,7 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
-  // Feature: #0 Settings checkboxes choose which models the composer's model menu lists.
-  async function test_model_menu_checkboxes_limit_the_composer_menu(
+  async function test_shortcut_pane_default_closed_persists_and_keymap_active(
     browser,
     base,
   ) {
@@ -691,178 +706,49 @@ export const tests: BrowserTest[] = [
     });
     const page = await context.newPage();
     const errors = captureErrors(page);
-    const status = {
-      updating: false,
-      updated_at: null,
-      count: 449,
-      error: "openrouter: Unable to connect.",
-    };
-    await page.route(`${base}api/settings/model-list-update`, (route) =>
-      route.request().method() === "POST"
-        ? route.fulfill({ status: 202, json: { ...status, updating: true } })
-        : route.fulfill({ json: status }),
-    );
-    await page.route(`${base}api/settings/model-list`, async (route) => {
-      const real = await (await route.fetch()).json();
-      return route.fulfill({
-        json: {
-          ...real,
-          models: [
-            LIST_OPUS,
-            {
-              ...LIST_OPUS,
-              id: "anthropic/claude-mythos-5-2",
-              label: "Mythos",
-            },
-            { ...LIST_OPUS, id: "openai-codex/gpt-6-sol", route: "ChatGPT" },
-          ],
-        },
-      });
-    });
     await gotoRoot(page, base);
     await page.locator(".agent").first().waitFor();
-    await openSettingsPanel(page);
-    await page.locator('#settings-nav button[data-cat="models"]').click();
-    const section = page.getByRole("region", {
-      name: "Model menu",
-      exact: true,
-    });
-    const boxes = section.locator(".shown-models input[type=checkbox]");
-    await boxes.first().waitFor();
-    const ids = await boxes.evaluateAll((els) =>
-      els.map((el) => (el as any).dataset.model as string),
-    );
-    expect(ids.length).toBeGreaterThan(1);
+    await page.locator("#shortcut-pane").waitFor();
     expect(
-      await boxes.evaluateAll((els) => els.every((el: any) => el.checked)),
+      await page.evaluate("!document.getElementById('shortcut-pane').open"),
     ).toBeTrue();
-    await section
-      .getByRole("button", { name: "Hide all", exact: true })
-      .click();
-    await browserExpect(section.locator(".shown-models :checked")).toHaveCount(
-      0,
+    const shortcutGroup = page
+      .locator("#shortcut-groups .shortcut-group")
+      .first();
+    await shortcutGroup.waitFor({ state: "attached" });
+    expect(await shortcutGroup.isVisible()).toBeFalse();
+    const storedPane = await page.evaluate(
+      "localStorage.getItem('recurse.shortcutsPaneOpen')",
     );
-    const kept = ids[ids.length - 1]!;
-    await section.locator(`input[data-model="${kept}"]`).check();
-    const shown = async () =>
-      (await (await page.request.get(base + "api/settings/model-list")).json())
-        .shown;
-    await browserExpect.poll(shown).toEqual([kept]);
-    await section
-      .getByRole("searchbox", { name: "Filter models" })
-      .fill("zzzz");
-    await section.getByText("No matching models", { exact: true }).waitFor();
-    await page.getByRole("button", { name: /^Update model list/ }).click();
-    await page
-      .getByText(
-        "Could not update: openrouter: Unable to connect. Using Pi's current list.",
-      )
-      .waitFor();
-    await page.keyboard.press("Escape");
-    await page.locator("#model-trigger").click();
-    const options = page.locator(".model-picker-option");
-    await browserExpect(options.first()).toBeVisible();
-    const listed = await options.evaluateAll((els) =>
-      els.map((el) => (el as any).dataset.model as string),
-    );
-    const current = await page
-      .locator('.model-picker-option[aria-selected="true"]')
-      .evaluateAll((els) => els.map((el) => (el as any).dataset.model));
-    expect(new Set(listed)).toEqual(new Set([kept, ...current]));
-    await page.request.post(base + "api/settings/shown-models", {
-      data: { shown: null },
-    });
-    expect(await shown()).toBeNull();
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  // Regression: #2357 loading friendly model metadata never flashes a raw id or resizes its slot.
-  async function test_composer_names_a_model_outside_the_ladder(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 412, height: 915 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const entry = { model: "anthropic/claude-opus-5-5", reasoning: "high" };
-    await routeLadder(page, base, {
-      levels: [entry, entry, entry, entry, entry],
-      list: [{ ...LIST_OPUS, label: "Opus from the list" }],
-    });
-    await page.route(`${base}api/settings/effort-levels`, async (route) => {
-      const response = await route.fetch();
-      return route.fulfill({
-        json: { ...(await response.json()), models: [] },
-      });
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const started = page.waitForRequest(`${base}api/settings/model-list`);
-    await page.route(`${base}api/settings/model-list`, async (route) => {
-      await gate;
-      await route.fallback();
-    });
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    await started;
-    const model = page.locator("#model-trigger .model-name");
-    const width = await model.evaluate(
-      (node) => node.getBoundingClientRect().width,
-    );
-    const before = await model.innerText();
-    release();
-    expect(before).toBe("Effort");
-    await page.waitForFunction(
-      "document.querySelector('#model-trigger .model-name').textContent === 'Opus from the list'",
-    );
-    expect(
-      await model.evaluate((node) => node.getBoundingClientRect().width),
-    ).toBe(width);
-    expect(errors).toEqual([]);
-    await closeWithRoutes(context);
-  },
-  async function test_keyboard_shortcuts_live_in_settings(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    expect(await page.locator("#sidebar #shortcut-groups").count()).toBe(0);
+    expect(storedPane === null || storedPane === "closed").toBeTrue();
     const composer = page.locator("#input");
     await page.evaluate("document.getElementById('input')?.blur()");
     await page.keyboard.press("j");
     expect(await composer.inputValue()).toBe("");
-    await page.locator("#settings-btn").click();
-    await page.locator('#settings-nav button[data-cat="keyboard"]').click();
-    const group = page.locator("#settings-sections .shortcut-group").first();
-    await group.waitFor();
-    expect(await group.locator("kbd").count()).toBeGreaterThan(0);
-    expect(await page.locator("#key-mode").isVisible()).toBeTrue();
-    await page.locator('#settings-nav button[data-cat="status"]').click();
-    const legend = page.locator("#status-legend");
-    await legend.waitFor();
-    const row = (name: string) =>
-      legend.locator(".status-legend-row", { hasText: name }).first();
-    await browserExpect(
-      row("Background work").locator(".waiting"),
-    ).toBeVisible();
-    expect(await row("Needs input").locator(".needs-input svg").count()).toBe(
-      1,
-    );
+    await page.locator("#shortcut-pane > summary").click();
     expect(
-      await row("Working")
-        .locator(".state-mark")
-        .evaluate(
-          (el) => (globalThis as any).getComputedStyle(el).animationName,
-        ),
-    ).toBe("state-spin");
-    if (process.env.RECURSE_SCREENSHOT_DIR)
-      await legend.screenshot({
-        path: `${process.env.RECURSE_SCREENSHOT_DIR}/status-legend.png`,
-      });
+      await page.evaluate("document.getElementById('shortcut-pane').open"),
+    ).toBeTrue();
+    await page.waitForFunction(
+      "localStorage.getItem('recurse.shortcutsPaneOpen') === 'open'",
+    );
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.locator(".agent").first().waitFor();
+    await page.waitForFunction("document.getElementById('shortcut-pane').open");
+    const titles = page.locator("#shortcut-groups .shortcut-title");
+    await shortcutGroup.waitFor();
+    await titles.last().waitFor();
+    await browserExpect(titles).toHaveText(
+      [
+        "When not typing",
+        "While typing",
+        "Agent actions",
+        "Open pane",
+        "Windows",
+        "Resize",
+      ],
+      { useInnerText: true },
+    );
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -937,9 +823,52 @@ export const tests: BrowserTest[] = [
       expect(await page.locator("#messages").isVisible()).toBeTrue();
       expect(await page.locator("#input").isVisible()).toBeTrue();
       await openSettingsPanel(page);
-      await showCategory(page, "account");
+      const customKeys = page.getByRole("heading", {
+        name: "Custom model keys",
+        exact: true,
+      });
+      await showCategory(page, "providers");
+      await page
+        .locator('.customkeys[aria-busy="false"]')
+        .waitFor({ state: "attached" });
+      await browserExpect(
+        page.getByRole("button", { name: /^Claude / }),
+      ).toBeVisible();
+      await browserExpect(customKeys).toBeHidden();
+      await writeFile(
+        join(server.data, "data/config/model-providers.json"),
+        JSON.stringify({
+          providers: {
+            "local-llm": {
+              base_url: "http://127.0.0.1:9/v1",
+              env_key: "LOCAL_LLM_KEY",
+              wire_api: "completions",
+              models: [{ id: "small" }],
+            },
+          },
+        }),
+      );
+      await browserExpect
+        .poll(async () =>
+          Object.keys(
+            await (
+              await context.request.get(
+                `${server.base}api/pi/custom-provider-auth`,
+              )
+            ).json(),
+          ),
+        )
+        .toEqual(["local-llm"]);
+      await showCategory(page, "providers");
+      await browserExpect(customKeys).toBeVisible();
+      await browserExpect(
+        page.getByRole("button", { name: /^local-llm No key saved/ }),
+      ).toBeVisible();
       const homes = page.locator(".remotes-settings .remote-incoming");
-      await homes.getByText("No homes have access.", { exact: true }).waitFor();
+      const homesRead = homes.locator('.group[aria-busy="false"]');
+      await showCategory(page, "remotes");
+      await homesRead.waitFor({ state: "attached" });
+      await browserExpect(homes).toBeHidden();
       const ids: string[] = [];
       for (let i = 0; i < 2; i++) {
         const minted = await context.request.post(
@@ -951,9 +880,16 @@ export const tests: BrowserTest[] = [
         expect(minted.status()).toBe(200);
         ids.push(((await minted.json()) as { id: string }).id);
       }
-      await page.locator("#settings-close").tap();
-      await openSettingsPanel(page);
-      await showCategory(page, "account");
+      await showCategory(page, "remotes");
+      await browserExpect(homes.getByRole("button")).toHaveCount(2);
+      const [titleBox, groupBox] = await Promise.all([
+        page
+          .getByRole("heading", { name: "Remotes", exact: true })
+          .boundingBox(),
+        homes.locator(".group").boundingBox(),
+      ]);
+      expect(Math.round(groupBox!.x)).toBe(Math.round(titleBox!.x));
+      expect(groupBox!.x + groupBox!.width).toBeLessThanOrEqual(390);
       for (const id of ids) {
         const address = `@browser-home\\.${id.slice(0, 6)}`;
         await homes
@@ -972,339 +908,26 @@ export const tests: BrowserTest[] = [
             ),
           ),
         ).toBeVisible();
+        const reread = page.waitForResponse(
+          (response) =>
+            response.request().method() === "GET" &&
+            response.url().endsWith("/api/backend-keys"),
+        );
         await details
           .getByRole("button", { name: "Revoke access", exact: true })
           .tap();
         await browserExpect(details).toHaveCount(0);
+        await reread;
+        await homesRead.waitFor({ state: "attached" });
       }
-      await homes.getByText("No homes have access.", { exact: true }).waitFor();
+      await browserExpect(homes).toBeHidden();
+      await browserExpect(
+        page.getByRole("button", { name: "Add a remote", exact: true }),
+      ).toBeVisible();
       expect(errors).toEqual([]);
     } finally {
       await context.close();
       await stopServer(server);
-    }
-  },
-  // Feature: #2963 subscription sign-in opens the provider and takes the pasted address.
-  async function test_subscription_sign_in_pastes_the_redirect_address(
-    browser,
-    base,
-  ) {
-    const context = await browser.newContext({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    for (const [authorize, callback, code] of [
-      [
-        "https://claude.ai/oauth/authorize",
-        "http://localhost:53692/callback",
-        "claude-code",
-      ],
-      [
-        "https://auth.openai.com/oauth/authorize",
-        "http://localhost:1455/auth/callback",
-        "chatgpt-code",
-      ],
-    ]) {
-      await context.route(`${authorize}**`, (route) => {
-        const state = new URL(route.request().url()).searchParams.get("state");
-        const target = `${callback}?code=${code}&state=${state}`;
-        return route.fulfill({
-          contentType: "text/html",
-          body: `<script>location.replace(${JSON.stringify(target)})</script>`,
-        });
-      });
-      await context.route(`${callback}**`, (route) =>
-        route.fulfill({ status: 404, body: "unreachable" }),
-      );
-    }
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const requests: Record<string, string>[] = [];
-    const replies: [number, string][] = [
-      [
-        200,
-        JSON.stringify({
-          access_token: "sk-test-acc",
-          refresh_token: "sk-test-ref",
-          expires_in: 3600,
-        }),
-      ],
-      [429, "slow"],
-    ];
-    const tokens = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: async (call) => {
-        requests.push({
-          path: new URL(call.url).pathname,
-          ...Object.fromEntries(new URLSearchParams(await call.text())),
-        });
-        const [status, body] = replies.shift() ?? [500, "no reply"];
-        return new Response(body, { status });
-      },
-    });
-    const account = Buffer.from(
-      JSON.stringify({
-        "https://api.openai.com/auth": { chatgpt_account_id: "acct" },
-      }),
-    ).toString("base64url");
-    const chatgptToken = JSON.stringify({
-      access_token: `h.${account}.s`,
-      refresh_token: "sk-test-cref",
-      expires_in: 7200,
-    });
-    try {
-      await gotoRoot(page, base);
-      await page.locator(".agent").first().waitFor();
-      await page.request.post(`${base}__browser-test/subscription-token-urls`, {
-        data: {
-          claude: `${tokens.url}claude/token`,
-          chatgpt: `${tokens.url}codex/token`,
-        },
-      });
-      await openSettingsPanel(page);
-      await page.locator('#settings-nav button[data-cat="auth"]').tap();
-      const signIn = async (title: string, name: string) => {
-        await closeDetails(page);
-        await page
-          .locator(
-            `.provider[data-provider="${title.toLowerCase()}"] > .settings-detail > button.settings-row`,
-          )
-          .tap();
-        const section = page.getByRole("region", { name: title, exact: true });
-        const subscription = section.getByRole("button", {
-          name: "Subscription",
-        });
-        await section.getByRole("button", { name: "API key" }).tap();
-        await browserExpect(section.locator("button.primary")).toHaveText(
-          "Save key",
-        );
-        await subscription.tap();
-        await browserExpect(section.locator(".keypanel")).toBeHidden();
-        const open = section.getByRole("link", {
-          name: `Open ${name} sign-in`,
-        });
-        const answer = section.getByRole("textbox", {
-          name: `Address after signing in to ${name}`,
-        });
-        const finish = section.getByRole("button", { name: "Finish sign-in" });
-        for (const control of [open, answer, finish]) {
-          await control.waitFor();
-          expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(
-            44,
-          );
-        }
-        await browserExpect(open).toBeFocused();
-        const [provider] = await Promise.all([
-          context.waitForEvent("page"),
-          open.tap(),
-        ]);
-        await provider.waitForURL(/^http:\/\/localhost:\d+\/.*\?code=/);
-        const state = new URL(provider.url()).searchParams.get("state");
-        await answer.fill(provider.url());
-        await provider.close();
-        await finish.tap();
-        return { section, state };
-      };
-
-      const claude = await signIn("Claude", "Claude");
-      await browserExpect(
-        claude.section.getByText("Logged in with your Claude subscription."),
-      ).toBeVisible();
-      await browserExpect(
-        page.locator(
-          '.provider[data-provider="claude"] > .settings-detail > button.settings-row .settings-row-value',
-        ),
-      ).toHaveText("Subscription · signed in");
-      await browserExpect(claude.section.locator(".paste-sign-in")).toHaveCount(
-        0,
-      );
-
-      const chatgpt = await signIn("OpenAI", "ChatGPT");
-      const command = chatgpt.section.locator(".localfb pre");
-      await browserExpect(command).toContainText("code=chatgpt-code");
-      await browserExpect(
-        chatgpt.section.locator(".paste-sign-in"),
-      ).toHaveCount(0);
-      await chatgpt.section
-        .getByRole("textbox", { name: "Command output" })
-        .fill(chatgptToken);
-      await chatgpt.section
-        .locator(".localfb")
-        .getByRole("button", { name: "Finish sign-in" })
-        .tap();
-      await browserExpect(
-        chatgpt.section.getByText("Logged in with your ChatGPT subscription."),
-      ).toBeVisible();
-      await browserExpect(chatgpt.section.locator(".localfb")).toBeHidden();
-
-      expect(requests.map((request) => [request.path, request.code])).toEqual([
-        ["/claude/token", "claude-code"],
-        ["/codex/token", "chatgpt-code"],
-      ]);
-      expect(requests[0]!.code_verifier).toBe(claude.state!);
-      expect(errors).toEqual([]);
-    } finally {
-      for (const path of ["auth", "codex-auth"])
-        await page.request.post(`${base}api/pi/${path}/logout`);
-      await context.close();
-      await tokens.stop(true);
-    }
-  },
-  // Feature: #2932 response-header usage limits show under each login.
-  async function test_usage_limits_from_response_headers(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const at = (hours: number) =>
-      String(Math.floor(Date.now() / 1000) + hours * 3600);
-    try {
-      for (const path of ["auth", "codex-auth"])
-        expect(
-          (
-            await page.request.post(`${base}api/pi/${path}/api-key`, {
-              data: { key: "browser-test-inline-key" },
-            })
-          ).ok(),
-        ).toBeTrue();
-      for (const [name, headers] of [
-        [
-          "anthropic-sse",
-          {
-            "anthropic-ratelimit-unified-status": "allowed",
-            "anthropic-ratelimit-unified-5h-status": "allowed",
-            "anthropic-ratelimit-unified-5h-utilization": "0.62",
-            "anthropic-ratelimit-unified-5h-reset": at(2),
-            "anthropic-ratelimit-unified-7d-status": "allowed",
-            "anthropic-ratelimit-unified-7d-utilization": "0.18",
-            "anthropic-ratelimit-unified-7d-reset": at(72),
-            "anthropic-ratelimit-unified-representative-claim": "five_hour",
-            "anthropic-ratelimit-unified-reset": at(2),
-          },
-        ],
-        [
-          "openai-codex-sse",
-          {
-            "x-codex-primary-used-percent": "41",
-            "x-codex-primary-window-minutes": "300",
-            "x-codex-primary-reset-at": at(1),
-            "x-codex-secondary-used-percent": "7",
-            "x-codex-secondary-window-minutes": "10080",
-            "x-codex-secondary-reset-at": at(120),
-          },
-        ],
-      ] as const) {
-        const chat = await context.newPage();
-        const chatErrors = captureErrors(chat);
-        const seeded = await chat.request.post(
-          `${base}__browser-test/seed-provider-replay`,
-          { data: { name, headers } },
-        );
-        const { agent } = await seeded.json();
-        await chat.goto(`${base}#agent=${agent}`);
-        await chat.locator("#input").fill("Public usage message.");
-        await chat.locator("#send").click();
-        await chat.getByText("RECORDED_PROVIDER_OK", { exact: true }).waitFor();
-        await browserExpect(chat.locator("#send.stop")).toHaveCount(0);
-        const status = await chat.request.post(
-          `${base}__browser-test/provider-replay-status`,
-          { data: { agent, close: true } },
-        );
-        expect(await status.json()).toEqual({ requests: 1, failures: [] });
-        expect(chatErrors).toEqual([]);
-        await chat.close();
-      }
-      await gotoRoot(page, base);
-      await page.locator(".agent").first().waitFor();
-      await page.locator("#settings-btn").click();
-      await page.locator('#settings-nav button[data-cat="auth"]').click();
-      const time = String.raw`(?:\w{3} )?\d\d:\d\d`;
-      for (const title of ["Claude", "OpenAI", "OpenRouter"]) {
-        const section = page.getByRole("region", { name: title, exact: true });
-        await browserExpect(section).toBeVisible();
-        await browserExpect(
-          section.getByRole("button", { name: "API key", exact: true }),
-        ).toBeVisible();
-        if (title !== "OpenRouter") {
-          await browserExpect(
-            section.getByRole("button", { name: /^Subscription/ }),
-          ).toBeVisible();
-          await browserExpect(
-            section.getByRole("button", { name: "Log out", exact: true }),
-          ).toBeVisible();
-        }
-      }
-      await browserExpect(page.locator("dialog[open]")).toHaveCount(0);
-      for (const width of [1280, 412]) {
-        await page.setViewportSize({ width, height: 915 });
-        for (const [title, left] of [
-          ["Claude", ["38", "82"]],
-          ["OpenAI", ["59", "93"]],
-        ] as const) {
-          await closeDetails(page);
-          const provider = page.locator(
-            `.provider[data-provider="${title.toLowerCase()}"]`,
-          );
-          const section = page.getByRole("region", {
-            name: title,
-            exact: true,
-          });
-          if (width === 412) {
-            await browserExpect(section).toBeHidden();
-            await provider
-              .locator(":scope > .settings-detail > button.settings-row")
-              .click();
-            await browserExpect(
-              page.getByRole("dialog", { name: title, exact: true }),
-            ).toBeVisible();
-          }
-          await browserExpect(section.locator(".usage-name")).toHaveText([
-            "5-hour",
-            "Weekly",
-          ]);
-          await browserExpect(section.locator(".usage-text")).toHaveText(
-            left.map(
-              (percent) => new RegExp(`^${percent}% left, resets ${time}$`),
-            ),
-          );
-          expect(
-            await section
-              .getByRole("progressbar")
-              .evaluateAll((bars) =>
-                bars.map((bar) => bar.getAttribute("aria-valuenow")),
-              ),
-          ).toEqual([...left]);
-          await browserExpect(
-            section.locator(".usage-limits .hint"),
-          ).toHaveText(new RegExp(`^As of ${time}$`));
-        }
-      }
-      await page
-        .getByRole("button", { name: "Close OpenAI", exact: true })
-        .click();
-      await page
-        .locator(
-          '.provider[data-provider="claude"] > .settings-detail > button.settings-row',
-        )
-        .click();
-      const claude = page.getByRole("region", { name: "Claude", exact: true });
-      await claude
-        .getByRole("button", { name: "API key", exact: true })
-        .click();
-      const key = claude.getByLabel("Anthropic API key");
-      await key.fill("unsaved-test-key");
-      await page.setViewportSize({ width: 1280, height: 915 });
-      await browserExpect(page.locator("dialog[open]")).toHaveCount(0);
-      await browserExpect(key).toBeVisible();
-      await browserExpect(key).toHaveValue("unsaved-test-key");
-      expect(errors).toEqual([]);
-    } finally {
-      for (const path of ["auth", "codex-auth"])
-        await page.request.post(`${base}api/pi/${path}/logout`);
-      await context.close();
     }
   },
 ];

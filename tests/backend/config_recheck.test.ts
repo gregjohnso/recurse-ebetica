@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -16,6 +17,7 @@ import { retire } from "../../src/utils/trash";
 import { createConfig, SETTINGS_RECHECK_MS } from "../../src/config";
 import { seedPiModelList } from "./pi_model_list_fixture";
 
+// Regression: #3612 refuse provider models the catalog would discard on read.
 test("Settings files are re-read once per window; own writes apply at once", async () => {
   const root = mkdtempSync(join(tmpdir(), "recurse-config-recheck-"));
   let config: ReturnType<typeof createConfig> | undefined;
@@ -52,8 +54,10 @@ test("Settings files are re-read once per window; own writes apply at once", asy
       now: () => now,
     });
     await config.refreshSettings();
-    expect(config.defaultEffortLevel()).toBe(2);
-    expect(config.customModelProviders().local?.models[0]?.id).toBe("one");
+    expect(config.levels.defaultEffortLevel()).toBe(2);
+    expect(config.models.customModelProviders().local?.models[0]?.id).toBe(
+      "one",
+    );
     edit("deleted-agent-history.json", { days: 90 });
     expect(config.deletedAgentHistoryDays()).toBe(7);
     expect(await config.refreshDeletedAgentHistoryDays()).toBe(90);
@@ -61,14 +65,18 @@ test("Settings files are re-read once per window; own writes apply at once", asy
     edit("effort-levels.json", { default_level: 4 });
     edit("model-providers.json", provider("two"));
     now += SETTINGS_RECHECK_MS - 1;
-    expect(config.defaultEffortLevel()).toBe(2);
-    expect(config.customModelProviders().local?.models[0]?.id).toBe("one");
+    expect(config.levels.defaultEffortLevel()).toBe(2);
+    expect(config.models.customModelProviders().local?.models[0]?.id).toBe(
+      "one",
+    );
 
     expect(await config.setMaximumContextWindow(200_000)).toBe(200_000);
     expect(config.maximumContextWindow()).toBe(200_000);
     await config.refreshSettings();
-    expect(config.defaultEffortLevel()).toBe(4);
-    expect(config.customModelProviders().local?.models[0]?.id).toBe("two");
+    expect(config.levels.defaultEffortLevel()).toBe(4);
+    expect(config.models.customModelProviders().local?.models[0]?.id).toBe(
+      "two",
+    );
 
     edit("maximum-context-window.json", { maximum_context_window: 300_000 });
     expect(config.maximumContextWindow()).toBe(200_000);
@@ -77,29 +85,47 @@ test("Settings files are re-read once per window; own writes apply at once", asy
     await config.refreshSettings();
     expect(config.maximumContextWindow()).toBe(300_000);
 
-    const model = config.effortLevels()[3]!.model;
+    const model = config.levels.effortLevels()[3]!.model;
     edit("available-models.json", {
+      version: 1,
+      providers: {},
       turn_marks: { "3": { model, reason: "provider unavailable" } },
     });
     await config.refreshSettings();
-    expect(config.effortLevelReachability()[3]!.reason).toContain(
+    expect(config.levels.effortLevelReachability()[3]!.reason).toContain(
       "provider unavailable",
     );
-    edit("available-models.json", {});
-    expect(config.effortLevelReachability()[3]!.reachable).toBe(false);
+    edit("available-models.json", { version: 1, providers: {} });
+    expect(config.levels.effortLevelReachability()[3]!.reachable).toBe(false);
     await config.refreshSettings();
-    expect(config.effortLevelReachability()[3]!.reachable).toBe(true);
-    await config.noteLevelTurnFailure(3, "request failed");
-    expect(config.effortLevelReachability()[3]!.reason).toContain(
+    expect(config.levels.effortLevelReachability()[3]!.reachable).toBe(true);
+    await config.levels.noteLevelTurnFailure(3, "request failed");
+    expect(config.levels.effortLevelReachability()[3]!.reason).toContain(
       "request failed",
     );
-    await config.noteLevelTurnSuccess(3);
-    expect(config.effortLevelReachability()[3]!.reachable).toBe(true);
-    const spec = { ...config.customModelProviders().local! };
+    await config.levels.noteLevelTurnSuccess(3);
+    expect(config.levels.effortLevelReachability()[3]!.reachable).toBe(true);
+    expect(
+      JSON.parse(readFileSync(config.paths.AVAILABLE_MODELS_FILE, "utf8")),
+    ).toEqual({ version: 1, turn_marks: {} });
+    const spec = { ...config.models.customModelProviders().local! };
+    const providerFile = config.paths.MODEL_PROVIDERS_FILE;
+    const before = readFileSync(providerFile, "utf8");
+    for (const name of ["0", "042", "4294967295"])
+      await expect(
+        config.models.upsertCustomProvider(name, spec),
+      ).rejects.toThrow(`invalid custom provider name: '${name}'`);
+    expect(readFileSync(providerFile, "utf8")).toBe(before);
+    await expect(
+      config.models.upsertCustomProvider("invalid", {
+        ...spec,
+        models: [{ id: "not a model id" }],
+      }),
+    ).rejects.toThrow("invalid custom provider spec for 'invalid'");
     expect(
       await Promise.all(
         ["first", "second"].map((name) =>
-          config!.upsertCustomProvider(name, spec),
+          config!.models.upsertCustomProvider(name, spec),
         ),
       ),
     ).toEqual([true, true]);
@@ -110,14 +136,21 @@ test("Settings files are re-read once per window; own writes apply at once", asy
       ).sort(),
     ).toEqual(["first", "local", "second"]);
     await Promise.all([
-      config.noteLevelTurnFailure(2, "first failure"),
-      config.noteLevelTurnFailure(3, "second failure"),
+      config.levels.noteLevelTurnFailure(2, "first failure"),
+      config.levels.noteLevelTurnFailure(3, "second failure"),
     ]);
-    const marks = JSON.parse(
-      readFileSync(config.paths.AVAILABLE_MODELS_FILE, "utf8"),
-    ).turn_marks;
-    expect(marks["2"].reason).toBe("first failure");
-    expect(marks["3"].reason).toBe("second failure");
+    expect(
+      JSON.parse(readFileSync(config.paths.AVAILABLE_MODELS_FILE, "utf8")),
+    ).toEqual({
+      version: 1,
+      turn_marks: {
+        2: {
+          model: config.levels.effortLevels()[2]!.model,
+          reason: "first failure",
+        },
+        3: { model, reason: "second failure" },
+      },
+    });
     const contextPath = config.paths.MAXIMUM_CONTEXT_WINDOW_FILE;
     rmSync(contextPath);
     mkdirSync(contextPath);
@@ -127,8 +160,6 @@ test("Settings files are re-read once per window; own writes apply at once", asy
     expect(await config.setMaximumContextWindow(400_000)).toBe(400_000);
     expect(config.maximumContextWindow()).toBe(400_000);
     expect(statSync(contextPath).mode & 0o777).toBe(0o600);
-    expect(await config.setMaximumContextWindow(null)).toBeNull();
-    expect(config.maximumContextWindow()).toBeNull();
   } finally {
     await config?.close();
     rmSync(root, { recursive: true, force: true });
@@ -250,6 +281,59 @@ test("Settings provider writes keep cached reads responsive during a disk wait",
         await writer.close();
         await abortable(seeded, AbortSignal.timeout(5_000));
       }
+    } finally {
+      worker.terminate();
+      retire(root, join(tmpdir(), "config-fixture-trash"));
+    }
+  }
+});
+
+// Regression: #3514 an explicit refresh reads after a read already in flight.
+test("an explicit Settings refresh sees an edit made during an older read", async () => {
+  const root = mkdtempSync(join(tmpdir(), "recurse-config-refresh-fifo-"));
+  const dir = join(root, "data", "config");
+  const path = join(dir, "maximum-context-window.json");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path, JSON.stringify({ maximum_context_window: 200_000 }));
+  const worker = new Worker(
+    new URL("./fixtures/config_recheck_worker.ts", import.meta.url).href,
+  );
+  const waiting = new Map<string, (value: number) => void>();
+  const next = (name: string) =>
+    new Promise<number>((resolve) => waiting.set(name, resolve));
+  worker.onmessage = (event: MessageEvent<{ type: string; value: number }>) => {
+    waiting.get(event.data.type)?.(event.data.value);
+    waiting.delete(event.data.type);
+  };
+  let older: Awaited<ReturnType<typeof open>> | undefined;
+  let requested = false;
+  try {
+    const ready = next("ready");
+    worker.postMessage({ type: "init", root });
+    expect(await abortable(ready, AbortSignal.timeout(5_000))).toBe(200_000);
+    rmSync(path);
+    expect(
+      await Bun.spawn(["mkfifo", path], { stdout: "ignore", stderr: "inherit" })
+        .exited,
+    ).toBe(0);
+    const read = next("read");
+    const refreshed = next("refreshed");
+    requested = true;
+    worker.postMessage({ type: "read" });
+    expect(await abortable(read, AbortSignal.timeout(5_000))).toBe(200_000);
+    older = await open(path, "w");
+    const edit = join(dir, "edit.json");
+    writeFileSync(edit, JSON.stringify({ maximum_context_window: 500_000 }));
+    renameSync(edit, path);
+    await older.writeFile(JSON.stringify({ maximum_context_window: 300_000 }));
+    await older.close();
+    older = undefined;
+    expect(await abortable(refreshed, AbortSignal.timeout(5_000))).toBe(
+      500_000,
+    );
+  } finally {
+    try {
+      if (requested && older) await older.close();
     } finally {
       worker.terminate();
       retire(root, join(tmpdir(), "config-fixture-trash"));

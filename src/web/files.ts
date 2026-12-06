@@ -1,12 +1,13 @@
-// Owner-scoped files: foreign owner is 404; draft tokens scope staged uploads.
-// Inert downloads; raster/media previews use a scriptless sandbox.
-// Active HTML/SVG Artifacts use sandbox CSP; relays never change stored bytes.
-// Bound upload bodies before multipart parsing; routes only delegate storage.
+// Owner-scoped files and draft uploads: foreign owners are 404; bound bodies.
+// Downloads are inert; image/media/Artifact previews retain sandbox CSP.
+// Saved app state is operator-only HTTP: raw JSON, owner-scoped, no-store.
+// Operator-only path images: bounded no-store snapshots scoped by conversation.
 
 import { basename, extname } from "node:path";
 import { timingDetail, timingFailure } from "../observability/request_timing";
 
 import * as artifacts from "../artifacts";
+import { readAppState, writeAppState } from "../artifact_app_state";
 import { artifactPreview } from "../artifacts/preview";
 import { themedHtml } from "../artifacts/theme";
 import { readTheme } from "../themes";
@@ -24,15 +25,17 @@ import {
 } from "../agents/runtime/attachments/crop";
 import type { OpenedDownload } from "../agents/runtime/attachments/preview";
 import { contentDisposition } from "../agents/runtime/attachments/published";
-import { parsePythonJson } from "../utils/py_compact_json";
+import { parsePythonJson } from "../utils/python-json";
 import { parseUrlencoded } from "./login";
 import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
 import { rangedResponse, type OpenedFile } from "./static";
-import { conditionalBytes, PRIVATE_REVALIDATE } from "./caching";
+import { conditionalBytes, PRIVATE_REVALIDATE, weakEtag } from "./caching";
 import { resizable, thumbnail } from "./thumbnails";
+import { agentMarked, isOperator } from "./request_auth";
+import { readPathImage } from "./path_image";
 
 /** Image extensions render inline; any other upload is a download. */
-export const ATTACH_TYPES: Readonly<Record<string, string>> = {
+const ATTACH_TYPES: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -43,13 +46,13 @@ export const ATTACH_TYPES: Readonly<Record<string, string>> = {
 const PREVIEW_CSP = "default-src 'none'; sandbox";
 const SVG_PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
-export const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
+const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 // Owner-bound, attacker-influenced bytes: never shared-cached or re-sniffed.
-export const ARTIFACT_SAFE_HEADERS: Readonly<Record<string, string>> = {
+const ARTIFACT_SAFE_HEADERS: Readonly<Record<string, string>> = {
   "cache-control": "private, no-store",
   "x-content-type-options": "nosniff",
 };
-export const ARTIFACT_INLINE_TYPES: ReadonlySet<string> = new Set([
+const ARTIFACT_INLINE_TYPES: ReadonlySet<string> = new Set([
   "text/html",
   "text/markdown",
   "text/plain",
@@ -61,11 +64,11 @@ export const ARTIFACT_INLINE_TYPES: ReadonlySet<string> = new Set([
   "application/pdf",
 ]);
 /** Opaque-origin sandbox: live scripts never reach the app session. */
-export const ARTIFACT_AGENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const ARTIFACT_AGENT_RE = /^[A-Za-z0-9_-]{1,128}$/;
 /** Starlette's MultiPartParser max_part_size for non-file fields. */
-export const MULTIPART_FIELD_MAX_BYTES = 1024 * 1024;
+const MULTIPART_FIELD_MAX_BYTES = 1024 * 1024;
 /** Starlette's max_files and max_fields. */
-export const MULTIPART_MAX_ITEMS = 1000;
+const MULTIPART_MAX_ITEMS = 1000;
 /** Upload bodies past one maximal file plus 1 MiB of form are refused. */
 export const UPLOAD_BODY_MAX_BYTES = ATTACH_MAX_BYTES + 1024 * 1024;
 
@@ -74,6 +77,8 @@ type Rec = Record<string, unknown>;
 
 export interface FilesRoutesDeps {
   readonly themesFile: string;
+  /** Effective Durable cwd, falling back to the conversation's workdir. */
+  imageCwd(cid: string): Promise<string | null>;
   /** 503 `service_storage_unavailable` + Retry-After until action-ready. */
   requireActionReady(): void;
   readonly drafts: {
@@ -114,8 +119,11 @@ export interface FilesRoutesDeps {
   mutateExternalStorage<T>(work: () => Promise<T>): Promise<T>;
   /** mutation_guard._to_thread_fenced. */
   fenced<T>(work: () => Promise<T>): Promise<T>;
-  /** supervisor.deliver(owner, text, start=False, source/origin=platform). */
-  deliverPlatformNote(owner: string, text: string): Promise<unknown>;
+  removeArtifact(
+    owner: string,
+    id: string,
+    expected: string,
+  ): Promise<{ result: Rec; complete: boolean }>;
 }
 
 const errorName = (error: unknown) =>
@@ -125,7 +133,7 @@ const keyErrorText = (error: Error) =>
   /^'.*'$/s.test(error.message) ? error.message : `'${error.message}'`;
 
 /** Map a store AttachmentError to its honest HTTP status. */
-export function attachmentErrorResponse(error: Error): HttpError {
+function attachmentErrorResponse(error: Error): HttpError {
   const text = error.message;
   if (error instanceof CropConflict) return new HttpError(409, text);
   if (text.includes("unavailable"))
@@ -155,6 +163,8 @@ export function artifactFailure(error: unknown): never {
             : "storage_or_validation",
     );
   }
+  if (error instanceof artifacts.ArtifactGitMissing)
+    throw new HttpError(503, error.message);
   if (error instanceof artifacts.ArtifactNotFound)
     throw new HttpError(404, "artifact not found");
   if (error instanceof artifacts.ArtifactConflict)
@@ -168,51 +178,20 @@ export function artifactFailure(error: unknown): never {
   throw error;
 }
 
-export function artifactOwner(agent: unknown): string {
+function artifactOwner(agent: unknown): string {
   if (typeof agent !== "string" || !ARTIFACT_AGENT_RE.test(agent))
     throw new HttpError(404, "artifact owner not found");
   return agent;
 }
 
 /** Conservative ASCII attachment filename; never an internal storage path. */
-export function artifactFilename(name: string): string {
+function artifactFilename(name: string): string {
   const base = basename(name || "artifact");
   const safe = base
     .replace(/[^A-Za-z0-9._-]+/g, "-")
     .replace(/^[.-]+|[.-]+$/g, "")
     .slice(0, 180);
   return safe || "artifact";
-}
-
-export function artifactDeletionMessage(result: Rec): string {
-  return (
-    `[Artifact deleted] “${String(result.title)}” ` +
-    `(id: ${String(result.id)}, version: ${String(result.version)}) was deleted. ` +
-    "Do not recreate it unless the operator explicitly asks."
-  );
-}
-
-/** Durably notify, then retire the tombstone for background sweeping. */
-export async function finishArtifactDeletion(
-  deps: Pick<
-    FilesRoutesDeps,
-    "artifacts" | "mutateExternalStorage" | "deliverPlatformNote"
-  >,
-  result: Rec,
-): Promise<boolean> {
-  const owner = String(result.owner_agent_id);
-  if (result.notification_pending)
-    await deps.mutateExternalStorage(() =>
-      deps.deliverPlatformNote(owner, artifactDeletionMessage(result)),
-    );
-  return deps.mutateExternalStorage(() =>
-    artifacts.finalizeDelete(
-      deps.artifacts,
-      owner,
-      String(result.id),
-      String(result.deletion_id),
-    ),
-  );
 }
 
 /** Starlette Response: text/* media types gain `; charset=utf-8`. */
@@ -237,7 +216,7 @@ function bytesResponse(
 }
 
 /** Files up to this size are answered from memory, keeping Content-Length. */
-export const BUFFERED_DOWNLOAD_MAX_BYTES = 4 * 1024 * 1024;
+const BUFFERED_DOWNLOAD_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * A checked download's body: small files are read whole and closed; larger
@@ -284,11 +263,11 @@ function quoteAll(text: string): string {
   );
 }
 
-export interface FormFile {
+interface FormFile {
   readonly filename: string;
   readonly data: Uint8Array;
 }
-export type FormValue = string | FormFile;
+type FormValue = string | FormFile;
 
 /** python-multipart parse_options_header for one header value. */
 function headerOptions(value: string): [string, Map<string, string>] {
@@ -345,7 +324,7 @@ async function readCapped(request: Request, max: number): Promise<Uint8Array> {
 }
 
 /** Starlette's form for one request body, as FastAPI saw it. */
-export async function parseForm(
+async function parseForm(
   ex: Exchange,
   maxBytes = UPLOAD_BODY_MAX_BYTES,
 ): Promise<Map<string, FormValue[]>> {
@@ -469,6 +448,61 @@ export function registerFileRoutes(
   deps: FilesRoutesDeps,
 ): void {
   const ok = () => jsonResponse({ ok: true });
+
+  router.add(
+    ["GET", "HEAD"],
+    "/api/conversations/{cid}/path-image",
+    async (ex) => {
+      if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
+        throw new HttpError(403, "only the operator can view local images");
+      if (str(ex, "artifact") !== null)
+        throw new HttpError(
+          404,
+          "Artifact images must be read from the published version",
+        );
+      const cwd = await deps.imageCwd(ex.params.cid!);
+      if (!cwd) throw new HttpError(404, "conversation not found");
+      let { data, media, name } = await readPathImage(
+        cwd,
+        String(ex.query.path),
+        str(ex, "document"),
+        ATTACH_MAX_BYTES,
+        ex.request.signal,
+      );
+      const download = ex.query.download === true;
+      if (
+        !download &&
+        ex.query.thumbnail === true &&
+        resizable(media, data.length)
+      ) {
+        const small = await thumbnail(async () => data, ex.request.signal);
+        if (ex.request.signal.aborted)
+          throw new HttpError(499, "request cancelled");
+        if (small instanceof Uint8Array) {
+          data = small;
+          media = "image/webp";
+        }
+      }
+      return bytesResponse(data, media, {
+        ...ARTIFACT_SAFE_HEADERS,
+        "content-security-policy":
+          media === "image/svg+xml" ? SVG_PREVIEW_CSP : PREVIEW_CSP,
+        ...(download
+          ? { "content-disposition": contentDisposition(name) }
+          : {}),
+      });
+    },
+    {
+      query: {
+        path: { type: "str", required: true },
+        document: { type: "str" },
+        artifact: { type: "str" },
+        thumbnail: { type: "bool", default: false },
+        download: { type: "bool", default: false },
+        v: { type: "str" },
+      },
+    },
+  );
 
   router.post("/api/attachment-drafts", async () => {
     // Invariant: Staging for uploads made before the frontend draft has a
@@ -794,15 +828,18 @@ export function registerFileRoutes(
     "/api/artifacts",
     async (ex) => {
       try {
+        const owner = artifactOwner(ex.query.agent);
+        const selected = str(ex, "selected");
+        const listed = await artifacts.listArtifacts(deps.artifacts, owner, {
+          status: str(ex, "status"),
+          limit: ex.query.limit as number,
+        });
+        const deleted =
+          selected &&
+          !listed.artifacts.some((item) => item.id === selected) &&
+          (await artifacts.hasDeletionReceipt(deps.artifacts, owner, selected));
         return jsonResponse(
-          await artifacts.listArtifacts(
-            deps.artifacts,
-            artifactOwner(ex.query.agent),
-            {
-              status: str(ex, "status"),
-              limit: ex.query.limit as number,
-            },
-          ),
+          deleted ? { ...listed, deleted_selected: selected } : listed,
         );
       } catch (error) {
         if (error instanceof artifacts.ArtifactError) artifactFailure(error);
@@ -813,6 +850,7 @@ export function registerFileRoutes(
       query: {
         agent: { type: "str", required: true },
         status: { type: "str" },
+        selected: { type: "str" },
         limit: { type: "int", default: 100 },
       },
     },
@@ -853,7 +891,7 @@ export function registerFileRoutes(
             "artifact file metadata is invalid",
           );
         const filename = artifactFilename(meta.filename);
-        const media = artifacts.mediaType(meta, download);
+        const media = meta.media_type;
         const disposition =
           download || !ARTIFACT_INLINE_TYPES.has(media)
             ? "attachment"
@@ -919,7 +957,7 @@ export function registerFileRoutes(
         const headers = {
           ...ARTIFACT_SAFE_HEADERS,
           "content-disposition": 'inline; filename="index.html"',
-          "content-security-policy": artifacts.ARTIFACT_ACTIVE_CSP,
+          "content-security-policy": artifacts.ARTIFACT_APP_PAGE_CSP,
         };
         return /^[0-9a-f]{40}$/i.test(str(ex, "version") || "")
           ? conditionalBytes(
@@ -941,6 +979,51 @@ export function registerFileRoutes(
         version: { type: "str" },
       },
     },
+  );
+
+  router.add(
+    ["GET", "PUT"],
+    "/api/artifacts/{artifact_id}/app-state",
+    async (ex) => {
+      if (agentMarked(ex) || !isOperator(ex, { allowBackendKey: true }))
+        throw new HttpError(
+          403,
+          "only the operator can access saved app state",
+        );
+      const owner = artifactOwner(ex.query.agent);
+      const id = ex.params.artifact_id!;
+      try {
+        if (ex.request.method === "GET") {
+          return conditionalBytes(
+            ex.request,
+            await readAppState(deps.artifacts, owner, id),
+            "application/json",
+            ARTIFACT_SAFE_HEADERS["cache-control"]!,
+            ARTIFACT_SAFE_HEADERS,
+          );
+        }
+        if (
+          ex.request.headers
+            .get("content-type")
+            ?.split(";", 1)[0]
+            ?.trim()
+            .toLowerCase() !== "application/json"
+        )
+          throw new HttpError(415, "Saved app state requires application/json");
+        deps.requireActionReady();
+        const bytes = new Uint8Array(await ex.request.arrayBuffer());
+        await deps.mutateExternalStorage(() =>
+          writeAppState(deps.artifacts, owner, id, bytes),
+        );
+        return new Response(null, {
+          status: 204,
+          headers: { ...ARTIFACT_SAFE_HEADERS, etag: weakEtag(bytes) },
+        });
+      } catch (error) {
+        artifactFailure(error);
+      }
+    },
+    { query: { agent: { type: "str", required: true } } },
   );
 
   router.get(
@@ -1014,27 +1097,9 @@ export function registerFileRoutes(
       if (typeof agent !== "string" || typeof expected !== "string")
         throw new HttpError(422, "agent and expected_version are required");
       const owner = artifactOwner(agent);
-      let result: Rec;
-      try {
-        result = await deps.mutateExternalStorage(() =>
-          artifacts.deleteArtifact(
-            deps.artifacts,
-            owner,
-            ex.params.artifact_id!,
-            expected,
-          ),
-        );
-      } catch (error) {
-        if (error instanceof artifacts.ArtifactError) artifactFailure(error);
-        throw error;
-      }
-      let complete: boolean;
-      try {
-        complete = await finishArtifactDeletion(deps, result);
-      } catch (error) {
-        if (!(error instanceof artifacts.ArtifactError)) throw error;
-        complete = false;
-      }
+      const { result, complete } = await deps
+        .removeArtifact(owner, ex.params.artifact_id!, expected)
+        .catch(artifactFailure);
       if (!complete)
         throw new HttpError(
           503,

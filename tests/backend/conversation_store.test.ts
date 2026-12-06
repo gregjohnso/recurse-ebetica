@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { AgentStore } from "../../src/agents/agent_store";
+import { AgentStore } from "../../src/agents/storage/agent_store";
 import { Config } from "../../src/config";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -17,23 +17,28 @@ import { rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import {
   ConversationStore,
-  ExternalKeyConflict,
-  ServiceStorageUnavailable,
   SET_PENDING_MODEL_MARKER,
   assertNoUnimportedLegacyState,
   TITLE_ORDER_RE,
   cleanTitleOrder,
   freshTakenOverOrder,
-  validateExternalKey,
   LEGACY_BACKEND,
-} from "../../src/agents/conversation_store";
+} from "../../src/agents/storage/conversation_store";
+import {
+  ExternalKeyConflict,
+  ServiceStorageUnavailable,
+  validateExternalKey,
+} from "../../src/agents/storage";
 import {
   fixtureStore,
+  fixtureTreeView,
+  fixtureBindings,
   fixtureHooks,
   paths,
   type ConversationCase,
 } from "./fixtures/conversation_store/spec";
 import fixture from "./fixtures/conversation_store/cases.json";
+import { captureFixture } from "./fixture_subprocess";
 
 const roots: string[] = [];
 async function temp(): Promise<string> {
@@ -53,7 +58,7 @@ function instance(root: string) {
       service_principal: "service",
     },
   });
-  return { store };
+  return { store, serviceBindings: fixtureBindings(root, store) };
 }
 
 test("external keys and title orders enforce current input policy", () => {
@@ -153,32 +158,32 @@ test("refresh refuses legacy JSON even for an invalid conversation id", async ()
 
 test("external-key conflicts fail closed on malformed, symlink, dangling and occupied leaves", async () => {
   const root = await temp();
-  const { store } = instance(root);
-  await store.bindExternalKey("service", "slack:C1", "agent1");
+  const { store, serviceBindings } = instance(root);
+  await serviceBindings.bindExternalKey("service", "slack:C1", "agent1");
   const digest = createHash("sha256")
     .update("recurse-external-key-v1\0service\0slack:C1")
     .digest("hex");
   const leaf = join(root, "external-keys", `${digest}.json`);
   const original = await readFile(leaf);
   await expect(
-    store.bindExternalKey("service", "slack:C1", "agent2"),
+    serviceBindings.bindExternalKey("service", "slack:C1", "agent2"),
   ).rejects.toBeInstanceOf(ExternalKeyConflict);
   expect(await readFile(leaf)).toEqual(original);
   store.discardConvProjection("agent1");
   await expect(
-    store.lookupExternalKey("service", "slack:C1"),
+    serviceBindings.lookupExternalKey("service", "slack:C1"),
   ).rejects.toBeInstanceOf(ExternalKeyConflict);
   await writeFile(leaf, "{bad");
   await expect(
-    store.lookupExternalKey("service", "slack:C1"),
+    serviceBindings.lookupExternalKey("service", "slack:C1"),
   ).rejects.toBeInstanceOf(ExternalKeyConflict);
-  await store.unbindExternalKey("service", "slack:C1", "agent1");
+  await serviceBindings.unbindExternalKey("service", "slack:C1", "agent1");
   await symlink("missing.json", leaf);
   await expect(
-    store.lookupExternalKey("service", "slack:C1"),
+    serviceBindings.lookupExternalKey("service", "slack:C1"),
   ).rejects.toBeInstanceOf(ExternalKeyConflict);
   await expect(
-    store.unbindExternalKey("service", "slack:C1", "agent1"),
+    serviceBindings.unbindExternalKey("service", "slack:C1", "agent1"),
   ).rejects.toBeInstanceOf(ServiceStorageUnavailable);
 });
 
@@ -232,19 +237,19 @@ test("a detached task cannot reuse a guard context after release", async () => {
 
 test("identifiers with a final newline cannot reach a binding or lock path", async () => {
   const root = await temp();
-  const { store } = instance(root);
+  const { store, serviceBindings } = instance(root);
   await expect(
-    store.bindExternalKey("service", "x\n", "agent1"),
+    serviceBindings.bindExternalKey("service", "x\n", "agent1"),
   ).rejects.toThrow();
   await expect(
-    store.bindServiceConversation("service\n", "agent1"),
+    serviceBindings.bindServiceConversation("service\n", "agent1"),
   ).rejects.toThrow();
   await expect(
     store.withTitleGuard("agent1\n", async () => {}),
   ).rejects.toThrow();
-  expect(await store.serviceOwnsConversation("service", "agent1\n")).toBe(
-    false,
-  );
+  expect(
+    await serviceBindings.serviceOwnsConversation("service", "agent1\n"),
+  ).toBe(false);
 });
 
 test("lock-file symlinks are refused rather than followed", async () => {
@@ -260,14 +265,18 @@ test("lock-file symlinks are refused rather than followed", async () => {
 
 test("service ownership counts only live rows for direct reads, refuses malformed leaves on scans", async () => {
   const root = await temp();
-  const { store } = instance(root);
-  await store.bindServiceConversation("service", "agent1");
-  expect(await store.serviceOwnedConversationCount("service")).toBe(1);
+  const { store, serviceBindings } = instance(root);
+  await serviceBindings.bindServiceConversation("service", "agent1");
+  expect(await serviceBindings.serviceOwnedConversationCount("service")).toBe(
+    1,
+  );
   store.discardConvProjection("agent1");
-  expect(await store.serviceOwnsConversation("service", "agent1")).toBe(false);
+  expect(
+    await serviceBindings.serviceOwnsConversation("service", "agent1"),
+  ).toBe(false);
   await writeFile(join(root, "service-bindings", "invalid.json"), "{");
   await expect(
-    store.serviceOwnedConversationCount("service"),
+    serviceBindings.serviceOwnedConversationCount("service"),
   ).rejects.toBeInstanceOf(ServiceStorageUnavailable);
 });
 
@@ -402,11 +411,12 @@ test("failed durable admission leaves projection intact and next save retries", 
   const root = await temp();
   const store = fixtureStore(root);
   const cid = "admission";
+  const tree = fixtureTreeView(store);
   try {
     await store.save(currentRow(cid));
     expect(await store.agentStore.flush(cid)).toBe(true);
     const before = store.metadataSnapshot(cid);
-    const digest = store.captureDigestInputs();
+    const digest = tree.captureDigestInputs();
     expect(digest.convs).toContainEqual(
       expect.objectContaining({ id: cid, title: before!.title }),
     );
@@ -430,7 +440,7 @@ test("failed durable admission leaves projection intact and next save retries", 
     expect(digest.convs.find((row) => row.id === cid)?.title).toBe(
       before!.title,
     );
-    const freshDigest = store.captureDigestInputs();
+    const freshDigest = tree.captureDigestInputs();
     const freshRow = freshDigest.convs.find((row) => row.id === cid)!;
     expect(freshRow.title).toBe("recovered");
     freshRow.title = "reader mutation";
@@ -539,15 +549,16 @@ test("failed durable admission leaves projection intact and next save retries", 
   }
 });
 
-test("tree-refresh failure cannot cancel an admitted metadata commit", async () => {
+test("row-listener failure cannot cancel an admitted metadata commit", async () => {
   const root = await temp();
   const hooks = fixtureHooks(root);
   const events: string[] = [];
-  hooks.treeRefresh = () => {
-    throw new Error("injected tree failure");
+  hooks.onRowsChanged = () => {
+    throw new Error("injected listener failure");
   };
   hooks.log = (event) => {
     events.push(event);
+    throw new Error("injected logger failure");
   };
   const store = new ConversationStore(
     paths(root),
@@ -563,7 +574,7 @@ test("tree-refresh failure cannot cancel an admitted metadata commit", async () 
   );
   try {
     await store.save(currentRow("tree-fault"));
-    expect(events).toContain("tree_view_refresh_failed");
+    expect(events).toContain("conversation_row_listener_failed");
     expect(store.load("tree-fault", { withPending: false })?.title).toBe(
       "first",
     );
@@ -619,20 +630,6 @@ test("failed refresh leaves admitted in-memory rows and readiness closed", async
     expect(store.load("refresh", { withPending: false })?.status).toBe("idle");
     store.noteProjectionReady();
     expect(store.projectionReady()).toBe(true);
-  } finally {
-    await store.agentStore.dispose();
-  }
-});
-
-test("configuration guard permits awaited save without bypassing title/mute exclusion", async () => {
-  const root = await temp();
-  const store = fixtureStore(root);
-  try {
-    await store.withConfigurationMetadataGuard("config", async (titleToken) => {
-      await store.save(currentRow("config"), titleToken);
-    });
-    expect(await store.agentStore.flush("config")).toBe(true);
-    expect((await store.loadCanonicalMetadata("config"))?.title).toBe("first");
   } finally {
     await store.agentStore.dispose();
   }
@@ -707,37 +704,6 @@ test("session binding read cannot overwrite a title admitted while SQLite was lo
   }
 });
 
-test("rollback attempts every cleanup despite an incomplete temp removal", async () => {
-  const root = await temp();
-  const hooks = fixtureHooks(root);
-  hooks.safeRemoveTempKey = () => false;
-  const store = new ConversationStore(
-    paths(root),
-    new AgentStore(join(root, "agents")),
-    hooks,
-    new Config({
-      env: {
-        CHAT_DATA_DIR: root,
-        HOME: root,
-        RECURSE_HOME: join(root, "settings"),
-      },
-    }),
-  );
-  const conv = {
-    ...currentRow("rollback"),
-    external_key: "service:key",
-    service_principal: "service",
-    tmp_key: "scratch",
-  };
-  store.applyAgentMetadata({ rollback: conv });
-  await store.bindServiceConversation("service", "rollback");
-  await store.bindExternalKey("service", "service:key", "rollback");
-  await store.rollbackServiceConversation(conv);
-  expect(store.load("rollback", { withPending: false })).toBeNull();
-  expect(await store.serviceOwnedConversationCount("service")).toBe(0);
-  expect(await store.lookupExternalKey("service", "service:key")).toBeNull();
-});
-
 test("a record without a backend retains its legacy provenance", async () => {
   const store = fixtureStore(await temp());
   const row: Record<string, unknown> = {
@@ -750,64 +716,38 @@ test("a record without a backend retains its legacy provenance", async () => {
   expect(store.load("legacy")!.session_id).toBe("claude-session");
 });
 
-// Feature: #2934 stored pinned rows load and are rewritten once as taken_over.
-test("rows stored before the taken_over rename are read and rewritten once", async () => {
-  const root = await temp();
-  const store = fixtureStore(root);
-  try {
-    expect(await store.refreshProjection()).toEqual({});
-    expect(await store.migrateTakenOverNames()).toBe(0);
-    const legacy: Record<string, unknown> = { ...currentRow("held") };
-    delete legacy.taken_over;
-    delete legacy.taken_over_order;
-    legacy.pinned = true;
-    legacy.pinned_order = `00000000000000000003-${"c".repeat(32)}`;
-    store.agentStore.enqueueMetadata("held", legacy);
-    store.agentStore.enqueueMetadata("other", { ...currentRow("other") });
-    expect(await store.agentStore.flush("held")).toBe(true);
-    expect(await store.agentStore.flush("other")).toBe(true);
-    const read = store.agentStore.loadPersistedAgent.bind(store.agentStore);
-    store.agentStore.loadPersistedAgent = async (cid) => {
-      if (cid === "other") throw new Error("unreadable");
-      return read(cid);
-    };
-    expect(await store.refreshProjection()).not.toBeNull();
-    const skipped = await store.migrateTakenOverNames().catch(String);
-    expect(skipped).toContain("incomplete");
-    expect(
-      await readFile(join(root, "taken-over-rename.json")).catch(() => null),
-    ).toBeNull();
-    store.agentStore.loadPersistedAgent = read;
-    store.agentStore.enqueueMetadata("held", legacy);
-    expect(await store.agentStore.flush("held")).toBe(true);
-    expect(await store.refreshProjection()).not.toBeNull();
-    expect(store.load("held", { withPending: false })).toMatchObject({
-      taken_over: true,
-      taken_over_order: legacy.pinned_order,
-    });
-    expect(store.load("held", { withPending: false })).not.toHaveProperty(
-      "pinned",
-    );
-    expect(await store.migrateTakenOverNames()).toBe(1);
-    const stored = await store.loadCanonicalMetadata("held");
-    expect(stored).toMatchObject({
-      taken_over: true,
-      taken_over_order: legacy.pinned_order,
-    });
-    expect(stored).not.toHaveProperty("pinned");
-    expect(
-      JSON.parse(await readFile(join(root, "taken-over-rename.json"), "utf8")),
-    ).toEqual({
-      version: 1,
-      rewritten: 1,
-    });
-    store.agentStore.enqueueMetadata("held", legacy);
-    expect(await store.agentStore.flush("held")).toBe(true);
-    expect(await store.refreshProjection()).not.toBeNull();
-    expect(await store.migrateTakenOverNames()).toBe(0);
-    expect(await store.loadCanonicalMetadata("held")).toHaveProperty("pinned");
-    expect(store.load("held", { withPending: false })?.taken_over).toBe(true);
-  } finally {
-    await store.agentStore.dispose();
-  }
+describe("startup scan after a hard kill during an agent write", () => {
+  const child = new URL("./fixtures/agent_store/kill_child.ts", import.meta.url)
+    .pathname;
+  for (const mode of ["spill", "schema"] as const)
+    // Regression: #3841 a hard kill mid-write hid committed rows from the startup scan.
+    test(`${mode}: the scan stays complete and keeps only committed rows`, async () => {
+      const root = await temp();
+      const agents = join(root, "agents");
+      const result = await captureFixture(
+        [process.execPath, child, agents, "killed", mode],
+        { timeoutMs: 30_000 },
+      );
+      expect(result.exitCode).toBe(137);
+      const journal = await readFile(
+        join(agents, "killed.sqlite-journal"),
+      ).then(
+        (bytes) => bytes.length,
+        () => 0,
+      );
+      expect(journal > 0).toBe(mode === "spill");
+      const store = fixtureStore(root);
+      const events: string[] = [];
+      store.hooks.log = (event) => void events.push(event);
+      try {
+        await store.refreshProjection();
+        expect(events).not.toContain("agent_metadata_scan_skipped");
+        expect(store.scanComplete()).toBe(true);
+        expect(store.load("killed", { withPending: false })?.title).toBe(
+          mode === "spill" ? "committed" : undefined,
+        );
+      } finally {
+        await store.agentStore.dispose();
+      }
+    }, 60_000);
 });

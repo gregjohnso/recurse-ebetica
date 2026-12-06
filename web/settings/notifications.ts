@@ -1,11 +1,11 @@
-// Settings > Account: per-browser opt-in for agent-finished pushes. Turning on
+// Settings > Agents: per-browser opt-in for agent-finished pushes. Turning on
 // asks permission, registers /push-worker.js and saves the push subscription;
 // turning off removes both. Insecure origins cannot register workers or receive
 // pushes; the disabled setting explains that HTTPS is required.
 import { api, jpost } from "../api.js";
 import { agentLinkUrl } from "../deep-link.js";
 
-export const NOTIFY_LABEL = "Notify me when a top-level agent finishes";
+const NOTIFY_LABEL = "Notify me when a top-level agent finishes";
 
 const supported = () =>
   window.isSecureContext &&

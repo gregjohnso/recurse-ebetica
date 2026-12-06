@@ -4,16 +4,21 @@ import {
   mkdirSync,
   mkdtempSync,
   realpathSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { WorkdirGit, cleanBaseRef, gitEnv } from "../../src/workdir_git";
+import { gitEnv, runBounded } from "../../src/git";
+import { WorkdirGit, cleanBaseRef } from "../../src/workdir_git";
 import prDiff from "./fixtures/pull_request_diff.json";
-import { pullRequestFiles } from "../../src/pull_request/patch";
+import { PullRequests, pullRequestFiles } from "../../src/pull_request";
 import { measure } from "../../src/observability/startup_metrics";
 import { captureFixture } from "./fixture_subprocess";
+import { until } from "./fixtures/durable_host/host";
+import { noGitPath } from "./fixtures/no_git_path";
 
 type Json = unknown;
 const temp = realpathSync(
@@ -99,6 +104,84 @@ function setupRoot(gh?: string): [string, Record<string, string>] {
   return [root, { PATH: join(root, "bin"), HOME: join(root, "home") }];
 }
 
+function probeProcess(pid: number): string | undefined {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code;
+  }
+  return undefined;
+}
+
+// Regression: #3572 timeout and abort settle even when a background child holds stdout.
+test.each([
+  ["timeout", "same-group"],
+  ["abort", "same-group"],
+  ["abort", "detached"],
+])("Git runner settles on %s with a %s stdout holder", async (stop, group) => {
+  const detached = group === "detached";
+  const [root, env] = setupRoot();
+  const pids = Bun.file(join(root, "pids"));
+  const controller = new AbortController();
+  const script = `
+    const holder = \`
+      await Bun.write("pids", \${process.pid} + " " + process.pid);
+      while (!(await Bun.file("release").exists())) await Bun.sleep(10);
+    \`;
+    const child = Bun.spawn([process.execPath, "-e", holder], { stdout: "inherit", detached: ${detached} });
+    if (${stop === "timeout"}) await child.exited;
+    process.exit(0);
+  `;
+  const call = runBounded(
+    [process.execPath, "-e", script],
+    root,
+    gitEnv(env),
+    4096,
+    stop === "timeout" ? 1 : 10,
+    controller.signal,
+  );
+  let leader = 0;
+  let holder = 0;
+  const groupState = () => [probeProcess(-leader), probeProcess(holder)];
+  let beforeRelease: ReturnType<typeof groupState> | undefined;
+  const release = () => {
+    beforeRelease ??= groupState();
+    return Bun.write(join(root, "release"), "");
+  };
+  const watchdog = setTimeout(() => void release().catch(() => {}), 3500);
+  try {
+    while (!beforeRelease && !(holder > 1)) {
+      const text = await pids.text().catch(() => "");
+      [leader = 0, holder = 0] = text.split(" ").map(Number);
+      if (!(holder > 1)) await Bun.sleep(10);
+    }
+    expect(leader).toBeGreaterThan(1);
+    expect(holder).toBeGreaterThan(1);
+    if (stop === "abort") {
+      while (!beforeRelease && probeProcess(leader) !== "ESRCH")
+        await Bun.sleep(10);
+      expect(probeProcess(leader)).toBe("ESRCH");
+    }
+    expect(probeProcess(holder)).toBeUndefined();
+    if (stop === "abort") controller.abort();
+    expect(await call).toBeNull();
+    expect(beforeRelease).toBeUndefined();
+    expect(probeProcess(leader)).toBe("ESRCH");
+    if (detached) {
+      expect(probeProcess(holder)).toBeUndefined();
+    } else {
+      while (!beforeRelease && probeProcess(-leader) !== "ESRCH")
+        await Bun.sleep(10);
+      expect(beforeRelease ?? groupState()).toEqual(["ESRCH", "ESRCH"]);
+    }
+  } finally {
+    clearTimeout(watchdog);
+    await release();
+    controller.abort();
+    await call;
+  }
+});
+
 // Regression: #2878 preserve Git config and explicit environment identity in agent shells.
 test("agent Git environment preserves configured and explicit commit identity", async () => {
   const [root, env] = setupRoot();
@@ -155,14 +238,9 @@ test("agent Git environment preserves configured and explicit commit identity", 
   }
 });
 
-test("GitHub origin bases are scrubbed, cached and follow persisted chdir", async () => {
+test("GitHub origin bases are scrubbed and cached by working directory", async () => {
   const [root, env] = setupRoot();
-  const wg = new WorkdirGit({
-    repoUrl: root,
-    repoDir: root,
-    dataDir: root,
-    env,
-  });
+  const wg = new PullRequests({ dataDir: root, env });
   const remotes = [
     "https://token@github.com/Owner/Repo.git",
     "git@github.com:Owner/Repo.git",
@@ -184,17 +262,9 @@ test("GitHub origin bases are scrubbed, cached and follow persisted chdir", asyn
       index < 3 ? "https://github.com/Owner/Repo" : null,
     );
   }
-  const file = join(root, "workdir.json");
-  writeFileSync(file, JSON.stringify({ version: 1, cwd: join(root, "0") }));
-  await captureFixture([GIT, "remote", "remove", "origin"], {
-    cwd: join(root, "0"),
-    env,
-  });
-  expect(await wg.githubRepoUrl(root, file)).toBe(
-    "https://github.com/Owner/Repo",
-  );
-  writeFileSync(file, JSON.stringify({ version: 1, cwd: root }));
-  expect(await wg.githubRepoUrl(join(root, "1"), file)).toBeNull();
+  const cwd = join(root, "0");
+  await captureFixture([GIT, "remote", "remove", "origin"], { cwd, env });
+  expect(await wg.githubRepoUrl(cwd)).toBe("https://github.com/Owner/Repo");
 });
 
 for (const value of ["--output=x", "-x"]) {
@@ -221,6 +291,13 @@ test("worktree summary computes one real diff and owns PR refresh separately", a
     root,
     { ...env, ...BUILD_ENV },
   );
+  const calls = join(root, "git-calls");
+  rmSync(join(root, "bin", "git"));
+  writeFileSync(
+    join(root, "bin", "git"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\nexec '${GIT}' "$@"\n`,
+    { mode: 0o755 },
+  );
   const wg = new WorkdirGit({
     repoUrl: "unused",
     repoDir: root,
@@ -241,18 +318,43 @@ test("worktree summary computes one real diff and owns PR refresh separately", a
           deletions: null,
           status: "modified",
         },
-        {
-          path: "untracked",
-          additions: null,
-          deletions: null,
-          status: "untracked",
-        },
       ]);
+      expect(result.untracked).toEqual(["untracked"]);
       expect(measurement.counters.get("git_diff_subprocesses")).toBe(1);
       expect(result.currentPr).toBeNull();
     },
     { write() {} },
   );
+  expect(readFileSync(calls, "utf8")).toContain("ls-files --others");
+  writeFileSync(calls, "");
+  expect((await wg.worktreeDiff(join(root, "r"))).untracked).toEqual([
+    "untracked",
+  ]);
+  expect(readFileSync(calls, "utf8")).toContain("ls-files --others");
+  writeFileSync(calls, "");
+  for (const [base, include] of [
+    ["main", true],
+    ["HEAD", false],
+  ] as const) {
+    expect(
+      (
+        await wg.worktreeDiff(
+          join(root, "r"),
+          base,
+          "stored",
+          undefined,
+          include,
+        )
+      ).untracked,
+    ).toEqual([]);
+  }
+  expect(readFileSync(calls, "utf8")).not.toContain("ls-files");
+  const [head, overlay] = await Promise.all([
+    wg.worktreeDiff(join(root, "r"), "HEAD"),
+    wg.worktreeDiff(join(root, "r"), "HEAD", "stored", undefined, false),
+  ]);
+  expect(head.untracked).toEqual(["untracked"]);
+  expect(overlay.untracked).toEqual([]);
 });
 
 test("a gh lookup past its timeout is killed, reads as no PR and backs off", async () => {
@@ -273,9 +375,7 @@ test("a gh lookup past its timeout is killed, reads as no PR and backs off", asy
     { ...env, ...BUILD_ENV },
   );
   const logged: unknown[] = [];
-  const wg = new WorkdirGit({
-    repoUrl: "x",
-    repoDir: root,
+  const wg = new PullRequests({
     dataDir: root,
     env,
     log: (event, fields) => logged.push({ event, reason: fields.reason }),
@@ -340,15 +440,26 @@ test("branch PR lookups are rate-limited, skip final and default-branch closed P
     root,
     { ...env, ...BUILD_ENV },
   );
+  const lookupEnv = {
+    ...env,
+    GH_CALLS: calls,
+    GH_PR: payload,
+    GH_LIMITS: limits,
+  };
+  const prs = new PullRequests({
+    dataDir: root,
+    env: lookupEnv,
+    now: () => clock,
+  });
   const git = new WorkdirGit({
     repoUrl: "unused",
     repoDir: root,
     dataDir: root,
-    env: { ...env, GH_CALLS: calls, GH_PR: payload, GH_LIMITS: limits },
-    now: () => clock,
+    env: lookupEnv,
+    lastBranchPr: (wt, branch) => prs.lastBranchPr(wt, branch),
   });
   const wt = join(root, "r");
-  const lookup = async () => (await git.branchPr(wt, "test"))?.state ?? null;
+  const lookup = async () => (await prs.branchPr(wt, "test"))?.state ?? null;
   const called = async () =>
     (await Bun.file(calls).text()).split("\n").filter(Boolean);
   const checkout = (...args: string[]) =>
@@ -356,7 +467,7 @@ test("branch PR lookups are rate-limited, skip final and default-branch closed P
       ...env,
       ...BUILD_ENV,
     });
-  expect((await git.worktreeDiff(wt)).reason).toBe("clean");
+  expect((await git.worktreeDiff(wt)).baseSource).toBe("auto:origin/main");
   expect(await lookup()).toBe("OPEN");
   const automatic = await git.worktreeDiff(wt);
   expect(automatic.base).toBe("origin/main");
@@ -432,7 +543,233 @@ test("branch PR lookups are rate-limited, skip final and default-branch closed P
   expect(await called()).toHaveLength(207);
 }, 60_000);
 
+// Regression: #3180 bases meet HEAD; same-name upstreams are skipped
+test("default diffs meet the base branch and typed refs select committed work", async () => {
+  const [root, env] = setupRoot();
+  const run = (ops: Json[][]) => build(ops, root, { ...env, ...BUILD_ENV });
+  await run([
+    ["mkdir", "r"],
+    ["git", "r", "init", "-q", "-b", "main"],
+    ["write", "r/a", "base\n"],
+    ["git", "r", "add", "-A"],
+    ["git", "r", "commit", "-qm", "base"],
+    ["git", "r", "update-ref", "refs/remotes/origin/dev", "HEAD"],
+    ["git", "r", "checkout", "-qb", "feature"],
+    ["write", "r/a", "branch\n"],
+    ["git", "r", "commit", "-qam", "branch"],
+    ["git", "r", "update-ref", "refs/remotes/origin/feature", "HEAD"],
+    ["git", "r", "checkout", "-q", "main"],
+    ["write", "r/later", "landed on main later\n"],
+    ["git", "r", "add", "-A"],
+    ["git", "r", "commit", "-qm", "later"],
+    ["git", "r", "update-ref", "refs/remotes/origin/main", "HEAD"],
+    [
+      "git",
+      "r",
+      "symbolic-ref",
+      "refs/remotes/origin/HEAD",
+      "refs/remotes/origin/main",
+    ],
+    ["git", "r", "checkout", "-q", "feature"],
+    ["git", "r", "remote", "add", "origin", "https://github.com/o/r"],
+    ["git", "r", "config", "branch.feature.remote", "origin"],
+    ["git", "r", "config", "branch.feature.merge", "refs/heads/feature"],
+    ["write", "r/a", "branch\nuncommitted\n"],
+  ]);
+  const git = new WorkdirGit({
+    repoUrl: "unused",
+    repoDir: root,
+    dataDir: root,
+    env,
+  });
+  const wt = join(root, "r");
+  const sha = async (ref: string) =>
+    (await captureFixture([GIT, "rev-parse", ref], { cwd: wt, env })).stdout
+      .toString()
+      .trim();
+  const [start, branched] = [await sha("main~1"), await sha("feature")];
+  const base = async (override?: string) => {
+    const diff = await git.worktreeDiff(wt, override);
+    return {
+      base: diff.base,
+      baseSha: diff.baseSha,
+      baseSource: diff.baseSource,
+      defaultBase: diff.defaultBase,
+      files: diff.files.map((file) => file.path),
+    };
+  };
+  expect(await base()).toEqual({
+    base: "origin/main",
+    baseSha: start,
+    baseSource: "auto:origin/main",
+    defaultBase: "origin/main",
+    files: ["a"],
+  });
+  expect((await git.diffFile(wt, "a")).patch).toContain("+branch");
+  await run([["git", "r", "config", "branch.feature.merge", "refs/heads/dev"]]);
+  expect(await base()).toMatchObject({
+    base: "origin/dev",
+    baseSha: start,
+    baseSource: "upstream:origin/dev",
+  });
+  expect(await base(branched)).toEqual({
+    base: branched,
+    baseSha: start,
+    baseSource: `override:${branched}`,
+    defaultBase: "origin/dev",
+    files: ["a"],
+  });
+  const committed = await git.diffFile(wt, "a", branched, true);
+  expect(committed.patch).toContain("+branch");
+  expect(committed.patch).not.toContain("uncommitted");
+  expect(committed.newContent).toBe("branch\n");
+  rmSync(join(wt, "a"));
+  symlinkSync(join(root, "outside"), join(wt, "a"));
+  expect((await git.diffFile(wt, "a", branched, true)).newContent).toBe(
+    "branch\n",
+  );
+  expect((await git.diffFile(wt, "a", "HEAD")).reason).toBe(
+    "path-outside-repo",
+  );
+  rmSync(join(wt, "a"));
+  await run([["git", "r", "checkout", "-q", "--", "a"]]);
+  expect(await git.worktreeDiff(wt, branched)).toMatchObject({
+    selectedWork: { ref: branched, stop: "origin/main", commits: 1 },
+  });
+  expect(await base("main")).toMatchObject({
+    baseSha: start,
+    files: ["later"],
+  });
+  expect(await git.worktreeDiff(wt, "main")).toMatchObject({
+    selectedWork: { stop: null, headSha: await sha("main"), commits: 1 },
+  });
+  expect((await git.diffFile(wt, "later", "main", true)).newContent).toBe(
+    "landed on main later\n",
+  );
+  expect(await base(start)).toMatchObject({ files: ["a"] });
+  await run([
+    ["git", "r", "checkout", "-q", "--", "a"],
+    ["git", "r", "checkout", "-qb", "feature-b"],
+    ["write", "r/stacked", "stacked\n"],
+    ["git", "r", "add", "-A"],
+    ["git", "r", "commit", "-qm", "stacked"],
+    ["git", "r", "tag", "stacked-tag"],
+    ["write", "r/untracked", "not committed\n"],
+  ]);
+  const stacked = await sha("feature-b");
+  for (const ref of [stacked, "feature-b", "stacked-tag"]) {
+    expect(await git.worktreeDiff(wt, ref)).toMatchObject({
+      baseSha: branched,
+      headSha: stacked,
+      untracked: [],
+      selectedWork: { ref, stop: "feature", commits: 1 },
+      files: [{ path: "stacked" }],
+    });
+    expect((await git.diffFile(wt, "stacked", ref)).patch).toContain(
+      "+stacked",
+    );
+  }
+  const snapshot = (diff: Awaited<ReturnType<typeof git.worktreeDiff>>) =>
+    `${diff.baseSha}..${diff.headSha}`;
+  const selected = await git.worktreeDiff(wt, "feature-b");
+  await run([
+    ["write", "r/stacked", "stacked\nmore\n"],
+    ["git", "r", "commit", "-qam", "more stacked work"],
+  ]);
+  const pinned = await git.diffFile(
+    wt,
+    "stacked",
+    "feature-b",
+    true,
+    snapshot(selected),
+  );
+  expect(pinned.patch).not.toContain("+more");
+  expect(pinned.newContent).toBe("stacked\n");
+  const beforeParent = await git.worktreeDiff(wt, "feature-b");
+  await run([["git", "r", "branch", "feature-parent", stacked]]);
+  expect((await git.worktreeDiff(wt, "feature-b")).baseSha).toBe(stacked);
+  expect(
+    (
+      await git.diffFile(
+        wt,
+        "stacked",
+        "feature-b",
+        true,
+        snapshot(beforeParent),
+      )
+    ).patch,
+  ).toContain("+stacked");
+  expect(
+    (await git.diffFile(wt, "stacked", "feature-b", true, "HEAD..HEAD")).reason,
+  ).toBe("bad-snapshot");
+  await run([
+    ["git", "r", "checkout", "-q", "main"],
+    ["git", "r", "merge", "--no-ff", "-qm", "merge feature", "feature"],
+    ["git", "r", "update-ref", "refs/remotes/origin/main", "HEAD"],
+  ]);
+  expect(await git.worktreeDiff(wt, "main")).toMatchObject({
+    baseSha: await sha("main^1"),
+    selectedWork: { stop: null, commits: 1 },
+    files: [{ path: "a" }],
+    untracked: [],
+  });
+  expect((await git.diffFile(wt, "a", "main")).patch).toContain("+branch");
+  await run([["big", "r/a", 2_000_000, "oversized patch"]]);
+  const capped = await git.worktreeDiff(wt, "HEAD");
+  expect(capped).toMatchObject({ available: true, truncated: true });
+  const notice = "\n... [diff truncated at the 1 MiB server cap]\n";
+  expect(capped.diff.endsWith(notice)).toBe(true);
+  expect(Buffer.byteLength(capped.diff.slice(0, -notice.length))).toBe(
+    1_000_000,
+  );
+});
+
 // Regression: #2142 Git 2.55 ambiguous ref names must remain selectable
+test("typed refs count a merged side branch's missing main history", async () => {
+  const [root, env] = setupRoot();
+  await build(
+    [
+      ["mkdir", "r"],
+      ["git", "r", "init", "-q", "-b", "main"],
+      ["write", "r/a", "a\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "A"],
+      ["git", "r", "checkout", "-qb", "side"],
+      ["write", "r/s", "s\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "S"],
+      ["git", "r", "checkout", "-q", "main"],
+      ["write", "r/b", "b\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "B"],
+      ["git", "r", "update-ref", "refs/remotes/origin/main", "HEAD"],
+      [
+        "git",
+        "r",
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+      ],
+      ["git", "r", "checkout", "-qb", "work"],
+      ["write", "r/h", "h\n"],
+      ["git", "r", "add", "-A"],
+      ["git", "r", "commit", "-qm", "H1"],
+      ["git", "r", "merge", "--no-ff", "-qm", "merge side", "side"],
+    ],
+    root,
+    { ...env, ...BUILD_ENV },
+  );
+  const git = new WorkdirGit({
+    repoUrl: "unused",
+    repoDir: root,
+    dataDir: root,
+    env,
+  });
+  expect(await git.worktreeDiff(join(root, "r"), "work")).toMatchObject({
+    selectedWork: { ref: "work", stop: "origin/main", commits: 3 },
+  });
+});
+
 test("diff candidates keep ambiguous short names and <remote>/HEAD on every Git", async () => {
   const [root, env] = setupRoot();
   await build(
@@ -481,7 +818,8 @@ test("diff candidates keep ambiguous short names and <remote>/HEAD on every Git"
     dataDir: root,
     env,
   });
-  const { branches } = await git.diffCandidates(join(root, "r"));
+  const wt = join(root, "r");
+  const { branches } = await git.diffCandidates(wt);
   expect([...branches!].sort()).toEqual([
     "heads/example",
     "main",
@@ -492,6 +830,55 @@ test("diff candidates keep ambiguous short names and <remote>/HEAD on every Git"
     "remotes/other/HEAD",
     "third/main",
   ]);
+
+  const pidFile = join(root, "candidate-pid");
+  const sleep = Bun.which("sleep");
+  if (!sleep)
+    throw new Error("sleep is required for the Git cancellation fixture");
+  rmSync(join(root, "bin", "git"));
+  writeFileSync(
+    join(root, "bin", "git"),
+    `#!/bin/sh
+if [ "$3" = for-each-ref ]; then
+  printf '%s\\n' "$$" > ${Bun.$.escape(pidFile)}
+  exec ${Bun.$.escape(sleep)} 30
+fi
+exec ${Bun.$.escape(GIT)} "$@"
+`,
+    { mode: 0o755 },
+  );
+  const controller = new AbortController();
+  let settled = false;
+  const pending = git.diffCandidates(wt, controller.signal).finally(() => {
+    settled = true;
+  });
+  let pid: number | undefined;
+  try {
+    await until(async () => {
+      if (settled) return true;
+      const value = Number(
+        await Bun.file(pidFile)
+          .text()
+          .catch(() => ""),
+      );
+      if (Number.isSafeInteger(value) && value > 1) pid = value;
+      return pid !== undefined || settled;
+    });
+    if (pid === undefined)
+      throw new Error("Git settled before publishing its PID");
+    expect(probeProcess(pid)).toBeUndefined();
+    controller.abort();
+    expect(await pending).toEqual({ branches: [], commits: [], tags: [] });
+    expect(probeProcess(pid)).toBe("ESRCH");
+  } finally {
+    controller.abort();
+    if (pid !== undefined && probeProcess(pid) === undefined) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    }
+    await pending.catch(() => undefined);
+  }
 });
 
 test("PR patches decode Git-quoted paths", () => {
@@ -509,9 +896,7 @@ test("PR summary, description and lazy patch share bounded fetches without a che
   const metadata = join(root, "metadata.json");
   write(patch, prDiff.file.patch);
   write(metadata, JSON.stringify({ body: prDiff.pr.body }));
-  const git = new WorkdirGit({
-    repoUrl: "unused",
-    repoDir: join(root, "reaped"),
+  const git = new PullRequests({
     dataDir: root,
     env: { ...env, PR_PATCH: patch, PR_CALLS: calls, PR_METADATA: metadata },
   });
@@ -591,3 +976,22 @@ test("identical diffs share one git walk that dies with its last caller", async 
   console.log("overall diff deadline elapsed ms", elapsed);
   expect(bounded.reason).toBe("diff-failed");
 }, 20_000);
+
+test("without git the Changes diff says to install git", async () => {
+  const root = mkdtempSync(join(tmpdir(), "workdir-no-git-"));
+  try {
+    const wg = new WorkdirGit({
+      repoUrl: "unused",
+      repoDir: root,
+      dataDir: root,
+      env: { ...process.env, PATH: noGitPath(join(root, "no-git")) },
+    });
+    expect(await wg.worktreeDiff(root)).toMatchObject({
+      available: false,
+      reason: "git-missing",
+      detail: "Install git to use the Changes pane.",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

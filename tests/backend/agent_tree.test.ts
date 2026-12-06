@@ -18,7 +18,7 @@ import {
   type AgentTreeDeps,
   type SpawnOutcome,
 } from "../../src/agents/agent_tree";
-import { AgentClosed, MailboxFull } from "../../src/agents/agent_store";
+import { AgentClosed, MailboxFull } from "../../src/agents/storage/agent_store";
 import { ParkedActions } from "../../src/agents/compaction";
 import { ValueError, KeyError } from "../../src/agents/runtime/agent_node";
 import { PiRPCError } from "../../src/agents/runtime/pi_protocol";
@@ -27,7 +27,7 @@ import {
   type RuntimeLogRecord,
 } from "../../src/observability/runtime_logging";
 import { PiSessionRetirement } from "../../src/pi_session_retirement";
-import { pyCompactJson } from "../../src/utils/py_compact_json";
+import { pyCompactJson } from "../../src/utils/python-json";
 import { Cancelled } from "../../src/utils/tasks";
 import { buildWorld, counter } from "./fixtures/agent_node/world";
 import { switchoverWorld, until } from "./fixtures/durable_host/host";
@@ -225,7 +225,8 @@ function setup() {
         if (o.origin !== undefined) kw.origin = o.origin;
         if (o.sender !== undefined) kw.sender = o.sender;
         if (o.source !== undefined) kw.source = o.source;
-        if (o.start !== undefined) kw.start = o.start;
+        if (o.requestLegacyRun !== undefined)
+          kw.requestLegacyRun = o.requestLegacyRun;
         calls.push(["deliver", cid, content, kw]);
         if (script.deliverHook) return script.deliverHook(cid, content);
         const s = (script.deliver ?? {})[cid];
@@ -288,31 +289,6 @@ test("integral-float effort is accepted (named difference)", async () => {
     "p",
   );
   expect(o.level).toBe(2);
-});
-
-test("a subagent moves under another agent and back to top level", async () => {
-  const t = setup();
-  await seed(t, { id: "a" });
-  await seed(t, { id: "b" });
-  await seed(t, { id: "kid", parent: "a" });
-  expect(await t.tree.requestReparent("kid", "b")).toMatchObject({
-    ok: true,
-    from: "a",
-    to: "b",
-  });
-  expect(await t.tree.requestReparent("b", "kid")).toMatchObject({
-    ok: false,
-  });
-  expect(await t.tree.requestReparent("kid", null)).toEqual({
-    ok: true,
-    from: "b",
-    to: null,
-    moved: true,
-  });
-  expect(t.world.conversations.load("kid")?.parent ?? null).toBeNull();
-  expect(await t.tree.requestReparent("kid", null)).toMatchObject({
-    moved: false,
-  });
 });
 
 // Regression: #3127 empty queues sleep without losing receipt deadlines.

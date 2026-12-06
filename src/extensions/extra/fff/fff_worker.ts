@@ -1,9 +1,10 @@
 // Host-shared search child with per-bundle native connections. Native crashes
 // reject outstanding work; the next request rebuilds connections lazily. Close
-// fences admissions, drains finders, and stops the owned process group.
+// fences admissions, drains finders, and stops the owned process group. Core
+// dumps are off: a dumping child stays alive (IPC open) until its core is written.
 import { fileURLToPath } from "node:url";
 import { abortable, Cancelled } from "../../../utils/tasks.ts";
-import { slowSpan } from "../../../observability/slow_span";
+import { slowSpan } from "../../../observability/slow-span";
 import type { OwnedProcess } from "../../../process_lifecycle.ts";
 import type { FffDefinition, FffFlags } from "./fff_tools.ts";
 import type {
@@ -21,10 +22,18 @@ type Waiting = PromiseWithResolvers<SearchValue> & {
 };
 type Connection = {
   cwd: string;
+  owner?: string;
   flags: FffFlags;
   child?: Child;
   opening?: Promise<SearchValue>;
+  find?: string;
+  users: number;
+  retiring?: boolean;
+  drained?: PromiseWithResolvers<void>;
 };
+export interface FileNameSearch {
+  paths: string[];
+}
 type Ownership = {
   own(proc: OwnedProcess): Promise<void>;
   release(proc: OwnedProcess): Promise<boolean>;
@@ -97,6 +106,9 @@ export class FffWorker {
     const child: Child = slowSpan("file_search_spawn", undefined, () =>
       Bun.spawn(
         [
+          "/bin/sh",
+          "-c",
+          'ulimit -c 0 && exec "$0" "$@"',
           process.execPath,
           fileURLToPath(new URL("./fff_thread.worker.ts", import.meta.url)),
         ],
@@ -211,19 +223,27 @@ export class FffWorker {
     return this.send(child, request, signal, onUpdate);
   }
 
-  async open(cwd: string, flags: FffFlags = {}) {
+  async open(cwd: string, flags: FffFlags = {}, owner?: string) {
     const connection = this.nextConnection++;
     const tools = await this.request({ op: "open", connection, cwd, flags });
     if (!Array.isArray(tools))
       throw new Error("Search worker returned invalid tool definitions");
-    this.connections.set(connection, { cwd, flags, child: this.child });
+    this.connections.set(connection, {
+      cwd,
+      owner,
+      flags,
+      child: this.child,
+      users: 0,
+      find: tools.find(
+        (tool) => tool.name === "find" || tool.name === "fff_find",
+      )?.name,
+    });
     let closing: Promise<void> | undefined;
-    const thisWorker = this;
     const definitions: FffDefinition[] = tools.map((tool) => ({
       ...tool,
-      async execute(_id, args, signal, onUpdate, ctx) {
+      execute: async (_id, args, signal, onUpdate, ctx) => {
         if (closing) throw new Error("Search connection closed");
-        const result = await thisWorker.request(
+        const result = await this.request(
           { op: "execute", connection, cwd: ctx.cwd, name: tool.name, args },
           signal,
           onUpdate,
@@ -235,15 +255,67 @@ export class FffWorker {
     }));
     return {
       definitions,
+      connection,
       close: () =>
         (closing ??= (async () => {
           const state = this.connections.get(connection);
+          if (state) {
+            state.retiring = true;
+            if (state.users)
+              await (state.drained ??= Promise.withResolvers<void>()).promise;
+          }
           this.connections.delete(connection);
           if (this.shutdown) return this.shutdown;
           if (state?.child && state.child === this.child)
             await this.request({ op: "close", connection });
         })()),
     };
+  }
+
+  /** Run find unchanged, borrowing the conversation's existing connection. */
+  async fileNames(
+    owner: string,
+    cwd: string,
+    query: string,
+    signal: AbortSignal,
+  ): Promise<FileNameSearch> {
+    if (!query.trim()) return { paths: [] };
+    let selected = [...this.connections.entries()].find(
+      ([, state]) => state.owner === owner && state.find && !state.retiring,
+    )?.[0];
+    const temporary = selected === undefined ? await this.open(cwd) : undefined;
+    selected ??= temporary!.connection;
+    const connection = this.connections.get(selected);
+    if (!connection?.find || connection.retiring) {
+      await temporary?.close();
+      throw new Error("Search connection closed");
+    }
+    connection.users++;
+    try {
+      const value = await this.request(
+        {
+          op: "execute",
+          connection: selected,
+          cwd,
+          name: connection.find,
+          args: { pattern: query, limit: 50 },
+        },
+        signal,
+      );
+      if (!value || Array.isArray(value))
+        throw new Error("Invalid file search response");
+      const details = value.details as Record<string, unknown> | undefined;
+      if (!Array.isArray(details?.paths))
+        throw new Error("Invalid file search paths");
+      return {
+        paths: details.paths.filter(
+          (path): path is string => typeof path === "string",
+        ),
+      };
+    } finally {
+      if (--connection.users === 0) connection.drained?.resolve();
+      await temporary?.close();
+    }
   }
 
   /** Spawn the child and import pi-fff without loading its native library. */

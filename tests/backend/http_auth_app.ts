@@ -13,6 +13,7 @@ import {
 } from "../../src/observability/runtime_logging";
 import { composeApp, startServer, type RunningServer } from "../../src/server";
 import { registerLoginRoutes } from "../../src/web/login";
+import { registerTwoFactorRoutes } from "../../src/web/two_factor";
 import {
   LoginThrottle,
   publishLoopbackToken,
@@ -51,6 +52,7 @@ export async function buildAuthApp(
   options: {
     sleep?: (seconds: number) => Promise<void>;
     now?: () => number;
+    passwordQueued?: () => void;
     backendKeys?: boolean;
     extraRoutes?: (router: Router) => void;
     port?: number;
@@ -80,7 +82,14 @@ export async function buildAuthApp(
   const env: Record<string, string | undefined> = { ...envCreds };
   const records: RuntimeLogRecord[] = [];
   const sink: LogSink = { write: (record) => void records.push(record) };
-  const operator = new OperatorAuth({
+  class ObservedOperatorAuth extends OperatorAuth {
+    override withPasswordLock<T>(work: () => Promise<T>): Promise<T> {
+      const pending = super.withPasswordLock(work);
+      options.passwordQueued?.();
+      return pending;
+    }
+  }
+  const operator = new ObservedOperatorAuth({
     authFile: join(dataDir, "auth.json"),
     env,
     displayName: "Recurse",
@@ -93,21 +102,17 @@ export async function buildAuthApp(
   const backendKeys = options.backendKeys
     ? new BackendKeys(dataDir)
     : undefined;
-  if (backendKeys)
-    registerBackendKeyRoutes(router, {
-      operator,
-      throttle,
-      logger: web,
-      sleep: options.sleep,
-      backendKeys,
-    });
-  registerLoginRoutes(router, {
+  const loginDeps = {
     backendKeys,
     operator,
     throttle,
     logger: web,
     sleep: options.sleep,
-  });
+  };
+  if (backendKeys)
+    registerBackendKeyRoutes(router, { ...loginDeps, backendKeys });
+  registerTwoFactorRoutes(router, loginDeps);
+  registerLoginRoutes(router, loginDeps);
   const calls = { count: 0 };
   options.extraRoutes?.(router);
   for (const [methods, template] of spec.routes as [string[], string][])

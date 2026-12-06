@@ -20,7 +20,9 @@ that agent and its descendants. `GET /api/v1/agents/<id>` includes live shells.
 Since revision 5, both reads include `context: { tokens, window } | null`.
 Tokens measure the last committed prompt usage, using the UI's occupancy
 projection; the window is null when the usage model differs from the selected
-model or its capacity is unknown. Usage is cached only from commits followed
+model or its capacity is unknown. Since revision 7, optional `context.session`
+matches the conversation's `/view` history identity; usage from another session
+must not be reused after Clear. Usage is cached only from commits followed
 by an open conversation, including while idle. Cold, reopened-but-unsampled,
 and newly compacted conversations return null. Status never opens a store or
 reads history, and reading the UI inspector does not warm this cache.
@@ -29,7 +31,7 @@ stopping agent, queued messages, or background shells. Monitor shells do not
 make a subtree busy. Status is the agent's own state, not a descendant overlay.
 `workdir` is the configured initial work directory, not the directory most
 recently selected with `chdir`. Optional `tags`, `operator_message_at` and
-`replied_at` fields support sidebar sections; absent fields mean an older remote. Idle reads return 503 with retry guidance while
+`replied_at` fields support sidebar sections; absent fields mean an older remote. Since revision 9, optional `running_hooks` lists the hook files running for the agent now. Idle reads return 503 with retry guidance while
 the tree is rebuilding, rather than declaring an incomplete tree idle.
 
 `GET /api/v1/agents/<id>/messages` reads a bounded transcript page with
@@ -40,11 +42,12 @@ for newer entries; one entry may contain multiple messages. `truncated` also
 marks summarized tool arguments and output. Timestamps are epoch seconds or null.
 `POST /api/v1/agents/<id>/messages` admits text through the same delivery path
 as the web app, with optional `interrupt` and `client_message_id`. The optional
-`x-recurse-agent` header identifies a live local sender; otherwise the message
-is sent by the operator. A backend key's authenticated agent marker instead
-identifies a relayed sender as `id@key-name` without a title. Backend keys cannot
+`x-recurse-agent` header identifies a live local sender. An unresolved sender
+is rejected, not treated as the operator. A backend key's authenticated agent
+marker instead identifies a relayed sender as `id@key-name` without a title. Backend keys cannot
 claim a local sender with `x-recurse-agent`. The response acknowledges admission,
-not completion.
+not completion. Retrying an admitted `client_message_id` does not repeat an
+explicit interrupt; `interrupted` is false when that attempt stops no run.
 
 Since revision 6, `POST /api/v1/agents/<id>/compact` requests compaction through
 [the operator lifecycle](../compact.ts), retaining stored history. It returns
@@ -57,10 +60,16 @@ Only operators and unmarked operator backend keys may call it; agent-marked
 requests are refused. Pin, snooze and archive use the same validation and storage
 as local sidebar actions.
 
+Since revision 8, operator backend keys can read the working-folder
+[Explorer routes](../README.md#working-folder-explorer). Agent-marked requests
+remain refused. Homes require revision 8 before forwarding those reads.
+
 ## Source files
 
-- `schema.ts` defines the JSON schemas and TypeScript types.
-- `agent.ts` is the shared Agent builder for v1 reads and sidebar snapshots.
+- [schema/](schema/) defines the shared JSON
+  schemas, API version constants and TypeScript types without application imports.
+- [Shared agent metadata](../../agent_metadata/README.md) builds Agents for v1
+  reads and sidebar snapshots through its public entry.
 - `routes.ts` serves cached tree state and live shells using that builder.
 
 ## Rules for changes

@@ -3,19 +3,18 @@
 // Shared projection/reply policies are injected, not independently duplicated.
 
 import { performance } from "node:perf_hooks";
-import { claimChecked } from "../claim_checked";
+import { claimChecked } from "./claim_checked";
 import {
   providerStartingOverlay,
   readMuted,
   readSafetyEffectiveOff,
-  readSafetyOff,
-} from "../conversation_status";
+} from "./conversation_status";
 import {
   activeRunId,
   dedupePendingRows,
   stripPendingKeys,
   type ConversationRecord,
-} from "../conversation_store";
+} from "../storage";
 import {
   claimHistory,
   historyAlive,
@@ -26,7 +25,7 @@ import {
   type HistoryNode,
   type JsonObject,
   type PiBinding,
-} from "../history_claim";
+} from "./history_claim";
 import {
   AttachmentError,
   AttachmentNotFound,
@@ -41,7 +40,7 @@ import {
   collectionSnapshot,
   type CollectionSnapshot,
 } from "../runtime/node_files";
-import type { Config } from "../../config";
+import type { StatePaths } from "../../state_paths";
 import { ConversationView } from "../view/conversation";
 import {
   applyBatch,
@@ -71,15 +70,14 @@ import {
   type SessionFilesContext,
   type TextSnippet,
 } from "../../session_files";
-import { pyCompactJson } from "../../utils/py_compact_json";
 
 /** Same cap the resident view enforces on session bytes. */
-export const MAX_SESSION_BYTES = 128 * 1024 * 1024;
-export const VIEW_WEIGHT_QUIET_SECONDS = 300;
-export const VIEW_SESSION_BYTES_WARN = 16 * 1024 * 1024;
+const MAX_SESSION_BYTES = 128 * 1024 * 1024;
+const VIEW_WEIGHT_QUIET_SECONDS = 300;
+const VIEW_SESSION_BYTES_WARN = 16 * 1024 * 1024;
 
 /** Provider stop reasons that mean success, interruption or a tool call. */
-export const REPLY_REASONS: ReplyReasonPolicy = Object.freeze({
+const REPLY_REASONS: ReplyReasonPolicy = Object.freeze({
   success: new Set(["stop", "end_turn", "record"]),
   interrupted: new Set(["aborted", "abort"]),
   tool: new Set(["toolUse", "tool_use"]),
@@ -139,20 +137,20 @@ const METADATA_PRIVATE_LATE_KEYS = [
 ];
 
 /** The resident view cache: 200 projections, evicted after 600 s idle. */
-export function createViewCache(): ViewCache {
+function createViewCache(): ViewCache {
   return new ViewCache((cid) => new ConversationView(cid, ""), {
     maxViews: 200,
     idleTtl: 600,
   });
 }
 
-export interface ReadNode extends HistoryNode {
+interface ReadNode extends HistoryNode {
   inboxMessages(): readonly ConversationRecord[];
 }
 
 export interface ReadsDeps {
   readonly claims: HistoryClaimDeps;
-  /** Durable conversations' view (src/agents/durable/host.ts). */
+  /** Durable conversations' view (src/agents/durable/host). */
   readonly durable?: {
     owns(conv: JsonObject | null | undefined): boolean;
     view(
@@ -165,13 +163,17 @@ export interface ReadsDeps {
         instance?: string | null;
       },
     ): Promise<JsonObject>;
-    thinking(cid: string, offset: number): Promise<JsonObject | null>;
+    thinking(
+      cid: string,
+      offset: number,
+      liveRow?: string,
+    ): Promise<JsonObject | null>;
     turnPrompt(cid: string, offset: number): Promise<JsonObject | null>;
     metadata(cid: string): JsonObject;
     contextUsage(cid: string): Promise<JsonObject>;
-    prompt(cid: string): Promise<JsonObject>;
+    prompt(cid: string, includeSafetyReview?: boolean): Promise<JsonObject>;
   };
-  readonly config: Pick<Config, "agentTempLeaf" | "paths">;
+  readonly paths: StatePaths;
   readonly sessionFiles: SessionFilesContext;
   /** PiBackend.boundSessionFile exact binding check. */
   boundSessionFile(
@@ -264,7 +266,7 @@ export class SupervisorReads {
     return historyAlive(this.deps.claims, claim);
   }
   private snapshotOf(conv: JsonObject): CollectionSnapshot | null {
-    return collectionSnapshot(conv, this.deps.config);
+    return collectionSnapshot(conv, this.deps.paths);
   }
 
   /** Recorded collection identity for one owner, without creating roots. */
@@ -480,9 +482,9 @@ export class SupervisorReads {
       sessionId: sid,
       sessionFile: binding !== null ? binding.sessionFile : null,
       sessionCwd: binding !== null ? binding.cwd : "",
-      live: "[]",
-      envelope: pyCompactJson(envelope, { separators: "default" }),
-      files: "{}",
+      live: [],
+      envelope,
+      files: {},
       maxSessionBytes: MAX_SESSION_BYTES,
       unbound: binding === null && !conv.session_id && !conv.session_file,
     };
@@ -507,7 +509,7 @@ export class SupervisorReads {
     collection: [string, string] | null,
     older: boolean | null,
     callIds: readonly string[] = [],
-  ): Promise<[ViewBatch | null, string]> {
+  ): Promise<[ViewBatch | null, ViewInputs["files"]]> {
     let batch: ViewBatch | null;
     if (inputs.unbound) {
       batch = {
@@ -518,7 +520,7 @@ export class SupervisorReads {
           tip: null,
           parent: null,
         },
-        entries: "[]",
+        entries: [],
         reset: feed.sessionKey !== "unbound",
         caughtUp: true,
         older: false,
@@ -545,7 +547,7 @@ export class SupervisorReads {
             tip: null,
             parent: null,
           },
-          entries: "[]",
+          entries: [],
           reset: feed.sessionKey !== key,
           caughtUp: true,
           older: false,
@@ -561,10 +563,10 @@ export class SupervisorReads {
       ? (await this.files.publishedCallFiles(collection[0], collection[1]))
           .files
       : {};
-    const picked: Record<string, unknown> = {};
+    const picked: ViewInputs["files"] = {};
     for (const key of callIds)
       if (Object.hasOwn(files, key)) picked[key] = files[key];
-    return [batch, pyCompactJson(picked, { separators: "default" })];
+    return [batch, picked];
   }
 
   /** Read bounded history without creating, warming or waiting for Pi. */
@@ -594,7 +596,7 @@ export class SupervisorReads {
       let inputs = this.viewInputs(cid, claim.conv, node, claim.binding);
       let caughtUp = false;
       for (const older of [false, true, null] as const) {
-        const callIds = older === null ? view.unresolvedAttachments() : [];
+        const callIds = older === null ? view.rows.unresolvedAttachments() : [];
         if (
           (older === true && !needsOlder(view, before, limit)) ||
           (older === null && callIds.length === 0)
@@ -603,9 +605,9 @@ export class SupervisorReads {
         const snapshot = callIds.length ? this.snapshotOf(claim.conv) : null;
         const collection: [string, string] | null =
           snapshot !== null ? [snapshot.collection, snapshot.owner] : null;
-        const generation = view.instanceId;
+        const generation = view.rows.instance_id;
         let batch: ViewBatch | null;
-        let files: string;
+        let files: ViewInputs["files"];
         try {
           [batch, files] = await this.readViewValues(
             inputs,
@@ -623,7 +625,7 @@ export class SupervisorReads {
         if (
           !this.alive(claim) ||
           view.evictPending ||
-          view.instanceId !== generation
+          view.rows.instance_id !== generation
         ) {
           this.viewCache.drop(cid);
           return unavailable("stale");
@@ -727,10 +729,11 @@ export class SupervisorReads {
   async readThinkingText(
     cid: string,
     offset: number,
+    liveRow?: string,
   ): Promise<JsonObject | null> {
     const claim = this.claim(cid);
     if (claim !== null && this.deps.durable?.owns(claim.conv))
-      return this.deps.durable.thinking(cid, offset);
+      return this.deps.durable.thinking(cid, offset, liveRow);
     if (claim === null || claim.binding === null) return null;
     const binding = claim.binding;
     // Invariant: Only Durable has a live answer.
@@ -808,7 +811,6 @@ export class SupervisorReads {
     const node = claim.node as
       | (ReadNode & {
           muteDesired: boolean | null;
-          safetyDesired: boolean | null;
         })
       | null;
 
@@ -826,16 +828,13 @@ export class SupervisorReads {
     conv.pending_actions = this.deps.pendingActions(cid);
     conv.restart_parked =
       !!conv.restart_parked && conv.status === "interrupted";
-    const desires =
-      node !== null
-        ? { muteDesired: node.muteDesired, safetyDesired: node.safetyDesired }
-        : null;
+    const desires = node !== null ? { muteDesired: node.muteDesired } : null;
     conv.muted = readMuted(conv, desires);
     // Spec: Tabs opened before the taken_over rename read `pinned`; keep it
     // for one release.
     conv.pinned = conv.taken_over === true;
-    conv.safety_off = readSafetyOff(conv, desires);
-    conv.safety_off_active = readSafetyEffectiveOff(conv, desires);
+    conv.safety_off = conv.safety_off === true;
+    conv.safety_off_active = readSafetyEffectiveOff(conv);
     delete conv.external_key;
     delete conv.service_principal;
     delete conv.title_order;
@@ -855,10 +854,13 @@ export class SupervisorReads {
   }
 
   /** Captured prompt view over a supervisor claim. */
-  async readBasePrompt(cid: string): Promise<JsonObject | null> {
+  async readBasePrompt(
+    cid: string,
+    includeSafetyReview = false,
+  ): Promise<JsonObject | null> {
     const durable = this.deps.durable;
     if (durable?.owns(this.deps.claims.metadataSnapshot(cid)))
-      return durable.prompt(cid);
+      return durable.prompt(cid, includeSafetyReview);
     const claim = this.claim(cid);
     if (claim === null) return null;
     let view: Record<string, string>;

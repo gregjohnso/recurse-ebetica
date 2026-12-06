@@ -16,7 +16,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { buildApp, WebLogSink } from "../../src/web/app";
-import { gitEnv, WorkdirGit } from "../../src/workdir_git";
+import { gitEnv } from "../../src/git";
+import { WorkdirGit } from "../../src/workdir_git";
 import { prepareGitIdentity } from "../../src/git_identity";
 import {
   isRecurseCheckout,
@@ -208,7 +209,13 @@ test("test_changed_url_is_flagged_never_repointed", async () => {
   await withRepoUrl(origins[1]!, () => prepareWorkingArea(repoDir));
   expect(await second.cloneTargetMismatch()).toBe(true);
   expect(await git(repoDir, "remote", "get-url", "origin")).toBe(origins[0]!);
-  await prepareGitIdentity(repoDir);
+  expect(
+    await prepareGitIdentity(repoDir, {
+      ...process.env,
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@t",
+    }),
+  ).toBe(true);
   expect(await git(repoDir, "var", "GIT_COMMITTER_IDENT")).toContain("<");
   expect(await git(repoDir, "config", "credential.helper")).toContain(
     "x-access-token",
@@ -420,7 +427,6 @@ test("test_in_place_no_clone_and_one_hop_origin", async () => {
   await prepareCodeSource(DATA);
   const wg = workdirGit();
   expect(await wg.ready()).toBe(true);
-  expect(await wg.defaultBranch()).toBe("master");
 
   expect(isFile(join(REPO_DIR, ".git"))).toBe(true);
   const common = await git(REPO_DIR, "rev-parse", "--git-common-dir");

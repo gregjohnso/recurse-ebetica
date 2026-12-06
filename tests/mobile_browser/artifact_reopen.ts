@@ -1,15 +1,17 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Page } from "playwright";
 import * as artifacts from "../../src/artifacts";
 import {
   captureErrors,
-  gotoRoot,
+  closeWithRoutes,
   postFixture,
   rootAgentId,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
 
 async function observeRevision(page: Page, owner: string): Promise<void> {
   await page.evaluate((agentId) => {
@@ -19,9 +21,9 @@ async function observeRevision(page: Page, owner: string): Promise<void> {
       const response = await fetch(...args);
       if (new URL(response.url).pathname === "/api/tree" && response.ok) {
         const tree = await response.clone().json();
-        win.__artifactTreeRevision = tree.find(
-          (node: any) => node.id === agentId,
-        )?.artifacts_revision;
+        const rows = Array.isArray(tree) ? tree : (tree.changed ?? []);
+        const row = rows.find((node: any) => node.id === agentId);
+        if (row) win.__artifactTreeRevision = row.artifacts_revision;
       }
       return response;
     };
@@ -34,6 +36,22 @@ async function observeRevision(page: Page, owner: string): Promise<void> {
   }, owner);
 }
 
+async function waitForSourceDeletion(page: Page, base: string): Promise<void> {
+  await browserExpect
+    .poll(
+      async () => {
+        const response = await page.request.get(`${base}api/tree`);
+        const tree = await response.json();
+        return tree.some(
+          (node: { id: string }) => node.id === "artifact-link-source",
+        );
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(false);
+}
+
+// Regression: #3201 await source deletion before reseeding its Pi session.
 export const artifactReopen: BrowserTest = async (browser, base, data) => {
   const owner = rootAgentId();
   const context = {
@@ -148,10 +166,9 @@ export const artifactReopen: BrowserTest = async (browser, base, data) => {
     if (kind === "html") {
       await writeFile(join(repo, entry), content("Initial html"));
       await artifacts.publish(context, owner, String(item.id));
-      const other = await postFixture(
-        base,
-        "seed-artifact-app?agent=artifact-link-source",
-      );
+      const other = await postFixture(base, "seed-artifact-app", {
+        agent: "artifact-link-source",
+      });
       const browserContext = await browser.newContext({
         viewport: { width: 1280, height: 800 },
       });
@@ -215,13 +232,7 @@ export const artifactReopen: BrowserTest = async (browser, base, data) => {
           )
         ).status(),
       ).toBe(202);
-      await page.waitForFunction(async () => {
-        const response = await (globalThis as any).fetch("/api/tree");
-        const tree = await response.json();
-        return !tree.some(
-          (node: { id: string }) => node.id === "artifact-link-source",
-        );
-      });
+      await waitForSourceDeletion(page, base);
       await browserContext.close();
     }
     const current = await artifacts.get(context, owner, String(item.id));
@@ -302,15 +313,9 @@ export const artifactReopen: BrowserTest = async (browser, base, data) => {
           )
         ).status(),
       ).toBe(202);
-      await page.waitForFunction(async () => {
-        const response = await (globalThis as any).fetch("/api/tree");
-        const tree = await response.json();
-        return !tree.some(
-          (node: { id: string }) => node.id === "artifact-link-source",
-        );
-      });
+      await waitForSourceDeletion(page, base);
     } finally {
-      await page.close();
+      await closeWithRoutes(page);
       const current = await artifacts.get(context, owner, String(item.id));
       await artifacts.deleteArtifact(
         context,

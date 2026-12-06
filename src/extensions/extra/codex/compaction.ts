@@ -3,7 +3,7 @@
 // item as a block. Unusable or rejected items fall back lazily on the next
 // request, without retrying a rejected generation.
 import { createHash } from "node:crypto";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type {
   AssistantMessage,
   Message,
@@ -27,7 +27,7 @@ import {
   type ProviderCompaction,
 } from "../../core/context/durable-compaction.ts";
 
-export const CODEX_PROVIDER = "openai-codex";
+const CODEX_PROVIDER = "openai-codex";
 const OPEN = "<codex-compaction-item>";
 const CLOSE = "</codex-compaction-item>";
 const REJECTED = /encrypted content for item (\S+) could not be verified/i;
@@ -82,7 +82,7 @@ function summaryHash(text: string): string | undefined {
 }
 
 /** Add the saved item to the head summary message when it applies. */
-export function withCheckpoint(
+function withCheckpoint(
   messages: readonly Message[],
   saved: readonly Checkpoint[] | undefined,
   model: string,
@@ -241,7 +241,10 @@ export async function requestCodexCompaction(
       onPayload: (payload: unknown) => {
         const body = sendCheckpointItems(payload) as Rec;
         const input = Array.isArray(body.input) ? body.input : [];
-        return { ...body, input: [...input, { type: "compaction_trigger" }] };
+        return {
+          ...body,
+          input: [...input, { type: "compaction_trigger" }],
+        };
       },
     } as Parameters<Models["completeSimple"]>[2],
   );
@@ -267,7 +270,7 @@ export async function requestCodexCompaction(
   };
 }
 
-export interface CodexCheckpointHost {
+interface CodexCheckpointHost {
   models: Models;
   conversation(context: Context, id: Conversation["id"]): Promise<Conversation>;
   report(event: string, error: unknown): void;

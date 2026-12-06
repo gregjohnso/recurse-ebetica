@@ -103,9 +103,9 @@ sidebarGrip.addEventListener("dblclick", () => {
 const panesGrip = makeGrip("pn", panesEl);
 draggable(
   panesGrip,
-  () => ({ left: panesEl.getBoundingClientRect().left }),
+  () => ({ right: panesEl.getBoundingClientRect().right }),
   (e, ctx) => {
-    const w = clampPanes(e.clientX - ctx.left);
+    const w = clampPanes(ctx.right - e.clientX);
     panesEl.style.flex = "none";
     panesEl.style.width = w + "px";
     localStorage.setItem(PANES_KEY, String(w));

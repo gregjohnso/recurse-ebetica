@@ -33,15 +33,24 @@ function loadNames(): Promise<void> {
 
 /** "…" while the catalog loads, then the display name, else the raw id.
  * Spec: a label equal to the id is the server's fallback, not a name. */
-export function responseModelName(
-  id: string | undefined,
-  provider?: string,
-): string {
+function responseModelName(id: string | undefined, provider?: string): string {
   if (!id) return "unknown";
   if (!names) return "…";
   const scoped = `${provider}/${id}`;
   const label = names.get(scoped) ?? names.get(id);
   return label && label !== id && label !== scoped ? label : id;
+}
+
+export function responseSelectorName(selector: string) {
+  const slash = selector.indexOf("/");
+  const provider = slash < 0 ? undefined : selector.slice(0, slash);
+  const id = slash < 0 ? selector : selector.slice(slash + 1);
+  return names
+    ? responseModelName(id, provider)
+    : until(
+        loadNames().then(() => responseModelName(id, provider)),
+        "…",
+      );
 }
 
 function requestRow(response: ModelResponse) {
@@ -55,10 +64,8 @@ function requestRow(response: ModelResponse) {
     <span class=${row.modelChanged ? "model-response-warning" : ""}
       >${row.modelChanged ? "Model changed: " : ""}${row.model}</span
     >
-    ${row.effort
-      ? html`<span class=${row.effortChanged ? "model-response-warning" : ""}
-          >${row.effortChanged ? "Effort changed: " : ""}${row.effort}</span
-        >`
+    ${row.reasoningChanged
+      ? html`<span class="model-response-warning">Reasoning changed</span>`
       : ""}
     ${row.tokens
       ? html`<span class="model-response-tokens">${row.tokens}</span>`
@@ -113,11 +120,11 @@ chip?.addEventListener("click", () => {
   if (!current || !chip || !popover) return;
   document.cookie = `${COOKIE}=${encodeURIComponent(current.id)}; Path=/; SameSite=Lax`;
   paint();
+});
+
+popover?.addEventListener("toggle", () => {
+  if (!chip || !popover.matches(":popover-open")) return;
   const bounds = chip.getBoundingClientRect();
   popover.style.left = `${Math.max(8, Math.min(bounds.left, innerWidth - 308))}px`;
-  const card = chip.closest("#composer-shell");
-  const top = card?.getBoundingClientRect().top ?? bounds.top;
-  const above = !!card || bounds.top > innerHeight / 2;
-  popover.style.top = above ? "auto" : `${bounds.bottom + 6}px`;
-  popover.style.bottom = above ? `${innerHeight - top + 6}px` : "auto";
+  popover.style.bottom = `${innerHeight - bounds.top + 6}px`;
 });

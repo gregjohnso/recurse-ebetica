@@ -2,7 +2,10 @@ import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captureErrors, runBrowserTests, type BrowserTest } from "./common";
+import type { Locator } from "playwright";
+import { expect as browserExpect } from "playwright/test";
+import { captureErrors, runBrowserTests, type BrowserTest } from "./harness";
+import { expectHitCorners } from "./page_checks";
 declare const getComputedStyle: any;
 declare const localStorage: any;
 declare const Storage: any;
@@ -10,11 +13,50 @@ declare const window: any;
 declare const navigator: any;
 declare const dispatchEvent: any;
 
+async function expectDraftActions(pane: Locator, size: number) {
+  const buttons = pane.locator(".report-comment-popover-actions button");
+  expect(
+    await buttons.evaluateAll((elements: any[]) => {
+      const view = elements[0].ownerDocument.defaultView.visualViewport;
+      return elements.map((element, index) => {
+        const box = element.getBoundingClientRect();
+        const range = element.ownerDocument.createRange();
+        range.selectNodeContents(element);
+        const text = range.getBoundingClientRect();
+        const before = elements[index - 1]?.getBoundingClientRect();
+        return {
+          name: element.textContent,
+          inside:
+            box.left >= view.offsetLeft &&
+            box.top >= view.offsetTop &&
+            box.right <= view.offsetLeft + view.width &&
+            box.bottom <= view.offsetTop + view.height,
+          apart: !before || box.left - before.right >= 8,
+          text:
+            text.left >= box.left &&
+            text.right <= box.right &&
+            Math.abs(text.left + text.right - box.left - box.right) < 2 &&
+            Math.abs(text.top + text.bottom - box.top - box.bottom) < 2,
+        };
+      });
+    }),
+  ).toEqual(
+    ["Cancel", "Comment"].map((name) => ({
+      name,
+      inside: true,
+      apart: true,
+      text: true,
+    })),
+  );
+  for (const button of await buttons.all())
+    await expectHitCorners(button, size);
+}
+
 export const tests: BrowserTest[] = [
-  // Regression: #3101 Cmd+Enter stages each box before sending the batch; #2887 fitted tall phone images stay above the compact comment bar.
+  // Regression: #3101 Cmd+Enter stages each box before sending the batch; #2887 fitted tall phone images stay above the compact comment bar; #3606 Cancel and Comment stay inside the viewport and readable, with or without the keyboard.
   async function test_tall_phone_image_fit(browser, base) {
     const page = await browser.newPage({
-      viewport: { width: 390, height: 844 },
+      viewport: { width: 412, height: 915 },
       isMobile: true,
       hasTouch: true,
     });
@@ -66,6 +108,36 @@ export const tests: BrowserTest[] = [
       const input = draft.locator("textarea");
       await input.pressSequentially("Keep this region");
       expect(await image.boundingBox()).toEqual(fitted);
+      if (process.env.RECURSE_BROWSER_SCREENSHOT_DIR)
+        await page.screenshot({
+          path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/image-comment-draft-phone.png`,
+        });
+      await expectDraftActions(pane, 44);
+      const draftBottomInset = () =>
+        draft.evaluate((element) => {
+          const view = element.ownerDocument.defaultView!.visualViewport!;
+          return (
+            view.offsetTop +
+            view.height -
+            element.getBoundingClientRect().bottom
+          );
+        });
+      const originalInset = await draftBottomInset();
+      const waitForDraftToFollowViewport = () =>
+        browserExpect
+          .poll(async () =>
+            Math.abs((await draftBottomInset()) - originalInset),
+          )
+          .toBeLessThanOrEqual(1);
+      await page.setViewportSize({ width: 412, height: 560 });
+      await waitForDraftToFollowViewport();
+      if (process.env.RECURSE_BROWSER_SCREENSHOT_DIR)
+        await page.screenshot({
+          path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/image-comment-draft-keyboard-phone.png`,
+        });
+      await expectDraftActions(pane, 44);
+      await page.setViewportSize({ width: 412, height: 915 });
+      await waitForDraftToFollowViewport();
       await input.press("Meta+Enter");
       await draft.waitFor({ state: "hidden" });
       expect(
@@ -117,10 +189,10 @@ export const tests: BrowserTest[] = [
       await page.close();
     }
   },
-  // Regression: #3101 Ctrl+Enter stages box comments and returns keyboard focus for sending; #2891 desktop comments send zoomed crops with original coordinates.
+  // Regression: #3213 reveal the lazy crop preview's frame before waiting for its image; #3606 desktop Cancel and Comment labels fit their buttons.
   async function test_published_image_box_crop(browser, base) {
     const page = await browser.newPage({
-      viewport: { width: 1200, height: 844 },
+      viewport: { width: 1280, height: 844 },
     });
     const errors = captureErrors(page);
     try {
@@ -151,10 +223,10 @@ export const tests: BrowserTest[] = [
       await page.waitForFunction(
         "document.querySelector('#conv-title')?.textContent === 'Published quadrant image'",
       );
-      const thumbnail = page
-        .locator("#messages .agent-attachment-preview")
-        .first();
-      await thumbnail.click();
+      const imagePreview = page
+        .locator("#messages")
+        .getByRole("button", { name: "Open quadrants.png", exact: true });
+      await imagePreview.click();
       const pane = page.locator(".image-popout");
       await pane
         .locator(".files-detail img")
@@ -234,7 +306,7 @@ export const tests: BrowserTest[] = [
       );
       await page.keyboard.press("Escape");
       await pane.waitFor({ state: "detached" });
-      await thumbnail.click();
+      await imagePreview.click();
       await pane
         .locator(".files-detail img")
         .evaluate((image: any) => image.decode());
@@ -260,10 +332,7 @@ export const tests: BrowserTest[] = [
         fitted.x + fitted.width * 0.9,
         fitted.y + fitted.height * 0.1,
       );
-      await page.keyboard.down("Control");
       await page.mouse.wheel(0, -70);
-      await page.mouse.wheel(0, -70);
-      await page.keyboard.up("Control");
       await page.waitForFunction(
         "new DOMMatrix(getComputedStyle(document.querySelector('.files-image-frame')).transform).a > 2",
       );
@@ -290,39 +359,6 @@ export const tests: BrowserTest[] = [
         (fitted.y + fitted.height * 0.1 - frame.y) / frame.height,
       ).toBeCloseTo(0.1, 2);
       const zoomFrame = pane.locator(".files-image-frame");
-      const matrix = () =>
-        zoomFrame.evaluate((element: any) => {
-          const m = new (globalThis as any).DOMMatrix(
-            (globalThis as any).getComputedStyle(element).transform,
-          );
-          return { a: m.a, e: m.e, f: m.f };
-        });
-      const beforeScroll = await matrix();
-      await page.mouse.wheel(-20, 20);
-      await page.waitForFunction(
-        (f) =>
-          new (globalThis as any).DOMMatrix(
-            (globalThis as any).getComputedStyle(
-              (globalThis as any).document.querySelector(".files-image-frame"),
-            ).transform,
-          ).f !== f,
-        beforeScroll.f,
-      );
-      const scrolled = await matrix();
-      expect(scrolled.a).toBeCloseTo(beforeScroll.a, 3);
-      expect(scrolled.e).toBeCloseTo(beforeScroll.e + 20, 1);
-      expect(scrolled.f).toBeCloseTo(beforeScroll.f - 20, 1);
-      await page.mouse.wheel(20, -20);
-      await page.waitForFunction(
-        (f) =>
-          new (globalThis as any).DOMMatrix(
-            (globalThis as any).getComputedStyle(
-              (globalThis as any).document.querySelector(".files-image-frame"),
-            ).transform,
-          ).f >
-          f - 1,
-        beforeScroll.f,
-      );
       const beforePan = await zoomFrame.getAttribute("style");
       const panX = viewport.x + viewport.width / 2;
       const panY = viewport.y + viewport.height / 2;
@@ -375,6 +411,11 @@ export const tests: BrowserTest[] = [
       const input = popover.locator("textarea");
       await input.fill("Only the green region");
       expect((await popover.boundingBox())!.y).toBeGreaterThan(844 / 2);
+      if (process.env.RECURSE_BROWSER_SCREENSHOT_DIR)
+        await page.screenshot({
+          path: `${process.env.RECURSE_BROWSER_SCREENSHOT_DIR}/image-comment-draft-desktop.png`,
+        });
+      await expectDraftActions(pane, 36);
       await input.click();
       expect(
         await input.evaluate(
@@ -577,6 +618,7 @@ export const tests: BrowserTest[] = [
         .filter({ hasText: "Acknowledged. Images: 2" })
         .waitFor();
       const image = page.locator('#messages img[alt="quadrants-box-1.jpg"]');
+      await image.locator("..").scrollIntoViewIfNeeded();
       await image.waitFor();
       expect(await image.getAttribute("src")).toContain(cropUrl!);
       const pixels = await image.evaluate(async (image: any) => {

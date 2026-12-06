@@ -3,12 +3,20 @@
 `connected.ts` owns approved connections, private keys and cached health;
 `remote_client.ts` owns bounded calls and streaming transport. Keys never enter
 agent environments or proxy responses. The receiving backend enforces its key
-policy in `src/auth/backend_keys.ts`.
+policy in `src/auth/backend_keys.ts`. API version constants come from the
+[shared contract](../web/api_v1/schema/), without importing HTTP route registration.
+Prompt reads preserve raw agent-marker restrictions through the proxy, including
+operator-authenticated requests with a marker. The forwarded empty marker asserts
+no identity; the receiving backend omits reviewer data without hiding other prompt
+content. Unmarked operator reads can inspect reviewer requests and replies.
 
 Connections use atomic 0600 writes in Pi's credential directory and one mutation
-queue to keep labels unique. Passwords are exchanged once. Logout leaves
+queue to keep labels unique. Passwords and optional two-factor codes are exchanged
+once, never saved. A remote's code-required response opens the code field in
+Settings; existing keys do not require codes. Logout leaves
 connections intact. Agent-requested addresses persist pending without keys;
-only operator sign-in contacts them. Pending entries are not health-checked,
+only operator sign-in contacts them, and only at the address the operator saw
+(a different stored address refuses it). Pending entries are not health-checked,
 including after restart; failed sign-in stays pending. Older records without
 request fields remain connected. Unreadable stores require repair and restart.
 Sign-in budgets are 10s for status and 60s for password verification/key creation;
@@ -29,7 +37,9 @@ a different major or malformed response is incompatible. Incompatible peers
 are refused for relay admission, proxy and transcript reads; older revisions
 retain existing relay and link functionality. Proxied v1 routes require revision
 3, when backend-key access was added; an unknown or insufficient version returns
-an actionable 409 without contacting the v1 route. A failed version request retains
+an actionable 409 without contacting the v1 route. Working-folder Explorer
+reads require revision 8 and unmarked operator authority; older remotes receive
+an update message before any Explorer route is contacted. A failed version request retains
 the last known compatibility rather than hiding an incompatible verdict.
 Settings and the agent settings tool share `request` and `listForAgents` in
 `connected.ts`; native calls do not read server credentials or use loopback HTTP.
@@ -61,7 +71,12 @@ then polls once. Homes long-poll every remote back to back while connected. Each
 when the remote changes version, without another request. Sends to a connected
 remote with known compatibility go straight to delivery. A transient failure or
 unknown delivery route triggers one status/version wake probe and retries with
-the same message id; receiving admission remains deduplicated.
+the same message id; receiving admission remains deduplicated. Until the
+conversation index and startup scratch repair are ready, delivery returns 503
+with Retry-After instead of reporting the conversation missing. After the wake
+probe, sends retry 503 responses within the existing 30-second delivery budget.
+A rejected retry reports its HTTP status without claiming the connection dropped;
+if an earlier attempt could have arrived, its outcome remains unconfirmed.
 Local `GET /api/relay/messages/{id}` reads only the sender's outcome. Its optional
 `wait` is 0–25 integer seconds (default 0; invalid values return 422); completion
 wakes readers, and timeout or disconnect removes only that reader, not delivery.
@@ -77,8 +92,12 @@ call or an agent CLI command); that request counts as use, and polling resumes
 once it has reached the remote. One-off polls on callback notices continue.
 Listing connections does not probe a paused remote or a connection needing
 sign-in. Status, version and tag-event streams do not count as home activity.
-A visible browser's tag subscription follows only reachable, awake remotes.
-A relay sleep answer closes that remote's stream; no stream request or retry
+Visible browsers share one upstream tag subscription per requested remote label,
+following only reachable, awake remotes. The last browser disconnect aborts the
+upstream; reconnects after EOF and failures use the same bounded backoff.
+The HTTP boundary bounds tree-stream admission and lifetime (see
+[../web/README.md](../web/README.md)). A relay sleep answer closes that
+remote's stream; no stream request or retry
 runs while it is paused. Existing explicit use or an awake relay answer resumes
 the subscription. The passive stream transport never resumes polling itself. A rejected
 key marks the connection as needing sign-in and stops all automatic requests,
@@ -87,15 +106,21 @@ saved with the connection and survives restart. Signing in with a new key or
 removing and re-adding the connection resumes polling. Proxied browser reads
 fail immediately with the sign-in error, so browser refreshes cannot keep
 contacting a revoked remote. Explicit relay checks and transcript reads may
-still try once; only a successful request resumes automatic polling. Callback
-notices cannot resume a revoked connection.
+still try once; only a successful request issued after the latest recorded 401
+resumes automatic polling. Every 401 advances that rejection's ownership, even
+when already revoked; an older success cannot clear it while waiting for the
+serialized credential write. Callback notices cannot resume a revoked connection.
 
-`RECURSE_SLEEP_CHECK_URL` names a check-in service that answers a paused
-home's timed re-poll without starting the instance. The sleep answer carries
-it as `check_url`; when the pause ends, the home sends
-`GET <check_url>/api/relay/requests` with its backend key instead of polling.
+`RECURSE_SLEEP_CHECK_URL` names a check-in service that answers relay polls
+without starting the instance. Version and sleep answers advertise it as
+`check_url`; the home persists it with the connection, including at sign-in,
+so startup polls also check it before contacting the web URL. Timed polls send
+`GET <check_url>/api/relay/requests` with the backend key first. A callback's
+one-off poll goes straight to the web URL to claim the waiting messages.
 A 200 answer with `sleep_seconds` keeps it paused that long; any other answer
-or error makes it poll the instance as before. Homes ignore a check-in URL
+or error makes it poll the instance as before, except 401 still revokes the
+connection. A sleep answer never triggers a version read. Real sends and
+explicit reads keep using the web URL. Homes ignore a check-in URL
 that is not on the remote's own scheme (HTTPS, or HTTP on loopback). The
 service must authenticate the key and answer only for that home, for example
 from whether `relay-queue.json` holds messages for it; Recurse does not provide
@@ -110,7 +135,10 @@ oldest out is told how many were dropped. Only labels a home polled with,
 under a backend key that still exists (or keyless), are queued, and only that
 home is offered them; others fail with "no connected home routes". Without the
 setting, nothing is queued and unclaimed sends fail after 90 seconds, enough
-for a sleeping home to start.
+for a sleeping home to start. A claimed message with no result instead becomes
+unconfirmed, because the home may already have admitted it. `RelayInbox` owns
+that confirmation deadline; real-path tests shorten it without changing claims
+or supplying a result.
 
 Inbound keys store only secret digests and reread disk on every check.
 Serialized writes prevent last-used updates from resurrecting revoked keys;
@@ -146,9 +174,10 @@ delivery.
   activity and callback registration on the home.
 - `home_callbacks.ts`: callback registrations and relay notices on the remote.
 - `remote_client.ts`: bounded calls and streaming transport.
-- `settings_sync.ts`: the settings sync inventory.
-- `label.ts`: connection label validation and the keyed labels a remote
-  stamps on senders relayed by each home's key.
+- [settings_sync/](settings_sync/): the shared
+  non-secret settings-sync inventory.
+- [label/](label/): shared label validation and the
+  keyed labels a remote stamps on senders relayed by each home's key.
 
 Bun fetch keeps its default process-wide connection pool: separate CLI invocations
 reuse the home server's outbound connections. Each outbound call emits one

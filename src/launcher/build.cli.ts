@@ -1,16 +1,27 @@
 // Stage frontend builds; two renames publish only a successful current build.
 // Failures/source changes keep the last good UI; restart restores killed-swap
-// backups. Publish one stamp after RTK/frontend succeed for equal HEAD/dirty.
-// Like package.json build:assets, app.css includes theme and powerbar rules.
-import { mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
+// backups. One build per checkout at a time publishes one stamp for HEAD/dirty.
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { join } from "node:path";
-import { copyFrontendAssets } from "./frontend_assets";
 import * as buildStamp from "../build_stamp.cli";
 import type { SourceState } from "../build_stamp.cli";
 import { entrypointEnv, subprocessEnv } from "./environment";
 export { entrypointEnv, subprocessEnv } from "./environment";
-import { managedDependencyRoot } from "../local_dependencies";
+import { installRipgrep, managedDependencyRoot } from "../local_dependencies";
 import { detail, logError, run, say, type RunResult } from "./system";
+import { flockExclusive } from "../utils/flock";
+
+/** Seconds scripts/bun.sh may take to download and unpack a Bun release. */
+const BUN_DOWNLOAD_SECONDS = 600;
 
 async function exists(path: string): Promise<boolean> {
   try {
@@ -21,16 +32,31 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** The Bun a checkout runs on: the Bun running this launcher. */
-export async function checkoutBun(_codeDir: string): Promise<string> {
-  return process.execPath;
+/** The Bun a checkout runs on: the release its .bun-version pins, which its
+ * scripts/bun.sh downloads and verifies on first use. This Bun serves when it
+ * is that release or the checkout pins none (releases up to 0.7.1). */
+export async function checkoutBun(codeDir: string): Promise<string> {
+  const pinned = await readFile(join(codeDir, ".bun-version"), "utf8").then(
+    (text) => text.trim(),
+    () => null,
+  );
+  if (pinned === null || pinned === Bun.version) return process.execPath;
+  const result = await run(
+    [Bun.which("bash") ?? "bash", join(codeDir, "scripts/bun.sh")],
+    {
+      cwd: codeDir,
+      env: entrypointEnv(),
+      timeoutSeconds: BUN_DOWNLOAD_SECONDS,
+      killDescendants: true,
+    },
+  );
+  if (result.returncode !== 0)
+    throw new Error(`could not install Bun ${pinned}: ${detail(result)}`);
+  return result.stdout.trim();
 }
 
 /** Recover the previous frontend when a kill orphaned its backup name. */
-export async function restoreDistBackup(
-  webDir: string,
-  dist: string,
-): Promise<void> {
+async function restoreDistBackup(webDir: string, dist: string): Promise<void> {
   if (await exists(dist)) return;
   let names: string[];
   try {
@@ -51,7 +77,7 @@ export async function restoreDistBackup(
 }
 
 /** Atomically replace the live frontend, rolling back on interruption. */
-export async function publishStagedFrontend(
+async function publishStagedFrontend(
   staging: string,
   dist: string,
   backup: string,
@@ -68,7 +94,7 @@ export async function publishStagedFrontend(
   await rm(backup, { recursive: true, force: true }).catch(() => {});
 }
 
-export interface BuildDeps {
+interface BuildDeps {
   readonly run: typeof run;
   readonly bun: (codeDir: string) => Promise<string>;
 }
@@ -137,23 +163,14 @@ export async function buildFrontend(
     );
     await check(
       deps,
-      [
-        bun,
-        "build",
-        "web/app.ts",
-        "web/sidebar-worker.ts",
-        "--splitting",
-        "--outdir",
-        staging,
-        "--target=browser",
-        "--minify",
-        "--define",
-        'process.env.NODE_ENV="production"',
-      ],
+      [bun, "src/launcher/frontend_assets.ts", "--bundle", "--out", staging],
       codeDir,
       300,
     );
-    await copyFrontendAssets(codeDir, staging);
+    // Invariant: checkouts older than `--bundle` only copy assets; never
+    // publish a staged frontend without its bundle.
+    if (!(await exists(join(staging, "app.js"))))
+      throw new Error("frontend build wrote no app.js");
     if (options.beforePublish && !(await options.beforePublish())) {
       say(
         "[supervisor] sources changed during frontend build; " +
@@ -179,7 +196,7 @@ export async function buildFrontend(
   }
 }
 
-export interface GenerationDeps {
+interface GenerationDeps {
   readonly run: typeof run;
   readonly buildFrontend: typeof buildFrontend;
   readonly matches: (root: string) => boolean;
@@ -187,7 +204,7 @@ export interface GenerationDeps {
   readonly writeStamp: (root: string, expected: SourceState) => boolean;
 }
 
-export const GENERATION_DEPS: GenerationDeps = {
+const GENERATION_DEPS: GenerationDeps = {
   run,
   buildFrontend,
   matches: (root) => buildStamp.matches(root),
@@ -206,11 +223,54 @@ export async function buildCurrentGeneration(
 ): Promise<boolean> {
   const deps = options.deps ?? GENERATION_DEPS;
   if (deps.matches(codeDir)) return true;
+  // Invariant: Instances serving other data directories from this checkout
+  // build one at a time; a waiter reuses the stamp the holder published.
+  const path = join(codeDir, ".recurse", "build.lock");
+  let unlock: () => void;
+  let lock;
+  let waited = 0;
+  const reportWait = async (outcome: string) =>
+    say(
+      `[supervisor] ${outcome} ${(waited / 1000).toFixed(1)}s for process ` +
+        `${(await readFile(path, "utf8")).trim() || "?"} to build this checkout`,
+    );
+  try {
+    await mkdir(join(codeDir, ".recurse"), { recursive: true });
+    lock = await open(path, "a+", 0o600);
+    unlock = await flockExclusive(lock.fd, path, {
+      timeoutMs: 2_400_000,
+      log: ({ waitMs }) => (waited = waitMs),
+    });
+    if (waited >= 1000) await reportWait("waited");
+    await lock.truncate(0);
+    await lock.write(String(process.pid));
+  } catch (error) {
+    if (waited > 0) await reportWait("gave up after waiting").catch(() => {});
+    logError("supervisor_build_lock_failed", error);
+    await lock?.close();
+    return false;
+  }
+  try {
+    return deps.matches(codeDir) || (await buildLocked(codeDir, options, deps));
+  } finally {
+    unlock();
+    await lock.close();
+  }
+}
+
+async function buildLocked(
+  codeDir: string,
+  options: { managedReady?: boolean },
+  deps: GenerationDeps,
+): Promise<boolean> {
   const generation = deps.sourceState(codeDir);
   if (generation === null) {
     say("[supervisor] cannot identify the checkout generation");
     return false;
   }
+  // Every generation installs the ripgrep its scripts/ripgrep.sh pins, so a
+  // moved pin is in place before the new server runs a message search.
+  await installRipgrep(codeDir);
   if (!options.managedReady) {
     say("[supervisor] checking RTK…");
     let result: RunResult;

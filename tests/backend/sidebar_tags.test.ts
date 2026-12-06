@@ -92,6 +92,32 @@ test("sidebar tags round-trip for the operator and agents, survive stale saves a
     const cid = await create();
     const agent = await create();
     const conversations = server.app.instance.conversations;
+    const taggedCreate = await post("/api/conversations", {
+      tags: ["recurse"],
+    });
+    expect(taggedCreate.status).toBe(200);
+    const initial = (await taggedCreate.json()) as Rec;
+    expect(initial.tags.recurse).toMatchObject({ by: "operator" });
+    expect((await row(initial.id)).tags).toEqual(initial.tags);
+    expect(conversations.load(initial.id)!.tags).toEqual(initial.tags);
+    for (const tags of [
+      ["pinned"],
+      ["snoozed"],
+      ["bad tag"],
+      [42],
+      "recurse",
+      Array.from({ length: 17 }, (_, i) => `tag-${i}`),
+    ])
+      expect((await post("/api/conversations", { tags })).status).toBe(422);
+    expect(
+      (
+        await post(
+          "/api/conversations",
+          { tags: ["recurse"] },
+          { "x-recurse-agent": agent },
+        )
+      ).status,
+    ).toBe(403);
     const stale = conversations.load(cid)!;
 
     const changed = await post("/api/sidebar/tags", {
@@ -147,14 +173,16 @@ test("sidebar tags round-trip for the operator and agents, survive stale saves a
         .status,
     ).toBe(200);
     await until(() => logged("durable_report_delivered", cid).length > 0);
+    await until(() => server.app.instance.durable.reportHolds.settled(cid));
     store.flush = flush;
-    expect(flushes).toEqual([false, true]);
+    expect(flushes).toEqual([false, true, true]);
     expect(logged("durable_report_failed", cid)).toHaveLength(1);
     const tagged = await row(cid);
     const run = String(conversations.load(cid)!.replied_run);
     expect(logged("durable_report_delivered", cid)[0]).toContain(run);
     expect(typeof firstStamp).toBe("number");
     expect(tagged.replied_at).toBe(firstStamp);
+    expect(tagged.unread).toBe(true);
     expect(Object.keys(tagged.tags).sort()).toEqual([
       "archived",
       "needs-review",
@@ -164,6 +192,7 @@ test("sidebar tags round-trip for the operator and agents, survive stale saves a
     await conversations.save(stale);
     expect((await row(cid)).tags).toEqual(tagged.tags);
     expect((await row(cid)).replied_at).toBe(tagged.replied_at);
+    expect((await row(cid)).unread).toBe(true);
 
     const later = Date.now() / 1000 + 3600;
     await post("/api/sidebar/tags", { ids: [cid], set: { snoozed: later } });
@@ -183,6 +212,7 @@ test("sidebar tags round-trip for the operator and agents, survive stale saves a
     const after = await row(cid);
     expect(after.tags).toEqual(before.tags);
     expect(after.replied_at).toBe(before.replied_at);
+    expect(after.unread).toBe(true);
   } finally {
     await stop(server);
     await fixture.host.close();

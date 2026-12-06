@@ -1,7 +1,7 @@
-// Open a conversation's Harness in steps: settings and environment, extensions,
-// storage, root, side forks, live row, interrupted commands, held clear input,
-// then resume. A failed open closes everything it allocated. Side conversations
-// open as forks followed in their parent's Harness.
+// @tla specs/tla/conversation/ConversationRun.tla: Boundary/Promote select all/one steer.
+// Open settings/environment, extensions, storage, root, side forks, live row,
+// interrupted commands and held clear input, then resume; close on failure.
+// Side conversations open as forks followed in their parent's Harness.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -10,17 +10,24 @@ import type {
   Conversation,
   Extension,
   Harness,
+  Tx,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import type { DurableHost } from "../host.ts";
-import type { LiveRow, ShellInput } from "../follow.ts";
+import type { DurableHost } from "./host.ts";
+import type { LiveRow } from "../follow.ts";
 import type { Reporter } from "../report.ts";
 import type { RequestCaptures } from "../request_capture.ts";
 import { modelRef, requireModel } from "../model_selection";
+import { stampMessage } from "../../runtime";
 import { INFO, WARNING } from "../../../observability/runtime_logging";
-import { slowSpan, startOpenPhase } from "../../../observability/slow_span";
+import {
+  awaitedSpan,
+  slowSpan,
+  startOpenPhase,
+} from "../../../observability/slow-span";
 import { resumeClear, submitHeld, type ClearState } from "./clear.ts";
 import { syncAgent } from "./send.ts";
+import { draft } from "./submission.ts";
 import {
   CONTEXT_RETENTION_MS,
   failureLog,
@@ -29,6 +36,8 @@ import {
   type Tools,
 } from "./registry.ts";
 import { runtime, type Runtime } from "./load.ts";
+import { DurableActivity } from "../activity";
+import { modelTracing } from "../../../utils";
 
 type Rec = Record<string, unknown>;
 type Inspection = Awaited<ReturnType<Harness["inspect"]>>;
@@ -36,13 +45,16 @@ type Inspection = Awaited<ReturnType<Harness["inspect"]>>;
 const SLOW_OPEN_MS = 250;
 
 export interface Opened {
+  activity: DurableActivity;
   row: LiveRow;
   harness: Harness;
+  registry: Tools["registry"];
   conversation: Conversation;
   compact(target?: Conversation): Promise<string>;
   close(options?: { shellStop?: Promise<void> }): Promise<void>;
   shells: ReturnType<Runtime["createShells"]>;
   captures: RequestCaptures;
+  reviewCaptures: RequestCaptures;
   transforms: ReturnType<Runtime["createModelClock"]>;
   storage: SqliteStorage;
   reporter: Reporter | null;
@@ -52,6 +64,8 @@ export interface Opened {
   parent?: string;
   /** The extension a side fork adds to its parent's selection. */
   side: Extension;
+  /** The agent's run hooks: on new input (send.ts) and when a run ends. */
+  runHooks: ReturnType<typeof installHooks>["runHooks"];
   /** Provider session id → conversation id, for request capture. */
   sessions: Map<string, string>;
   /** Side session id → its parent's session id, sent to providers instead. */
@@ -83,6 +97,7 @@ export interface Opening extends Pick<
   env: Record<string, string>;
   /** A requested clear; once rotated, its held input awaits submission. */
   clear: ClearState | undefined;
+  activity?: DurableActivity;
   storage?: SqliteStorage;
   harness?: Harness;
   conversation?: Conversation;
@@ -229,29 +244,29 @@ async function openSteps(
     owners: new Map(),
     attached: new Map(),
   };
-  const tools = await installTools(
-    host,
-    rt,
-    target,
-    yieldToFocus,
-    timing.phase,
+  const tools = await awaitedSpan("durable_install_tools", cid, () =>
+    installTools(host, rt, target, yieldToFocus, timing.phase),
   );
   const close = closer(host, target, tools);
   allocated.close = close;
   timing.begin("safety");
-  const hooks = installHooks(host, rt, target, tools);
+  const hooks = slowSpan("durable_install_hooks", cid, () =>
+    installHooks(host, rt, target, tools),
+  );
   timing.phase("safety");
   await yieldToFocus();
   const harness = await openStorage(host, rt, target, tools, hooks, timing);
   const conversation = await openRoot(host, rt, target, hooks.readyMcp, timing);
   timing.phase("root");
   timing.begin("track");
-  const opened = handle(host, rt, target, tools, hooks, close);
+  const opened = slowSpan("durable_handle", cid, () =>
+    handle(host, rt, target, tools, hooks, close),
+  );
   await attachForks(host, rt, cid, opened);
   const tracking = await follow(host, cid, rt, opened, target.conv, () => {
     void tools.mcp.close();
   });
-  await tracking.track();
+  await awaitedSpan("pi_track_projection", cid, () => tracking.track());
   timing.phase("track");
   timing.begin("recover");
   // Invariant: Groups a killed server left behind stop before their tasks
@@ -268,11 +283,24 @@ async function openSteps(
     );
   timing.phase("recover");
   timing.begin("resume");
+  await restoreRecordedOn(host, rt, cid, harness, conversation);
   if (target.clear?.rotated)
     await submitHeld(host, cid, target.clear, conversation);
-  const inspection = await harness.inspect(context);
+  const inspection = await awaitedSpan("pi_inspect", cid, () =>
+    harness.inspect(context),
+  );
   await showShells(host, rt, target, inspection);
-  if (typeof target.conv.revived_from === "string")
+  opened.activity.start(inspection);
+  if (typeof target.conv.revived_from === "string") {
+    // Invariant: A revived store never keeps its archived OFF document, whose
+    // revision a new record could repeat; a later OFF commits after this open.
+    const revive = await harness.snapshot(
+      rt.ReviveDoc,
+      conversation.id,
+      context,
+    );
+    if (revive?.archive !== target.conv.revived_from)
+      await rt.setSafetyReviewOff(conversation, false, context);
     await rt.settleRevive(
       harness,
       conversation,
@@ -280,7 +308,8 @@ async function openSteps(
       target.conv.revived_from,
       target.cwd,
     );
-  harness.resume();
+  }
+  slowSpan("durable_resume", cid, () => harness.resume());
   timing.phase("resume");
   timing.log(host, cid);
   opened.ready = true;
@@ -312,7 +341,7 @@ async function prepare(
   yieldToFocus: () => Promise<void>,
 ) {
   timing.begin("runtime");
-  const conv = host.deps.load(cid);
+  const conv = slowSpan("durable_load_record", cid, () => host.deps.load(cid));
   if (conv === null || !host.owns(conv))
     throw new Error(`not a durable conversation: ${cid}`);
   const rt = await runtime();
@@ -335,15 +364,27 @@ async function prepare(
   timing.envStep("dir");
   await yieldToFocus();
   timing.begin("env_build");
-  const env = await host.deps.agentEnv(conv, timing.env);
+  refuseDeleting(host, cid);
+  const env = await slowSpan("durable_agent_env_call", cid, () =>
+    host.deps.agentEnv(conv, timing.env),
+  );
   timing.envRestart();
   timing.begin("env_files");
   // Invariant: Every run, resumed or new, runs on an open Harness: publishing
   // works from its first tool call, as TurnPrep's admission gives a Pi turn.
+  refuseDeleting(host, cid);
   await host.deps.admitFiles?.(conv);
   timing.envStep("files");
   timing.phase("env");
   return { rt, conv, models, model, effort, cwd, path, env, clear };
+}
+
+// Invariant: An open fails before it waits for a conversation guard once a
+// reap recorded its deletion: the reap holds those guards while it waits for
+// this open to settle.
+function refuseDeleting(host: DurableHost, cid: string): void {
+  if (host.deleting(cid))
+    throw new Error(`conversation is being deleted: ${cid}`);
 }
 
 /** The open's close: sides, captures, the Harness (or its unopened storage),
@@ -356,6 +397,7 @@ function closer(
   const { cid, row, attached } = target;
   return async (options = {}) => {
     host.idle.forget(cid);
+    await target.activity?.close();
     tools.warmer.close();
     host.cacheWarmers.delete(tools.warmer);
     for (const [side, handle] of attached) {
@@ -364,6 +406,7 @@ function closer(
     }
     attached.clear();
     await tools.captures.close();
+    await tools.reviewCaptures.close();
     try {
       if (target.harness) await target.harness.close(context);
       else await target.storage?.close(context);
@@ -398,6 +441,9 @@ async function openStorage(
       target.path,
       (code) => host.deps.log("durable_write_refused", { cid, code }, WARNING),
       timing.storage,
+      false,
+      false,
+      cid,
     ),
   );
   target.storage = storage;
@@ -478,13 +524,17 @@ async function openRoot(
   const { conv, model, effort } = target;
   const harness = target.harness!;
   timing.begin("root_conversation");
-  const conversation = await harness.root(context, {
-    agent: { model, thinkingLevel: effort as never, cwd: target.cwd },
-  });
+  const conversation = await awaitedSpan("pi_root", target.cid, () =>
+    harness.root(context, {
+      agent: { model, thinkingLevel: effort as never, cwd: target.cwd },
+    }),
+  );
   target.conversation = conversation;
   timing.rootStep("conversation");
   timing.begin("root_snapshot");
-  const live = await harness.snapshot(rt.LiveDoc, conversation.id, context);
+  const live = await awaitedSpan("pi_live_snapshot", target.cid, () =>
+    harness.snapshot(rt.LiveDoc, conversation.id, context),
+  );
   timing.rootStep("snapshot");
   timing.begin("root_mcp");
   if (live?.tools?.some((slot) => slot.name === "codemode"))
@@ -543,20 +593,41 @@ function handle(
           storage,
           deliver: (report) => deliver(cid, report),
           log: (event, fields) => host.deps.log(event, fields),
-          onCaughtUp: () => void host.maybeRotate(cid, true),
+          onCaughtUp: () => {
+            target.activity?.refresh();
+            void host.maybeRotate(cid, true);
+          },
           holds: host.reportHolds,
         });
   target.followed.set(String(conversation.id), conversation);
   target.owners.set(String(conversation.id), cid);
+  const activity = (target.activity = new DurableActivity(
+    join(target.path, "..", "activity"),
+    () =>
+      (reporter !== null && !reporter.caughtUp) ||
+      [...target.owners.values()].some((id) => {
+        const row = host.liveRows.get(id);
+        return Boolean(row?.runId || row?.queued || row?.shells.size);
+      }),
+    (error) =>
+      host.deps.log(
+        "durable_activity_failed",
+        { cid, error: String(error) },
+        WARNING,
+      ),
+  ));
   return {
+    activity,
     row: target.row,
     harness,
+    registry: tools.registry,
     conversation,
     compact: (compacted = conversation) =>
       tools.context.compact(harness, compacted, context),
     close,
     shells: tools.shells,
     captures: tools.captures,
+    reviewCaptures: tools.reviewCaptures,
     transforms: hooks.transforms,
     storage,
     reporter,
@@ -567,7 +638,28 @@ function handle(
     owners: target.owners,
     attached: target.attached,
     side: hooks.side,
+    runHooks: hooks.runHooks,
   };
+}
+
+// Invariant: An open document follows a record that requests ON, for a root
+// and each side fork, so service input is admitted again after a restart or a
+// failed commit left an older OFF document. Checked inside the commit.
+async function restoreRecordedOn(
+  host: DurableHost,
+  rt: Runtime,
+  cid: string,
+  harness: Opened["harness"],
+  conversation: Conversation,
+): Promise<void> {
+  if (await rt.safetyReviewOff(harness, conversation, context))
+    await rt.setSafetyReviewOff(
+      conversation,
+      false,
+      context,
+      undefined,
+      () => !host.safetyRequestedOff(cid),
+    );
 }
 
 /** Follow every stored side fork, or drop it if its side conversation is
@@ -611,12 +703,11 @@ async function showShells(
   const conversation = target.conversation!;
   // Invariant: Before resume() no task runs, so no shell task changes until
   // the commit listener above takes over.
-  for (const { record } of inspection.tasks)
-    if (
-      record.kind === rt.SHELL_TASK &&
-      record.conversationId === conversation.id
-    )
-      row.shells.set(record.id, record.input as unknown as ShellInput);
+  for (const { record } of inspection.tasks) {
+    const shell = rt.listedShell(record.kind, record.input, record.state);
+    if (shell && record.conversationId === conversation.id)
+      row.shells.set(record.id, shell);
+  }
   if (row.runId !== undefined || row.shells.size) host.deps.rowChanged?.(cid);
 }
 
@@ -645,10 +736,15 @@ async function follow(
       deleting: host.deleting(cid),
     }),
     current: () => host.liveRows.get(cid) === row,
-    activityChanged: () => host.reconcileCacheWarmers(),
+    activityChanged: () => {
+      host.reconcileCacheWarmers();
+      opened.activity.refresh();
+    },
     committed: (publication) => {
-      if (opened.parent === undefined)
+      if (opened.parent === undefined) {
+        opened.activity.committed(publication);
         host.messageSearch.schedule(host.searchTarget(cid), publication);
+      }
     },
     contextChanged: () => host.invalidatePromptCache(cid),
     syncAgent: () => syncAgent(host, cid, opened.harness, opened.conversation),
@@ -667,7 +763,24 @@ async function follow(
     rowChanged: () => host.deps.rowChanged?.(cid),
     viewChanged: () => host.viewChanged(cid),
     safetyChanged: () => host.deps.safetyChanged?.(cid),
+    runEnded: (end) => opened.runHooks.settled(end),
+    ...(modelTracing && {
+      traceInstance: `${cid}-${Bun.hash(host.storagePath(cid)).toString(36)}`,
+    }),
     prsCreated: (urls, since) => host.deps.prsCreated?.(cid, urls, since),
+    replyFinished:
+      host.deps.replyFinished &&
+      ((reply, text, current, requests) => {
+        const allowed = () => current() && !host.clears.has(cid);
+        host.deps.replyFinished!(cid, text, allowed, (missing) =>
+          reportMissingImages(host, cid, rt, opened, {
+            reply,
+            missing,
+            allowed,
+            repaired: requests.some((id) => id.startsWith(REPAIR_REQUEST)),
+          }),
+        );
+      }),
   });
 }
 
@@ -709,6 +822,7 @@ async function attachSide(
   main.followed.set(String(conversation.id), conversation);
   main.owners.set(String(conversation.id), cid);
   await rt.ensureReportGeneration(main.harness, conversation);
+  await restoreRecordedOn(host, rt, cid, main.harness, conversation);
   const row: LiveRow = { pending: [], shells: new Map() };
   let stopTracking = () => undefined as void;
   const opened: Opened = {
@@ -739,4 +853,68 @@ async function attachSide(
   stopTracking = tracking.stop;
   await tracking.track();
   return opened;
+}
+
+const REPAIR_REQUEST = "reply-image-repair:";
+
+// Report a reply's unreadable images: with review ON, one reviewed repair turn
+// (never for a repair's own reply); otherwise a note for the next turn.
+async function reportMissingImages(
+  host: DurableHost,
+  cid: string,
+  rt: Runtime,
+  { conversation }: Opened,
+  report: {
+    reply: string;
+    missing: string[];
+    allowed: () => boolean;
+    repaired: boolean;
+  },
+): Promise<void> {
+  const { reply, missing, allowed } = report;
+  const listed = missing.map((href) => JSON.stringify(href)).join(", ");
+  // Invariant: A write in an idle conversation with a nonempty inbox can
+  // promote queued input; admit only while idle, read in the same commit.
+  const idle = async (tx: Tx) =>
+    (await tx.doc(rt.LiveDoc, conversation.id)).run === undefined &&
+    !(await tx.doc(rt.InboxDoc, conversation.id)).items.length &&
+    allowed();
+  const held = (requestId: string, content: string, note: boolean) =>
+    draft({
+      content: stampMessage({ content, origin: "platform" }, cid),
+      requestId,
+      note,
+    });
+  if (!report.repaired) {
+    const requestId = `${REPAIR_REQUEST}${reply}`;
+    const submitted = await rt.submitReviewed(
+      conversation,
+      held(
+        requestId,
+        `Images in your last reply could not be opened: ${listed}. Fix each path or publish the file, or remove the reference, then reply with the corrected message.`,
+        false,
+      ),
+      () => host.safetyRequestedOff(cid),
+      context,
+      idle,
+    );
+    host.deps.log(
+      submitted === null
+        ? "reply_image_repair_not_admitted"
+        : "reply_image_repair_admitted",
+      { cid, request_id: requestId },
+    );
+    if (submitted !== null) return;
+  }
+  await conversation.commit(async (tx) => {
+    if (!(await idle(tx))) return;
+    await conversation.admit(
+      tx,
+      held(
+        `reply-image-notice:${reply}`,
+        `Images in your last reply could not be opened: ${listed}. Check the path, publish the file, or remove the reference.`,
+        true,
+      ),
+    );
+  }, context);
 }

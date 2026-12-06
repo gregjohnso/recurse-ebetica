@@ -5,9 +5,12 @@ import {
   type ConversationRecord,
   type ConversationStorePaths,
   type ConversationStoreHooks,
-} from "../../../../src/agents/conversation_store";
-import { AgentStore } from "../../../../src/agents/agent_store";
+} from "../../../../src/agents/storage/conversation_store";
+import { AgentStore } from "../../../../src/agents/storage/agent_store";
+import { ServiceBindings } from "../../../../src/agents/storage";
 import { Config } from "../../../../src/config";
+import { TreeView } from "../../../../src/agents/tree_view";
+import { logger } from "../../../../src/observability/runtime_logging";
 
 export interface ConversationCase {
   record?: ConversationRecord;
@@ -30,25 +33,33 @@ export interface ConversationCase {
 export function paths(root: string): ConversationStorePaths {
   return {
     dataDir: root,
-    externalKeyDir: join(root, "external-keys"),
-    serviceBindingsDir: join(root, "service-bindings"),
     titleLockDir: join(root, "title-locks"),
     muteLockDir: join(root, "mute-locks"),
   };
 }
+export function fixtureBindings(
+  root: string,
+  store: ConversationStore,
+): ServiceBindings {
+  return new ServiceBindings(
+    {
+      externalKeyDir: join(root, "external-keys"),
+      serviceBindingsDir: join(root, "service-bindings"),
+    },
+    {
+      exists: (cid) => store.convRowExists(cid),
+      load: (cid, options) => store.load(cid, options),
+      neverCommitted: (cid) => store.neverCommitted(cid),
+      log: store.hooks.log,
+    },
+    () => store.ids(),
+  );
+}
 export function fixtureHooks(root: string): ConversationStoreHooks {
   return {
-    nodeInputs: () => null,
-    withNodeLock: (_cid, fn, token) => fn(token ?? {}),
-    liveStatus: () => ["idle", null],
-    hasLiveShell: () => false,
+    inbox: () => [],
     defaultSpawnWorkdir: () => root,
-    treeRefresh: () => {},
-    treeRebuild: () => {},
-    treeDiscard: () => {},
-    safeRemoveTempKey: () => true,
-    dropNode: () => {},
-    withModelGuard: (_cid, fn) => fn(),
+    onRowsChanged: () => {},
   };
 }
 export function fixtureStore(root: string): ConversationStore {
@@ -66,4 +77,19 @@ export function fixtureStore(root: string): ConversationStore {
     fixtureHooks(root),
     config,
   );
+}
+
+export function fixtureTreeView(store: ConversationStore): TreeView {
+  return new TreeView({
+    records: store,
+    node: () => null,
+    liveStatus: () => ["idle", null],
+    durableSafetyOff: () => false,
+    hasLiveShell: () => false,
+    skills: {
+      contextForWorkdirLoopSafe: (w) => (w === null ? null : `loop:${w}`),
+      renderer: () => async (w) => (w === null ? null : `full:${w}`),
+    },
+    logger: logger("agents", { write: () => {} }),
+  });
 }

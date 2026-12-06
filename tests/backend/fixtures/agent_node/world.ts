@@ -2,12 +2,13 @@
 // ConfigActions and AgentNodes over one private root, with explicit clocks,
 // ids, loggers and scheduler for admission/config/registry/supervisor tests.
 import { seedPiModelList } from "../../pi_model_list_fixture";
+import { fixtureBindings } from "../conversation_store/spec";
 import { join } from "node:path";
-import { AgentStore } from "../../../../src/agents/agent_store";
+import { AgentStore } from "../../../../src/agents/storage/agent_store";
 import {
   ConversationStore,
   type ConversationStoreHooks,
-} from "../../../../src/agents/conversation_store";
+} from "../../../../src/agents/storage/conversation_store";
 import {
   AgentNode,
   type AgentNodeDeps,
@@ -16,7 +17,6 @@ import {
 import { AgentNodes } from "../../../../src/agents/runtime/agent_nodes";
 import { ConfigActions } from "../../../../src/agents/runtime/config_actions";
 import { piRuntimeErrors } from "../../../../src/agents/runtime/runtime_factory";
-import type { TimerHandle } from "../../../../src/agents/runtime/stall_timer";
 import { Config } from "../../../../src/config";
 import {
   RuntimeLogger,
@@ -24,15 +24,18 @@ import {
 } from "../../../../src/observability/runtime_logging";
 import { TaskSet } from "../../../../src/utils/tasks";
 
-export interface Clock {
+interface Clock {
   mono: number;
   wall: number;
 }
 
-export interface WorldOptions {
+interface WorldOptions {
   root: string;
+  lockPaths?: Pick<ConversationStore["paths"], "titleLockDir" | "muteLockDir">;
   clock?: Clock;
   storeIds?: () => string;
+  /** A test Worker module for the agent store; see fixtures/agent_store. */
+  storeWorkerUrl?: string;
   msgIds?: () => string;
   sink: LogSink;
   scheduler: AgentNodeDeps["scheduler"];
@@ -49,9 +52,10 @@ export function counter(prefix: string, width: number): () => string {
   return () => `${prefix}${(++n).toString(16).padStart(width, "0")}`;
 }
 
-export interface World {
+interface World {
   agentStore: AgentStore;
   conversations: ConversationStore;
+  serviceBindings: ReturnType<typeof fixtureBindings>;
   nodes: AgentNodes<AgentNode, NodeStore>;
   configActions: ConfigActions;
   config: Config;
@@ -67,6 +71,7 @@ export function buildWorld(options: WorldOptions): World {
   const agentStore = new AgentStore(join(root, "agents"), {
     ids: options.storeIds,
     now,
+    workerUrl: options.storeWorkerUrl,
   });
   const config = new Config({
     env: {
@@ -78,36 +83,16 @@ export function buildWorld(options: WorldOptions): World {
   if (options.seedPiModels !== false) seedPiModelList(config.paths.CONFIG_DIR);
   let nodes!: AgentNodes<AgentNode, NodeStore>;
   const hooks: ConversationStoreHooks = {
-    nodeInputs: (cid) => {
-      const node = nodes.existing(cid);
-      return node === null
-        ? null
-        : {
-            muteDesired: node.muteDesired,
-            safetyDesired: node.safetyDesired,
-            pendingCount: node.pendingIntents().length,
-            inbox: node.inboxMessages(),
-            activityUpdated: node.activityUpdated(),
-          };
-    },
-    withNodeLock: (cid, fn, token) => nodes.node(cid).withLock(fn, token),
-    liveStatus: () => ["idle", null],
-    hasLiveShell: () => false,
+    inbox: (cid) => nodes.existing(cid)?.inboxMessages() ?? [],
     defaultSpawnWorkdir: () => options.defaultSpawnWorkdir ?? root,
-    treeRefresh: () => {},
-    treeRebuild: () => {},
-    treeDiscard: () => {},
-    safeRemoveTempKey: () => true,
-    dropNode: (cid) => nodes.dropNode(cid),
-    withModelGuard: (_cid, fn) => fn(),
+    onRowsChanged: () => {},
   };
   const conversations = new ConversationStore(
     {
       dataDir: root,
-      externalKeyDir: join(root, "external-keys"),
-      serviceBindingsDir: join(root, "service-bindings"),
       titleLockDir: join(root, "title-locks"),
       muteLockDir: join(root, "mute-locks"),
+      ...options.lockPaths,
     },
     agentStore,
     hooks,
@@ -135,6 +120,7 @@ export function buildWorld(options: WorldOptions): World {
     importFinalized: options.importFinalized ?? (() => true),
     actionRequest: options.actionRequest ?? (() => null),
     requestRun: options.requestRun ?? (() => {}),
+    refreshTreeRow: () => {},
     tasks,
     scheduler: options.scheduler,
     nodeLog,
@@ -152,24 +138,11 @@ export function buildWorld(options: WorldOptions): World {
   return {
     agentStore,
     conversations,
+    serviceBindings: fixtureBindings(root, conversations),
     nodes,
     configActions,
     config,
     deps,
     tasks,
   };
-}
-
-/** A recording call_later over no real timers. */
-export class FakeScheduler {
-  timers: { delay: number; fn: () => void; cancelled: boolean }[] = [];
-  callLater(delay: number, fn: () => void): TimerHandle {
-    const entry = {
-      delay: Math.round(delay * 1e6) / 1e6,
-      fn,
-      cancelled: false,
-    };
-    this.timers.push(entry);
-    return { cancel: () => void (entry.cancelled = true) };
-  }
 }

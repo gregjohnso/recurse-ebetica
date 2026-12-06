@@ -45,11 +45,10 @@ function worker() {
 test(
   "a slow read leaves the event loop free and returns the same resources",
   async () => {
-    const { root, repo, agentDir } = roots();
+    const { repo, agentDir } = roots();
     const { worker: made, fallbacks } = worker();
-    const home = join(root, "home");
-    const value = await made.load(repo, agentDir, [], home);
-    expect(value).toEqual(await loadPromptResources(repo, agentDir, [], home));
+    const value = await made.load(repo, agentDir, []);
+    expect(value).toEqual(await loadPromptResources(repo, agentDir, []));
     expect(value.contextFiles.map((file) => file.content)).toContain(
       "Repo rules.\n",
     );

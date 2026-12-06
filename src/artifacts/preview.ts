@@ -1,17 +1,21 @@
 // Served HTML previews report their natural document height to the owning
-// iframe. This changes neither immutable artifact bytes nor the sandbox/CSP.
-// Inline scripts are already permitted; the parent validates the message
-// source.
-import { prependToHead, themedHtml } from "./theme";
+// iframe (or, with <meta name="recurse-fill-pane">, ask to fill the visible
+// pane) and expose the saved app state API. Neither relay changes immutable
+// bytes or the sandbox/CSP; the owning viewer validates message sources.
+import { themedHtml } from "./theme";
+import { prependToHead } from "./page/index";
 import { ARTIFACT_KEY_RELAY } from "./key_relay";
+import { APP_STATE_SCRIPT } from "./app_state_script";
 
 export function artifactPreview(html: string, css: string): string {
   return prependToHead(
     themedHtml(html, css),
-    ARTIFACT_KEY_RELAY +
+    APP_STATE_SCRIPT +
+      ARTIFACT_KEY_RELAY +
       `<script id="recurse-preview-size">(()=>{
       if(parent===window)return;
       const start=()=>{
+        if(document.querySelector('meta[name="recurse-fill-pane"]')){parent.postMessage({recurseArtifactFill:true},'*');return}
         const style=document.createElement('style');
         style.textContent='html{height:auto!important;overflow-y:hidden!important}body{height:auto!important;min-height:0!important}';
         document.head.append(style);

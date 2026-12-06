@@ -1,39 +1,31 @@
-// Owns whole-turn older pages, row jumps and viewport filling, not rendering.
-// Pages never split turns; thread.ts paints after hidden targets expand.
+// Owns row/latest jumps and the viewport bindings that request older pages.
+// Thread paint follows expansion of hidden jump targets.
 
+import { modelStep } from "../model-step/index.js";
 import { state } from "../state.js";
-import { msgsEl, scrollEl } from "../dom.js";
+import { msgsEl, scrollBtn, scrollEl } from "../dom.js";
 import {
-  isDeletingConversation,
+  fillViewport,
+  loadOlder,
   loadOlderRows,
   loaded,
   loadingOlder,
   renderedConvId,
   renderedLogGeneration,
   rowThreadOlder,
-  rowThreads,
-  topCursor,
 } from "../row-thread-state.js";
+import { rowThreads } from "../row-thread-state/index.js";
 import { rowIdFromMessageId } from "../row-thread-state/row-thread.js";
-import { boundaryHasHiddenActivity } from "../thread-render/activity-boundary.js";
-import { turnGroupBlocks } from "../thread-render/turn-groups.js";
-import { revealActivityBoundary } from "./disclosure.js";
-import { paint, releaseBottomFollow } from "./thread.js";
-import { messageDisclosures } from "../thread-render.js";
-import { messageDisclosureIdentity } from "./message-disclosure.js";
-import { isAgentActivityMessage } from "../thread-render/turn-view.js";
+import { renderedMessageEntries, revealRowMessage } from "./disclosure.js";
+import { followLatestReply, paint, releaseBottomFollow } from "./thread.js";
+import {
+  jumpThreadScroll,
+  queueThreadJump,
+  threadJumpAwaited,
+} from "../thread-scroll/index.js";
 
-export async function loadOlder(fill = true): Promise<void> {
-  if (loadingOlder || !scrollEl.clientHeight || !scrollEl.clientWidth) return;
-  const conv = state.currentConv;
-  if (!conv || conv.id !== renderedConvId) return;
-  if (isDeletingConversation(conv.id)) return;
-  if (rowThreadOlder.get(conv.id) === false) return;
-  await loadOlderRows(conv, fill);
-}
-
-// Completion and retained context are different places: resolve the summary's
-// boundary, then reuse the row jump to load/reveal/focus the kept message.
+// Follow a linked summary's resolved cut, or the notice's explicit cut when
+// it has no summary. Backends predating explicit notice targets use the older lookup.
 export async function jumpToCompactionPoint(
   cid: string,
   noticeId: string,
@@ -48,9 +40,16 @@ export async function jumpToCompactionPoint(
     const rows = rowThreads.get(cid)?.rows ?? [];
     const noticeIndex = rows.findIndex((row) => `row:${row.id}` === noticeId);
     if (noticeIndex < 0) return false;
-    const targetId = (
-      rows[noticeIndex]?.meta as { summaryEntryId?: unknown } | null
-    )?.summaryEntryId;
+    const notice = rows[noticeIndex]?.meta as {
+      summaryEntryId?: unknown;
+      firstKeptEntryId?: unknown;
+    } | null;
+    const targetId = notice?.summaryEntryId;
+    if (
+      typeof targetId !== "string" &&
+      typeof notice?.firstKeptEntryId === "string"
+    )
+      return jumpToRowMessage(cid, notice.firstKeptEntryId, true);
     const marker =
       typeof targetId === "string"
         ? rows.find((row) => row.id === targetId)
@@ -155,10 +154,13 @@ async function jumpToRowMessage(
     if (now <= held) return false;
     held = now;
   }
-  if (nextVisibleMessage && !renderedEntries().some((e) => e.id === wanted)) {
+  if (
+    nextVisibleMessage &&
+    !renderedMessageEntries().some((e) => e.id === wanted)
+  ) {
     const rows = rowThreads.get(cid)!.rows;
     const cut = rows.findIndex((row) => row.id === rowId);
-    const visible = new Set(renderedEntries().map((entry) => entry.id));
+    const visible = new Set(renderedMessageEntries().map((entry) => entry.id));
     const target = rows.slice(cut).find((row) => visible.has(`row:${row.id}`));
     if (target) wanted = `row:${target.id}`;
   }
@@ -168,105 +170,90 @@ async function jumpToRowMessage(
   paint(conv);
   // Invariant: Explicit jumps override bottom-follow queued by paint.
   releaseBottomFollow();
-  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  if (cid !== state.selectedId || generation !== renderedLogGeneration)
-    return false;
-  return settleJumpTarget(
-    msgsEl.querySelector<HTMLElement>(`[data-row-id="${CSS.escape(wanted)}"]`),
-  );
-}
-
-function renderedEntries() {
-  return loaded.flatMap((turn) =>
-    turn.segments.flatMap((segment) => [
-      ...segment.user,
-      ...(segment.assistant?.content ? [segment.assistant] : []),
-    ]),
-  );
-}
-
-/** Opens the folds hiding a loaded message; false when it is not loaded. */
-export function revealRowMessage(cid: string, wanted: string): boolean {
-  const generation = renderedLogGeneration;
-  const turn = loaded.find((candidate) =>
-    candidate.segments.some(
-      (segment) =>
-        segment.user.some((entry) => entry.id === wanted) ||
-        segment.assistant?.id === wanted,
-    ),
-  );
-  if (!turn) return false;
-  const block = turnGroupBlocks(loaded, state.currentConv?.parent ?? null).find(
-    (candidate) => candidate.slices.some((slice) => slice.turn === turn),
-  );
-  if (block && boundaryHasHiddenActivity(block)) {
-    revealActivityBoundary(cid, block);
-    const inner = block.wakeTurns?.find((unit) =>
-      unit.slices.some((slice) => slice.turn === turn),
+  queueThreadJump(true);
+  modelStep("ViewportHolds", "RowJump", "thread");
+  try {
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
     );
-    if (inner) revealActivityBoundary(cid, inner);
+    if (cid !== state.selectedId || generation !== renderedLogGeneration)
+      return false;
+    return settleJumpTarget(
+      msgsEl.querySelector<HTMLElement>(
+        `[data-row-id="${CSS.escape(wanted)}"]`,
+      ),
+    );
+  } finally {
+    queueThreadJump(false);
   }
-  const entry = renderedEntries().find((candidate) => candidate.id === wanted);
-  if (entry?.kind === "user" && isAgentActivityMessage(entry)) {
-    const identity = `agent:${generation}:${messageDisclosureIdentity(entry)}`;
-    if (!messageDisclosures.isOpen(cid, identity))
-      messageDisclosures.toggle(cid, identity);
-  }
-  return true;
 }
 
-const jumpHighlightTimers = new WeakMap<
-  HTMLElement,
-  ReturnType<typeof setTimeout>
->();
+let endJumpHighlight = (): void => {};
 
+// The highlight lasts 1.8 s from when the smooth scroll settles (scrollend),
+// or from the jump when nothing scrolls or scrollend is unsupported.
 function settleJumpTarget(target: HTMLElement | null, focus = true): boolean {
   if (!target) return false;
-  // Invariant: A jump into a chat hidden behind another dock tab shows it,
-  // after the click that asked has settled on its pane.
-  if (!target.checkVisibility({ visibilityProperty: true }))
-    requestAnimationFrame(() =>
-      dispatchEvent(new Event("recurse:show-chat", { cancelable: true })),
-    );
-  // Invariant: A repeat jump starts a fresh highlight; the earlier removal must
-  // not win.
-  clearTimeout(jumpHighlightTimers.get(target));
+  // Invariant: A new or repeat jump ends the earlier highlight, its timer and
+  // listener first, so an earlier removal never wins.
+  endJumpHighlight();
   target.tabIndex = -1;
   target.classList.add("file-jump-target");
   const behavior = matchMedia("(prefers-reduced-motion: reduce)").matches
     ? "auto"
     : "smooth";
-  (
-    target.querySelector<HTMLElement>(".compacted-head") ?? target
-  ).scrollIntoView({
-    block: "center",
-    behavior,
+  const head = target.querySelector<HTMLElement>(".compacted-head") ?? target;
+  const aim = () => {
+    const box = head.getBoundingClientRect();
+    const view = scrollEl.getBoundingClientRect();
+    const centred = view.top + (scrollEl.clientHeight - box.height) / 2;
+    return scrollEl.scrollTop + box.top - centred;
+  };
+  let aimed = aim();
+  // Invariant: A hold set before the jump starts (a send queued in its frame)
+  // would be reapplied mid-jump; the jump overrides it.
+  releaseBottomFollow();
+  const moves = jumpThreadScroll(aimed, behavior);
+  // Invariant: Content above the row can resize mid-jump (images loading);
+  // the jump re-aims at the row until it ends.
+  const reaim = new ResizeObserver(() => {
+    if (!threadJumpAwaited()) return reaim.disconnect();
+    if (Math.abs(aim() - aimed) > 1)
+      jumpThreadScroll((aimed = aim()), behavior);
   });
+  if (moves) reaim.observe(msgsEl, { box: "content-box" });
   if (focus) target.focus({ preventScroll: true });
-  jumpHighlightTimers.set(
-    target,
-    setTimeout(() => {
-      jumpHighlightTimers.delete(target);
-      target.classList.remove("file-jump-target");
-      target.removeAttribute("tabindex");
-    }, 1800),
-  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = () => {
+    scrollEl.removeEventListener("scrollend", settled);
+    timer = setTimeout(end, 1800);
+  };
+  const end = () => {
+    reaim.disconnect();
+    scrollEl.removeEventListener("scrollend", settled);
+    clearTimeout(timer);
+    target.classList.remove("file-jump-target");
+    target.removeAttribute("tabindex");
+    if (endJumpHighlight === end) endJumpHighlight = () => {};
+  };
+  endJumpHighlight = end;
+  if (moves && behavior === "smooth" && "onscrollend" in scrollEl)
+    scrollEl.addEventListener("scrollend", settled);
+  else settled();
   return true;
 }
 
-// Fill until scrollable or at log start; one turn may leave no scroll-up path.
-let fillFrame = 0;
-export function fillViewport(): void {
-  if (fillFrame) return;
-  fillFrame = requestAnimationFrame(() => {
-    fillFrame = 0;
-    const height = scrollEl.clientHeight;
-    if (
-      topCursor > 0 &&
-      height > 0 &&
-      scrollEl.clientWidth > 0 &&
-      scrollEl.scrollHeight <= height + 1
-    )
-      void loadOlder();
-  });
+new ResizeObserver(fillViewport).observe(scrollEl, { box: "content-box" });
+scrollEl.addEventListener(
+  "scroll",
+  () => {
+    if (scrollEl.scrollTop < 300) loadOlder();
+  },
+  { passive: true },
+);
+export function scrollToLatest(): void {
+  followLatestReply();
+  jumpThreadScroll(scrollEl.scrollHeight, "smooth");
+  modelStep("ViewportHolds", "Jump", "thread");
 }
+scrollBtn.addEventListener("click", scrollToLatest);

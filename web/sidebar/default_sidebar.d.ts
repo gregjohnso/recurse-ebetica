@@ -1,9 +1,14 @@
 // Experimental sidebar API: documented, but may change without migration.
 // API v1 Agent fields retain their contract; other fields are experimental.
-// Pure, stateless sidebar(rows, now) receives detached backend snapshots.
-// Usage and side conversations are omitted. See README.md.
-import type { Agent } from "../../src/web/api_v1/schema.js";
-import type { ScriptSection } from "./arrangement.js";
+// Pure sidebar(rows, now) omits usage and side conversations.
+// Tags are opt-in; newAgent = { ask: "tag" } adds the draft control.
+import type { Agent } from "../../src/agent_metadata/index.js";
+import type { ScriptSection } from "../../src/sidebar_script/index.js";
+export type {
+  ScriptAction,
+  ScriptSection,
+  NewAgent,
+} from "../../src/sidebar_script/index.js";
 
 export interface SidebarRow extends Agent {
   /** API v1 Agent: conversation id. */
@@ -33,6 +38,8 @@ export interface SidebarRow extends Agent {
 
   /** Experimental: active state, including working/waiting descendants. */
   busy: boolean;
+  /** Experimental: a new reply from this agent not yet viewed on any device. */
+  unread: boolean;
   /** Experimental: ancestry depth; roots are 0. */
   depth: number;
   /** Experimental: direct child count, excluding side conversations. */
@@ -70,7 +77,10 @@ export interface SidebarRow extends Agent {
   tags: Record<string, { at: number; by: string; until?: number }>;
 }
 
-/** now is epoch seconds; the built-in script selects only depth-0 roots. */
+/**
+ * ask: "tag" picks a custom tag; clear: "ask" removes it instead.
+ * Use rows or sections (one child level); children keep actions and folds.
+ */
 export default function sidebar(
   rows: readonly SidebarRow[],
   now: number,

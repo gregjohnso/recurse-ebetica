@@ -2,12 +2,19 @@ import { expect } from "bun:test";
 import type { Route } from "playwright";
 import { expect as browserExpect } from "playwright/test";
 import { loadRecording } from "../backend/fixtures/model_response/replay";
-import { captureErrors, closeWithRoutes, type BrowserTest } from "./common";
+import { captureErrors, closeWithRoutes, type BrowserTest } from "./harness";
+import { focusComposer, waitForLayout } from "./app_page";
+import {
+  expectHitCorners,
+  visibleAndUncovered,
+  answerDialog,
+} from "./page_checks";
 
 export const tests: BrowserTest[] = [
-  // Regression: #2408 a recorded pre-clear response must not end the wait.
+  // Regression: #3249 #2408 #3565 report the served model, reject pre-clear data, and keep warnings reachable in narrow Chat windows.
   async function test_recorded_stream_changed_served_model_chip(browser, base) {
     const recording = await loadRecording();
+    const reasoningValues = /\b(off|minimal|low|medium|high|xhigh|max)\b/i;
     const page = await browser.newPage({
       viewport: { width: 412, height: 915 },
       isMobile: true,
@@ -39,6 +46,7 @@ export const tests: BrowserTest[] = [
       ] as const) {
         if (checkRow) {
           await view.locator("#downgrade-chip").waitFor();
+          await focusComposer(view);
           const layout = await view.locator("#conv-controls").evaluate((row) =>
             [...row.querySelectorAll("button")]
               .map((item) => item.getBoundingClientRect())
@@ -87,56 +95,69 @@ export const tests: BrowserTest[] = [
         .waitFor();
       const chip = page.locator("#downgrade-chip");
       expect(await chip.isVisible()).toBeFalse();
-      expect(await page.locator("#safety-btn .lbl").innerText()).toBe(
-        "Safety review",
-      );
-      expect(await page.locator("#safety-btn").getAttribute("aria-label")).toBe(
-        "Safety review, on",
-      );
       await screenshots("before");
+      const anchors = () =>
+        page.locator("#composer").evaluate((composer) =>
+          ["#attach", "#context-indicator", "#model-trigger", "#send"].map(
+            (selector) => {
+              const { x, y, width, height } = composer
+                .querySelector(selector)!
+                .getBoundingClientRect();
+              return { selector, x, y, width, height };
+            },
+          ),
+        );
+      const phoneWidth = (width: number) =>
+        page.setViewportSize({ width, height: 915 });
+      await focusComposer(page);
+      await visibleAndUncovered(page, "#context-indicator");
+      const beforeWarning = await anchors();
+      await phoneWidth(390);
+      const beforeWarning390 = await anchors();
+      await phoneWidth(412);
       const original = await seed(true, agent);
       await chip.waitFor();
-      expect(await chip.innerText()).toBe("Downgraded");
+      await browserExpect(
+        page.getByRole("button", {
+          name: "Model downgraded — details",
+          exact: true,
+        }),
+      ).toBeVisible();
+      expect(
+        await chip.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return [-21, 21].flatMap((x) =>
+            [-21, 21].map((y) =>
+              element.contains(
+                element.ownerDocument.elementFromPoint(
+                  box.x + box.width / 2 + x,
+                  box.y + box.height / 2 + y,
+                ),
+              ),
+            ),
+          );
+        }),
+      ).toEqual([true, true, true, true]);
       expect((await chip.getAttribute("class")) ?? "").not.toContain("seen");
       await screenshots("after", true);
-      await desktop.setViewportSize({ width: 790, height: 915 });
-      if (!(await desktop.locator("#sidebar").isVisible()))
-        await desktop.keyboard.press("Shift+H");
-      const card = desktop.locator("#composer-shell");
-      await browserExpect
-        .poll(async () => (await card.boundingBox())?.width ?? Infinity)
-        .toBeLessThan(540);
-      const cardBox = (await card.boundingBox())!;
-      const attachBox = (await desktop.locator("#attach").boundingBox())!;
-      const sendBox = (await desktop.locator("#send").boundingBox())!;
-      const desktopControls = desktop.locator("#composer > #conv-controls");
-      const controlsBox = (await desktopControls.boundingBox())!;
-      const inputBox = (await desktop.locator("#input").boundingBox())!;
-      expect(attachBox.y).toBeCloseTo(inputBox.y, 0);
-      expect(sendBox.y).toBeCloseTo(inputBox.y, 0);
-      expect(controlsBox.y).toBeGreaterThan(sendBox.y + sendBox.height);
-      for (const button of await desktopControls
-        .locator("button:visible")
-        .all()) {
-        const box = (await button.boundingBox())!;
-        expect(box.x).toBeGreaterThanOrEqual(cardBox.x);
-        expect(box.x + box.width).toBeLessThanOrEqual(
-          cardBox.x + cardBox.width,
-        );
-      }
-      for (const [trigger, menu] of [
-        ["#model-trigger", "#model-menu"],
-        ["#downgrade-chip", "#downgrade-popover"],
-      ]) {
-        await desktop.locator(trigger).click();
-        await browserExpect
-          .poll(async () => {
-            const box = await desktop.locator(menu).boundingBox();
-            return !!box && box.y + box.height < cardBox.y;
-          })
-          .toBe(true);
-        await desktop.keyboard.press("Escape");
-      }
+      expect(await anchors()).toEqual(beforeWarning);
+      await phoneWidth(390);
+      const afterWarning390 = await anchors();
+      const centers = afterWarning390.map(({ y, height }) => y + height / 2);
+      const chipBox = (await chip.boundingBox())!;
+      centers.push(chipBox.y + chipBox.height / 2);
+      expect(Math.max(...centers) - Math.min(...centers)).toBeLessThanOrEqual(
+        1,
+      );
+      expect(afterWarning390).toEqual(beforeWarning390);
+      await phoneWidth(412);
+      await page.locator("#input").blur();
+      for (const control of [
+        "#context-indicator",
+        "#model-trigger",
+        "#downgrade-chip",
+      ])
+        await visibleAndUncovered(page, control);
       await chip.click();
       const catalog = await (
         await page.request.get(`${base}api/models`)
@@ -151,10 +172,11 @@ export const tests: BrowserTest[] = [
         name: "Provider model downgrade",
       });
       await popover.getByText(explanation, { exact: true }).waitFor();
-      expect(await popover.innerText()).toContain(explanation);
+      await browserExpect(popover).not.toContainText(reasoningValues);
       await popover.locator(".model-response-row time").waitFor();
       expect(await chip.getAttribute("class")).toContain("seen");
       await page.keyboard.press("Escape");
+      await browserExpect(chip).toBeFocused();
       await page.reload();
       await chip.waitFor();
       expect(await chip.getAttribute("class")).toContain("seen");
@@ -162,13 +184,13 @@ export const tests: BrowserTest[] = [
       const oldView = await (await page.request.get(viewUrl)).json();
       const oldSession = oldView.session;
       await page.locator("#input").fill("/clear");
-      page.once("dialog", (dialog) => void dialog.accept());
       const cleared = page.waitForResponse(
         `${base}api/conversations/${agent}/clear`,
       );
       await page
         .locator("#skill-menu .skill-option.action", { hasText: "/clear" })
         .click();
+      await answerDialog(page, "Clear");
       expect((await cleared).ok()).toBeTrue();
       await page
         .locator(".msg.assistant")
@@ -228,6 +250,9 @@ export const tests: BrowserTest[] = [
       expect(await rows.count()).toBe(3);
       expect(await rows.locator("time").count()).toBe(3);
       expect(await rows.locator(".model-response-tokens").count()).toBe(3);
+      await browserExpect(
+        rows.filter({ hasText: reasoningValues }),
+      ).toHaveCount(0);
       expect((await rows.allInnerTexts()).join(" ")).not.toContain(
         "requested unknown",
       );
@@ -241,14 +266,185 @@ export const tests: BrowserTest[] = [
       if (shots)
         await page.screenshot({ path: `${shots}/turn-usage-after-412.png` });
       await page.locator("#prompt-close").click();
-      await page.locator("#safety-btn").click();
-      await page
-        .locator("#safety-btn .lbl")
-        .filter({ hasText: /^Yolo mode$/ })
-        .waitFor();
-      expect(await page.locator("#safety-btn").getAttribute("aria-label")).toBe(
-        "Safety review off (Yolo mode)",
+      const result = await page.request.post(
+        `${base}__browser-test/seed-model-response`,
+        {
+          data: { downgrade: true, run: true },
+        },
       );
+      expect(result.ok()).toBeTrue();
+      const fake = (await result.json()) as { agent: string };
+      for (const view of [page, desktop])
+        await view.route(`${base}api/models**`, async (route) => {
+          const catalog = await (await route.fetch()).json();
+          await route.fulfill({
+            json: {
+              ...catalog,
+              models: [
+                ...catalog.models,
+                { id: `${fake.agent}/faux-1`, label: "Faux Model" },
+                { id: `${fake.agent}/faux-served`, label: "Served model" },
+              ],
+            },
+          });
+        });
+      await page.goto(`${base}?served-model#agent=${fake.agent}`);
+      await page.locator("#safety-row.on").waitFor({ state: "attached" });
+      await focusComposer(page);
+      const pill = page.locator("#model-trigger");
+      const pillWidth = () =>
+        pill.evaluate((node) => node.getBoundingClientRect().width);
+      const fullWidth = await pillWidth();
+      await page.locator("#input").fill("Reply with NORMAL_MODEL_OK.");
+      await page.locator("#send").click();
+      await page
+        .getByRole("button", {
+          name: "Model downgraded — details",
+          exact: true,
+        })
+        .waitFor();
+      await focusComposer(page);
+      expect(await pillWidth()).toBe(fullWidth);
+      for (const width of [390, 361, 360, 320]) {
+        await page.setViewportSize({ width, height: 915 });
+        await focusComposer(page);
+        expect(await pillWidth()).toBe(fullWidth);
+        await visibleAndUncovered(page, "#model-trigger .model-name");
+        for (const control of [
+          "#context-indicator",
+          "#downgrade-chip",
+          "#model-trigger",
+        ])
+          await expectHitCorners(page.locator(control));
+      }
+      await page.setViewportSize({ width: 412, height: 915 });
+      const servedExplanation =
+        "Model changed: requested Faux Model → served Served model";
+      await page.locator("#downgrade-chip").click();
+      await popover.getByText(servedExplanation, { exact: true }).waitFor();
+      await browserExpect(popover).not.toContainText(/Reasoning changed/);
+      await browserExpect(popover).not.toContainText(reasoningValues);
+      await page.keyboard.press("Escape");
+      await page.locator("#input").fill("Reply with REASONING_MISMATCH_OK.");
+      await page.locator("#send").click();
+      await page
+        .locator(".msg.assistant")
+        .filter({ hasText: "REASONING_MISMATCH_OK" })
+        .waitFor();
+      for (const [view, appearance] of [
+        [page, "dark"],
+        [desktop, "dark"],
+        [desktop, "light"],
+      ] as const) {
+        expect(
+          (
+            await view.request.post(`${base}api/settings/theme`, {
+              data: { theme: "Tokyo Night", appearance },
+            })
+          ).ok(),
+        ).toBeTrue();
+        await view.goto(`${base}?served-model#agent=${fake.agent}`);
+        const warning = view.getByRole("button", {
+          name: "Model downgraded — details",
+          exact: true,
+        });
+        await warning.waitFor();
+        const iconShots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+        if (iconShots)
+          await view.screenshot({
+            path: `${iconShots}/downgrade-icon-${view.viewportSize()!.width}-${appearance}.png`,
+          });
+        await warning.click();
+        const details = view.getByRole("dialog", {
+          name: "Provider model downgrade",
+        });
+        await details.getByText(servedExplanation, { exact: true }).waitFor();
+        await details.getByText("Reasoning changed", { exact: true }).waitFor();
+        await browserExpect(details).not.toContainText(reasoningValues);
+        await view.keyboard.press("Escape");
+        await view.locator(".turn-tokens.activity-usage").last().click();
+        await browserExpect(
+          view.locator("#prompt-body .turn-usage-selector"),
+        ).toHaveText("Conversation model · Served model");
+        await view.locator("#prompt-body .turn-usage-bar").waitFor();
+        const row = view.locator("#prompt-body .model-response-row");
+        await browserExpect(row).toContainText(servedExplanation);
+        await browserExpect(row).toContainText("Reasoning changed");
+        await browserExpect(row).not.toContainText(reasoningValues);
+        const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+        if (shots)
+          await view.screenshot({
+            path: `${shots}/downgrade-usage-${view.viewportSize()!.width}-${appearance}.png`,
+          });
+        await view.locator("#prompt-close").click();
+      }
+      await desktop.goto(`${base}#agent=${agent}`);
+      await desktop.locator("#model-trigger").click();
+      await desktop
+        .getByRole("switch", { name: "Safety review, on", exact: true })
+        .click();
+      const safetySaved = desktop.waitForResponse(
+        `${base}api/conversations/${agent}/safety`,
+      );
+      await desktop
+        .getByRole("button", { name: "Turn off safety review", exact: true })
+        .click();
+      expect((await safetySaved).ok()).toBeTrue();
+      await browserExpect
+        .poll(async () => {
+          const view = await (
+            await desktop.request.get(`${base}api/conversations/${agent}/view`)
+          ).json();
+          return {
+            noticeTurnFailed: JSON.stringify(view.blocks).includes(
+              "No more faux responses queued",
+            ),
+            turn: view.turn_status,
+          };
+        })
+        .toEqual({ noticeTurnFailed: true, turn: "idle" });
+      await seed(true, agent);
+      await desktop.reload();
+      await desktop.locator("#downgrade-chip").waitFor();
+      await desktop
+        .getByRole("button", { name: "Safety review off", exact: true })
+        .waitFor();
+      await desktop.locator('.rail-btn[data-pane="explorer"]').click();
+      const sash = desktop.locator("#dock .dv-sash:visible:not([inert])");
+      await sash.waitFor();
+      const split = (await sash.boundingBox())!;
+      const main = desktop.locator("#main");
+      const left = (await main.boundingBox())!.x;
+      const y = split.y + split.height / 2;
+      await desktop.mouse.move(split.x + split.width / 2, y);
+      await desktop.mouse.down();
+      await desktop.mouse.move(left + 145, y);
+      await desktop.mouse.up();
+      await waitForLayout(desktop);
+      expect((await main.boundingBox())!.width).toBeLessThan(170);
+      const cdp = await desktop.context().newCDPSession(desktop);
+      for (const touch of [false, true]) {
+        await cdp.send("Emulation.setTouchEmulationEnabled", {
+          enabled: touch,
+        });
+        await desktop.waitForFunction(
+          (touch) => window.matchMedia("(pointer: coarse)").matches === touch,
+          touch,
+        );
+        for (const id of [
+          "attach",
+          "safety-warning",
+          "downgrade-chip",
+          "context-indicator",
+          "model-trigger",
+          "send",
+        ]) {
+          await visibleAndUncovered(desktop, `#${id}`);
+          await expectHitCorners(desktop.locator(`#${id}`), touch ? 44 : 24, {
+            centerOnHitArea: touch,
+          });
+        }
+      }
       expect(errors).toEqual([]);
     } finally {
       await page.close();
@@ -295,24 +491,22 @@ export const tests: BrowserTest[] = [
         };
         const ladderGate = gate();
         const namesGate = gate();
-        let ladder: { models: { id: string; label: string }[] } | undefined;
+        let ladderName: string | undefined;
         await page.route(
           `${base}api/settings/effort-levels**`,
           async (route) => {
             await ladderGate.opened;
             const body = await (await route.fetch()).json();
-            ladder ??= body;
-            await route.fulfill({
-              json: {
-                ...body,
-                models: known
-                  ? body.models
-                  : body.models.map((model: { id: string }) => ({
-                      ...model,
-                      label: model.id,
-                    })),
-              },
-            });
+            const models = known
+              ? body.models
+              : body.models.map((model: { id: string }) => ({
+                  ...model,
+                  label: model.id,
+                }));
+            ladderName = models.find(
+              (model: { id: string }) => model.id === body.levels["3"].model,
+            )?.label;
+            await route.fulfill({ json: { ...body, models } });
           },
         );
         await page.route(`${base}api/models**`, async (route) => {
@@ -331,10 +525,15 @@ export const tests: BrowserTest[] = [
             name: "Provider model downgrade",
           });
           await popover.waitFor();
-          const trigger = page.locator("#model-trigger .model-name");
+          const trigger = page.locator("#model-trigger");
+          const name = trigger.locator(".model-name");
           const firstLine = () =>
             popover.locator(".model-response-warning").first().innerText();
-          expect(await trigger.innerText()).toBe("Effort");
+          await browserExpect(name).toHaveText("Effort");
+          await browserExpect(trigger).toHaveAttribute(
+            "aria-label",
+            "Level 3: Effort: choose effort level",
+          );
           expect(await firstLine()).toBe(
             "Model changed: requested … → served …",
           );
@@ -348,11 +547,13 @@ export const tests: BrowserTest[] = [
           );
           ladderGate.open();
           await ladderRead;
-          const names = ladder!.models.map((model) =>
-            known ? model.label : model.id,
+          expect(ladderName).toBeDefined();
+          await browserExpect(name).toHaveText(
+            ladderName!.replace(/^Claude /, ""),
           );
-          await page.waitForFunction(
-            `${JSON.stringify(names)}.includes(document.querySelector("#model-trigger .model-name")?.textContent)`,
+          await browserExpect(trigger).toHaveAttribute(
+            "aria-label",
+            `Level 3: ${ladderName} · Medium: choose effort level`,
           );
           expect(await firstLine()).toBe(
             "Model changed: requested … → served …",

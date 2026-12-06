@@ -1,5 +1,5 @@
-// Project bounded Durable entries/documents into ConversationView rows.
-// Hold the oldest entry for its predecessor; retries are page-stable.
+// Project bounded Durable entries/documents; hold oldest for its predecessor.
+// Retries are page-stable; successful tasks fence captured live generations.
 // Storage generation identifies sessions across clear, not cache eviction.
 // Keep provenance and model text; artifact IDs name real tasks or entries.
 import type {
@@ -12,16 +12,17 @@ import type {
   LiveState,
 } from "@earendil-works/pi-durable";
 import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import {
   SERVER_COMPACTION_MARKER,
   serverCompactionSource,
 } from "../../extensions/core/context/server-compaction";
 import { ReportDoc } from "./report";
 import { ReplyTimesDoc } from "./reply_times";
-import { ConversationView, LOST_STOP_REASON } from "../view/conversation";
-import { splitPiUserText } from "../view/session_entries";
-import { slowSpan } from "../../observability/slow_span";
+import { LOST_STOP_REASON, thinkingInfo } from "../view";
+import { ConversationView } from "../view/conversation";
+import { pendingUserFields } from "../view/session_entries";
+import { slowSpan } from "../../observability/slow-span";
 import { displayToolContent } from "./display_content";
 import {
   needsOlder,
@@ -36,9 +37,9 @@ type Rec = Record<string, unknown>;
 export type ViewConversation = Pick<Conversation, "id" | "entries">;
 export type ViewSession = Pick<Harness, "snapshot" | "getTask">;
 
-export type ReplyTimes = Readonly<Record<string, number>>;
+type ReplyTimes = Readonly<Record<string, number>>;
 
-export type ProjectionEntry = Rec & { id: string; parentId: string | null };
+type ProjectionEntry = Rec & { id: string; parentId: string | null };
 
 const PAGE = 100;
 /** New-entry pages one read follows before it reloads the newest page. */
@@ -110,19 +111,24 @@ function shellNotice(content: unknown): string | null {
     : null;
 }
 
-export interface RowState {
+interface RowState {
   /** Context size at the newest reply, for the compaction notice. */
   tokens: number | null;
   /** The newest tool round's call ids and their assistant entry id. */
   calls: Map<string, string>;
-  /** The current turn's newest reply that thought, as a live overlay. */
+  /** Newest readable thought and newest unavailable fallback. */
   thinking: ProjectionEntry | null;
+  unavailableThinking: ProjectionEntry | null;
+  /** Highest successfully completed generation task id. */
+  completedGeneration: number;
 }
 
 export const rowState = (): RowState => ({
   tokens: null,
   calls: new Map(),
   thinking: null,
+  unavailableThinking: null,
+  completedGeneration: 0,
 });
 
 const importedEntry = (entry: EntryRecord): Rec | null =>
@@ -135,6 +141,13 @@ const chainId = (entry: EntryRecord): string =>
   !importedEntry(entry)
     ? `${String(entry.id)}:notice`
     : String(entry.id);
+
+// Pi preserves the request's message timestamp when it appends the reply.
+export function thinkingKey(task: unknown, message: Rec): string | undefined {
+  return task != null && typeof message.timestamp === "number"
+    ? `${String(task)}:${message.timestamp}`
+    : undefined;
+}
 
 /**
  * Projection entries for `records` in id order, the first one a child of
@@ -158,7 +171,6 @@ export function projectionEntries(
     const note =
       entry.kind === "pi.user" ? shellNotice(message?.content) : null;
     if (note !== null) {
-      state.thinking = null;
       out.push({
         ...base,
         type: "custom_message",
@@ -172,8 +184,19 @@ export function projectionEntries(
         entry.kind,
       )
     ) {
-      if (message.role === "user") state.thinking = null;
+      const key =
+        entry.kind === "pi.assistant"
+          ? thinkingKey(entry.byTaskId, message)
+          : undefined;
       if (entry.kind === "pi.assistant") {
+        if (
+          entry.byTaskId !== undefined &&
+          ["stop", "length", "toolUse"].includes(String(message.stopReason))
+        )
+          state.completedGeneration = Math.max(
+            state.completedGeneration,
+            Number(entry.byTaskId),
+          );
         // Invariant: Only the newest tool round can still be running.
         const calls = toolCalls(message);
         if (calls.length) state.calls.clear();
@@ -181,16 +204,19 @@ export function projectionEntries(
         const usage = message.usage as Rec | undefined;
         if (typeof usage?.totalTokens === "number" && usage.totalTokens > 0)
           state.tokens = usage.totalTokens;
-        if (thinkingText(message) !== null)
-          state.thinking = {
-            ...base,
-            type: "message",
-            message,
-            hasThinking: true,
-            ...(typeof message.timestamp === "number"
-              ? { thinkingStartMs: message.timestamp }
-              : {}),
-          };
+        const thinking = thinkingInfo(message);
+        if (thinking.hasThinking)
+          state[thinking.title === null ? "unavailableThinking" : "thinking"] =
+            {
+              ...base,
+              type: "message",
+              message,
+              hasThinking: true,
+              thinkingKey: key,
+              ...(typeof message.timestamp === "number"
+                ? { thinkingStartMs: message.timestamp }
+                : {}),
+            };
       }
       const finished =
         entry.kind === "pi.assistant"
@@ -200,6 +226,7 @@ export function projectionEntries(
         ...imported,
         ...base,
         type: "message",
+        thinkingKey: key,
         message:
           entry.kind === "pi.tool-result" && !imported
             ? {
@@ -229,6 +256,13 @@ export function projectionEntries(
           partial: false,
           at: entry.data.at,
         },
+      });
+    } else if (entry.kind === "recurse.hook-context") {
+      out.push({
+        ...base,
+        type: "custom",
+        customType: "recurse.hook-context",
+        data: entry.data,
       });
     } else if (imported) {
       out.push({ ...imported, ...base });
@@ -286,28 +320,45 @@ export function projectionEntries(
   return out;
 }
 
+function liveThinkingRowId(live: Readonly<LiveState> | undefined) {
+  return live?.run && live.generation
+    ? `live:${String(live.run.taskId)}:${live.generation.attempt}`
+    : undefined;
+}
+
 // Project live replies, tools and compactions. Keep the newest thinking
 // reply live while the run continues; newest is the newest ingested entry ID.
-export function liveEntries(
+function liveEntries(
   live: Readonly<LiveState> | undefined,
   newest: string | null,
   state: RowState,
   inbox?: Readonly<InboxState>,
 ): ProjectionEntry[] {
   const out: ProjectionEntry[] = [];
-  if (live?.run && state.thinking) out.push(state.thinking);
+  const first = live?.run?.first;
+  if (first !== undefined) {
+    const thought = [state.thinking, state.unavailableThinking].find(
+      (row) => row && Number(row._offset) >= Number(first),
+    );
+    if (thought) out.push(thought);
+  }
   const message = live?.generation?.message as Rec | undefined;
-  if (message && live?.run) {
+  if (
+    message &&
+    live?.run &&
+    Number(live.run.taskId) > state.completedGeneration
+  ) {
     // Invariant: Thinking text may arrive only when the step ends: a thinking
     // block marks the step as started, as Pi's live thinking_start does.
     const thinking =
       Array.isArray(message.content) &&
       message.content.some((part: Rec) => part?.type === "thinking");
     out.push({
-      id: `live:${String(live.run.taskId)}:${live.generation!.attempt}`,
+      id: liveThinkingRowId(live)!,
       parentId: newest,
       type: "message",
       message,
+      thinkingKey: thinkingKey(live.run.taskId, message),
       ...(thinking && typeof message.timestamp === "number"
         ? { thinkingStartMs: message.timestamp }
         : {}),
@@ -371,6 +422,34 @@ export function liveEntries(
   return out;
 }
 
+function latestThinkingRow(rows: readonly ProjectionEntry[]) {
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index]!;
+    const message = row.message;
+    if (
+      row.type !== "message" ||
+      !record(message) ||
+      message.role !== "assistant"
+    )
+      continue;
+    const info = thinkingInfo(message);
+    if (!info.hasThinking || (info.title === null && row._offset === undefined))
+      continue;
+    return {
+      id: row.id,
+      offset: row._offset,
+      thinking_key: row.thinkingKey,
+      thinking_title: info.title,
+      has_thinking: true,
+      kind: "text",
+      role: "assistant",
+      live: row._offset === undefined,
+      stop_reason: message.stopReason,
+    };
+  }
+  return null;
+}
+
 /** Queued inputs as the conversation's pending rows. */
 export function pendingRows(
   inbox: Readonly<InboxState> | undefined,
@@ -381,20 +460,15 @@ export function pendingRows(
     if (item.mode === "write") continue;
     const content = item.content as unknown;
     if (shellNotice(content) !== null) continue;
-    const [origin, sender, senderName, text] = splitPiUserText(
-      Array.isArray(content)
-        ? content
-            .map((part: Rec) => (part.type === "text" ? part.text : ""))
-            .join("")
-        : String(content),
-    );
+    const text = Array.isArray(content)
+      ? content
+          .map((part: Rec) => (part.type === "text" ? part.text : ""))
+          .join("")
+      : String(content);
     rows.push({
       id: requestIds.get(String(item.id)) ?? `durable-${String(item.id)}`,
       role: "user",
-      content: text,
-      ...(origin ? { origin } : {}),
-      ...(sender ? { from: sender } : {}),
-      ...(senderName ? { from_name: senderName } : {}),
+      ...pendingUserFields(text),
       ...(item.mode === "steer" ? { steer: true } : {}),
     });
   }
@@ -420,6 +494,12 @@ export class DurableRows {
   /** The parent id of the next new entry. */
   private tail: string | null = null;
   private readonly state = rowState();
+  private thinkingScan?: {
+    first: EntryId;
+    last: EntryId;
+    cursor?: Cursor | null;
+    busy: boolean;
+  };
   private readonly publishedNested = new Map<string, string>();
   private activeCodemode = new Set<string>();
   // Invariant: Incomplete scans retry with backoff; new publications wake them.
@@ -446,6 +526,7 @@ export class DurableRows {
     replyTimes: () => Promise<ReplyTimes> = async () => ({}),
     files: PublishedFiles = async () => ({ files: {}, complete: true }),
     inbox?: Readonly<InboxState>,
+    notify?: () => void,
   ): Promise<Rec> {
     this.replyTimes = replyTimes;
     await this.catchUp(conversation, context);
@@ -455,11 +536,28 @@ export class DurableRows {
       await this.loadOlder(conversation, context);
 
     const newest = this.newest === null ? null : String(this.newest);
+    const run = live?.run;
     const liveRows = liveEntries(live, newest, this.state, inbox);
-    this.view.syncLive(liveRows, { caughtUp: true });
-    const active = (live?.tools ?? [])
-      .filter((slot) => slot.name === "codemode" && slot.status === "running")
-      .map((slot) => slot.callId);
+    const latestThinking = run ? latestThinkingRow(liveRows) : null;
+    const recoveringThinking = !!(
+      notify &&
+      latestThinking?.thinking_title == null &&
+      run?.first !== undefined &&
+      this.scheduleOlderThinking(conversation, context, run.first, notify)
+    );
+    this.view.rows.syncLive(liveRows, true);
+    // A backgrounded script's calls outlive its codemode call's slot; they
+    // keep that call publishing.
+    const active = [
+      ...new Set([
+        ...(live?.tools ?? [])
+          .filter(
+            (slot) => slot.name === "codemode" && slot.status === "running",
+          )
+          .map((slot) => slot.callId),
+        ...(live?.nestedTools ?? []).map((call) => call.parentCallId),
+      ]),
+    ];
     const completed = new Map<string, string[]>();
     for (const call of live?.nestedTools ?? []) {
       if (call.name !== "publish" || call.status !== "done") continue;
@@ -483,7 +581,7 @@ export class DurableRows {
         force.add(id);
     if (performance.now() >= this.filesRetryAt)
       for (const id of this.pendingFiles) force.add(id);
-    const callIds = this.view
+    const callIds = this.view.rows
       .unresolvedAttachments(force)
       .filter((id) => !this.pendingFiles.has(id) || force.has(id));
     if (callIds.length)
@@ -492,7 +590,7 @@ export class DurableRows {
     const lookup = callIds.length
       ? await files(callIds)
       : { files: {}, complete: true };
-    const published: Record<string, unknown[]> = Object.assign(
+    const published: Record<string, Rec[]> = Object.assign(
       Object.create(null),
       lookup.files,
     );
@@ -507,12 +605,12 @@ export class DurableRows {
         } else {
           this.pendingFiles.add(id);
           if (published[id]) {
-            const merged = new Map<string, unknown>();
+            const merged = new Map<string, Rec>();
             for (const item of [
-              ...(this.view.attachments[id] ?? []),
+              ...(this.view.rows.attachments[id] ?? []),
               ...published[id],
             ])
-              merged.set(String((item as { id: unknown }).id), item);
+              merged.set(String(item.id), item);
             published[id] = [...merged.values()];
           }
         }
@@ -526,25 +624,74 @@ export class DurableRows {
       }
     }
     this.activeCodemode = new Set(active);
-    return slowSpan("view_projection", this.cid, () =>
+    const page = await slowSpan("view_projection", this.cid, () =>
       window(
         this.view,
         {
-          cid: this.cid,
           sessionId: `${this.cid}:${this.artifactPrefix}`,
-          sessionFile: null,
-          sessionCwd: "",
-          live: JSON.stringify(liveRows),
-          envelope: JSON.stringify({
-            ...envelope,
-            files_pending: this.pendingFiles.size > 0,
-          }),
-          files: JSON.stringify(published),
-          maxSessionBytes: 0,
+          live: liveRows,
+          envelope: { ...envelope, files_pending: this.pendingFiles.size > 0 },
+          files: published,
         },
         { caughtUp: true, liveSynced: true, ...options, before, limit },
       ),
     );
+    return {
+      ...page,
+      latest_thinking: {
+        run_start: run?.first === undefined ? null : Number(run.first),
+        row: latestThinking,
+        recovering: recoveringThinking || undefined,
+      },
+    };
+  }
+
+  // Recover a cold thought behind the row window without delaying a paint.
+  // Each view schedules at most one bounded page, only inside its active run.
+  private scheduleOlderThinking(
+    conversation: ViewConversation,
+    context: Context,
+    first: EntryId,
+    notify: () => void,
+  ): boolean {
+    if (this.held === undefined || this.held.id < first) return false;
+    if (this.thinkingScan?.first !== first)
+      this.thinkingScan = { first, last: this.held.id, busy: false };
+    const scan = this.thinkingScan;
+    if (scan.busy) return true;
+    if (scan.cursor === null) return false;
+    scan.busy = true;
+    void conversation
+      .entries(
+        { minEntryId: first, maxEntryId: scan.last },
+        this.pageSize,
+        scan.cursor,
+        context,
+      )
+      .then((page) => {
+        if (this.thinkingScan !== scan) return;
+        let unavailable: EntryRecord | undefined;
+        const entry = page.items.find((item) => {
+          if (item.kind !== "pi.assistant") return false;
+          const info = thinkingInfo(item.model?.[0] as Rec | undefined);
+          if (info.title !== null) return true;
+          if (info.hasThinking) unavailable ??= item;
+          return false;
+        });
+        scan.cursor = entry ? null : (page.next ?? null);
+        const recovered = rowState();
+        if (entry) projectionEntries([entry], recovered);
+        if (unavailable) projectionEntries([unavailable], recovered);
+        this.mergeThinking(recovered);
+      })
+      .catch(() => {
+        scan.cursor = null;
+      })
+      .finally(() => {
+        scan.busy = false;
+        if (this.thinkingScan === scan) notify();
+      });
+    return true;
   }
 
   /**
@@ -580,7 +727,7 @@ export class DurableRows {
     let cursor: Cursor | undefined;
     for (let pages = 0; ; pages += 1) {
       if (pages === CATCH_UP_PAGES) {
-        this.view.reset("durable");
+        this.view.rows.reset("durable");
         this.publishedNested.clear();
         this.activeCodemode.clear();
         this.pendingFiles.clear();
@@ -588,6 +735,7 @@ export class DurableRows {
         this.filesRetryDelay = 5000;
         this.newest = null;
         this.held = undefined;
+        this.thinkingScan = undefined;
         Object.assign(this.state, rowState());
         return this.catchUp(conversation, context);
       }
@@ -620,7 +768,7 @@ export class DurableRows {
   ): void {
     if (!records.length) return;
     slowSpan("view_projection", this.cid, () =>
-      this.view.ingest(
+      this.view.rows.ingest(
         projectionEntries(
           records,
           this.state,
@@ -634,6 +782,17 @@ export class DurableRows {
     this.tail = chainId(records.at(-1)!);
   }
 
+  private mergeThinking(older: RowState): void {
+    for (const key of ["thinking", "unavailableThinking"] as const) {
+      const thought = older[key];
+      if (
+        thought &&
+        Number(thought._offset) > Number(this.state[key]?._offset ?? -1)
+      )
+        this.state[key] = thought;
+    }
+  }
+
   private async loadOlder(
     conversation: ViewConversation,
     context: Context,
@@ -645,21 +804,23 @@ export class DurableRows {
       context,
     );
     const { records, parent } = this.olderPage(page.items, page.next);
-    this.view.prepend(
+    const older = rowState();
+    this.view.rows.prepend(
       projectionEntries(
         records,
-        rowState(),
+        older,
         parent,
         this.artifactPrefix,
         await this.finished(records),
       ),
     );
+    this.mergeThinking(older);
   }
 }
 
 export type PublishedFiles = (
   callIds: readonly string[],
-) => Promise<{ files: Record<string, unknown[]>; complete: boolean }>;
+) => Promise<{ files: Record<string, Rec[]>; complete: boolean }>;
 
 export class DurableViews {
   private readonly cache: ViewCache;
@@ -687,21 +848,24 @@ export class DurableViews {
     envelope: Rec,
     options: PageOptions,
     files?: PublishedFiles,
+    notify?: () => void,
   ): Promise<Rec> {
-    const generation = (await harness.snapshot(
-      ReportDoc,
-      conversation.id,
-      context,
-    ))!.generation;
-    const live = await harness.snapshot(LiveDoc, conversation.id, context);
-    const inbox = await harness.snapshot(InboxDoc, conversation.id, context);
-    const artifactPrefix = `d-${generation}`;
+    let live: Readonly<LiveState> | undefined;
+    let artifactPrefix: string | undefined;
     let page: Rec = unavailable();
     for await (const view of this.cache.acquire(cid)) {
       if (view === null) return page;
+      const [report, snapshot, inbox] = await Promise.all([
+        harness.snapshot(ReportDoc, conversation.id, context),
+        harness.snapshot(LiveDoc, conversation.id, context),
+        harness.snapshot(InboxDoc, conversation.id, context),
+      ]);
+      const generation = report!.generation;
+      artifactPrefix = `d-${generation}`;
+      live = snapshot;
       let cached = this.rows.get(view);
       if (cached === undefined || cached.generation !== generation) {
-        if (cached !== undefined) view.reset("durable");
+        if (cached !== undefined) view.rows.reset("durable");
         cached = {
           generation,
           rows: new DurableRows(cid, this.pageSize, view, artifactPrefix),
@@ -723,6 +887,7 @@ export class DurableViews {
             ?.finished ?? {},
         files,
         inbox,
+        notify,
       );
       break;
     }

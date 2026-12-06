@@ -1,7 +1,7 @@
 // Shared state contains only cross-module mutable view state/constants. Private
 // caches, retry counts and ranks stay with their owning module.
 import type { TreeNode, Conversation, Draft } from "./types.js";
-import { ConversationCache } from "./conversation/cache.js";
+import { ConversationCache } from "./conversation/cache/index.js";
 import type { PendingManualTitle } from "./title-actions.js";
 
 export const DRAFT = "__draft__";
@@ -22,7 +22,7 @@ export function embeddedFrameHidden(): boolean {
   );
 }
 
-export interface AppState {
+interface AppState {
   nodes: Record<string, TreeNode>;
   // Side conversations (tree rows with side_of), kept out of nodes.
   sides: TreeNode[];
@@ -37,6 +37,8 @@ export interface AppState {
   pendingTakeovers: Record<string, boolean>;
   pendingSafety: Record<string, boolean>;
   pendingStops: Record<string, boolean>;
+  // Only the browser's Stop POST is in flight; /view owns run status.
+  stopPostInFlightId: string | null;
 }
 
 export const state: AppState = {
@@ -53,6 +55,7 @@ export const state: AppState = {
   pendingTakeovers: {},
   pendingSafety: {},
   pendingStops: {},
+  stopPostInFlightId: null,
 };
 
 // Only own tree keys are selectable; inherited constructor/prototype keys from
@@ -70,19 +73,20 @@ export function currentUiOwnerId(): string {
 }
 
 // Detects platform modifier once for key dispatch and help symbols.
-export const IS_MAC = /Mac|iP(hone|ad|od)/.test(
+const IS_MAC = /Mac|iP(hone|ad|od)/.test(
   navigator.platform || navigator.userAgent,
 );
-export const modDown = (e: KeyboardEvent): boolean =>
-  IS_MAC ? e.metaKey : e.ctrlKey;
 // Coarse primary pointer selects touch UI/native Enter behavior.
 export const primaryPointerIsCoarse = (): boolean =>
   matchMedia("(pointer: coarse)").matches;
+export const platformModifierPressed = (event: KeyboardEvent): boolean =>
+  IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 // Formats platform chords; mac uppercase implies Shift, Ctrl spells it out.
 export const chordLabel = (k: string, shift = false, upper = false): string => {
+  const key = k.length === 1 ? k.toLowerCase() : k;
   if (IS_MAC) {
-    if (shift && upper) return "⌘" + k.toUpperCase();
-    return "⌘" + (shift ? "⇧" : "") + k.toLowerCase();
+    if (shift && upper) return "⌘" + key.toUpperCase();
+    return "⌘" + (shift ? "⇧" : "") + key;
   }
-  return "Ctrl+" + (shift ? "Shift+" : "") + k.toLowerCase();
+  return "Ctrl+" + (shift ? "Shift+" : "") + key;
 };

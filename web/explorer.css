@@ -1,0 +1,602 @@
+/* Explorer owns its lazy tree, bounded file preview and filename results. */
+.pane-body[data-pane="explorer"],
+.pane-body:has(> .explorer) {
+  padding: 0;
+}
+.explorer {
+  min-width: 0;
+  font-size: 0.84375rem;
+}
+.explorer-row,
+.explorer-status,
+.explorer-more {
+  --explorer-indent: calc(var(--explorer-depth, 0) * 14px);
+}
+.explorer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) 0 var(--space-4);
+}
+.explorer-root {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.71875rem;
+  font-weight: 600;
+}
+.explorer-head .icon-btn {
+  width: 28px;
+  height: 28px;
+}
+.explorer-head .icon-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.explorer-controls {
+  padding: var(--space-2) var(--space-3);
+}
+.explorer-controls input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.explorer-controls input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+.explorer-tree {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.explorer > .explorer-tree {
+  padding: 0 var(--space-2) var(--space-4);
+}
+.explorer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  min-height: 24px;
+  padding: 0 var(--space-2) 0 calc(var(--space-2) + var(--explorer-indent));
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.explorer-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (hover: hover) {
+  .explorer-row:hover:not(:disabled),
+  .explorer-result:hover {
+    background: var(--row-hover);
+  }
+}
+.explorer-row.ignored .explorer-name {
+  opacity: 0.5;
+}
+.explorer-row:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.explorer-unavailable {
+  flex: none;
+  font-size: 0.6875rem;
+  color: var(--muted);
+}
+.explorer-twisty {
+  flex: none;
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+  transition: transform var(--motion-fast);
+}
+.explorer-twisty svg {
+  width: 14px;
+  height: 14px;
+  margin: auto;
+}
+.explorer-twisty.open {
+  transform: rotate(90deg);
+}
+#explorer-results {
+  padding: 0 var(--space-2) var(--space-4);
+}
+.explorer-result {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.explorer-result-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+.explorer-result-name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.explorer-result[aria-selected="true"] {
+  background: var(--row-selected);
+}
+.explorer-result mark {
+  background: none;
+  color: var(--accent);
+  font-weight: 700;
+}
+.explorer-status {
+  padding: var(--space-2) var(--space-3) var(--space-2)
+    calc(var(--space-4) + var(--explorer-indent));
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.explorer-more {
+  margin: var(--space-2) var(--space-2) var(--space-2)
+    calc(var(--space-6) + var(--explorer-indent));
+}
+.explorer-filebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+#dock .explorer-filebar {
+  background: var(--bg);
+}
+.explorer-filebar svg {
+  width: 16px;
+  height: 16px;
+}
+.explorer-preview-mode .explorer-source-only {
+  display: none;
+}
+.explorer-markdown.artifact-doc {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: min(100%, 920px);
+  margin-inline: auto;
+  padding: var(--space-6) calc(var(--space-6) * 2) calc(var(--space-6) * 2);
+  font-size: 0.9375rem;
+  line-height: 1.65;
+}
+.explorer-markdown.artifact-doc :is(h1, h2, h3, h4) {
+  color: var(--text-strong, var(--text));
+  font-weight: 600;
+  line-height: 1.25;
+}
+.explorer-markdown.artifact-doc h1 {
+  font-size: 1.85em;
+  margin: var(--space-6) 0 var(--space-5);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.explorer-markdown.artifact-doc h2 {
+  font-size: 1.45em;
+  margin: var(--space-6) 0 var(--space-4);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.explorer-markdown.artifact-doc h3 {
+  font-size: 1.2em;
+  margin: var(--space-5) 0 var(--space-3);
+}
+.explorer-markdown.artifact-doc h4 {
+  font-size: 1em;
+  margin: var(--space-5) 0 var(--space-3);
+}
+.explorer-markdown.artifact-doc .content > :first-child {
+  margin-top: 0;
+}
+.explorer-markdown.artifact-doc :is(p, ul, ol, blockquote, pre, .table-scroll) {
+  margin: 0 0 var(--space-5);
+}
+.explorer-markdown.artifact-doc :is(ul, ol) {
+  padding-left: var(--space-6);
+}
+.explorer-markdown.artifact-doc li + li {
+  margin-top: var(--space-2);
+}
+.explorer-markdown.artifact-doc blockquote {
+  padding: var(--space-1) var(--space-5);
+  border-left: 3px solid var(--border-strong);
+  color: var(--muted);
+}
+.explorer-markdown.artifact-doc hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: var(--space-6) 0;
+}
+.explorer-markdown.artifact-doc .content img {
+  display: block;
+  margin: var(--space-5) auto;
+  border-radius: var(--radius-md);
+}
+.explorer-markdown.artifact-doc .content img[data-path-image] {
+  cursor: pointer;
+}
+.explorer-markdown.artifact-doc table {
+  border-collapse: collapse;
+  width: max-content;
+  max-width: 100%;
+}
+.explorer-markdown.artifact-doc :is(th, td) {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+}
+.explorer-markdown.artifact-doc tbody tr:nth-child(2n) {
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+@media (max-width: 700px) {
+  .explorer-markdown.artifact-doc {
+    padding: var(--space-5);
+  }
+}
+.explorer-filename {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  font-size: 0.84375rem;
+  font-weight: 600;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-strong, var(--text));
+  text-align: left;
+  direction: ltr;
+  cursor: pointer;
+}
+.explorer-filename:not(.expanded):not(.editing) .explorer-folder {
+  display: none;
+}
+.explorer-filename.expanded {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+.explorer-filebar .explorer-back,
+.explorer-draw,
+.explorer-download {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner-shape);
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .explorer-filebar
+    :is(.explorer-back, .explorer-draw, .explorer-download):hover {
+    background: var(--row-hover);
+    color: var(--text);
+  }
+}
+.explorer-filebar .html-file-modes {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner-shape);
+  background: var(--input-bg);
+}
+.explorer-filebar .html-file-modes .btn {
+  --button-min-height: 20px;
+  min-height: 20px;
+  height: 20px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner-shape);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.71875rem;
+  line-height: 1;
+  font-weight: 400;
+}
+.explorer-filebar .html-file-modes .btn[aria-pressed="true"] {
+  border: 0;
+  background: var(--row-selected-inactive);
+  color: var(--text-strong, var(--text));
+  font-weight: 600;
+}
+@media (hover: hover) {
+  .explorer-filebar .html-file-modes .btn:not([aria-pressed="true"]):hover {
+    background: var(--row-hover);
+    color: var(--text);
+  }
+}
+.explorer-filebar > .btn {
+  --button-min-height: 24px;
+  min-height: 24px;
+  height: 24px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  corner-shape: var(--corner-shape);
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.71875rem;
+  line-height: 1;
+}
+@media (hover: hover) {
+  .explorer-filebar > .btn:not(.primary):hover {
+    background: var(--row-hover);
+    color: var(--text);
+  }
+}
+.explorer-filebar > .btn.primary {
+  background: var(--accent);
+  color: var(--text-on-accent);
+  border-color: transparent;
+}
+.explorer-filename.editing {
+  direction: ltr;
+}
+.explorer-filename.editing:not(.expanded),
+.explorer-filename.editing:not(.expanded) > bdi {
+  display: flex;
+  min-width: 0;
+}
+.explorer-filename.editing:not(.expanded) .explorer-folder {
+  flex: 0 1 auto;
+  min-width: 2ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.explorer-filename.editing:not(.expanded) .explorer-name {
+  flex: none;
+  max-width: calc(100% - 2ch);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+}
+.explorer-saves-to {
+  flex: none;
+  margin-inline-end: 0.5ch;
+  font-family: var(--font-sans);
+  color: var(--muted);
+}
+.explorer-download {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.explorer-source {
+  margin: 0;
+  padding: var(--space-4);
+  overflow: auto;
+  font: 0.78125rem/1.6 var(--font-mono);
+  tab-size: 4;
+  color: var(--text);
+}
+.pane-body:has(> .explorer > .explorer-editor-wrap) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.explorer:has(> .explorer-editor-wrap) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.explorer:has(> .explorer-editor-wrap) > .explorer-filebar {
+  flex: none;
+}
+.explorer-editor-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  overflow: hidden;
+  background: var(--bg);
+}
+.explorer-editor-highlight,
+.explorer-editor {
+  grid-area: 1 / 1;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-5);
+  border: 0;
+  font: 0.78125rem/1.6 var(--font-mono);
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: auto;
+}
+.explorer-editor-highlight {
+  pointer-events: none;
+  background: var(--bg);
+  color: var(--text);
+  scrollbar-width: none;
+}
+.explorer-editor-highlight::-webkit-scrollbar {
+  display: none;
+}
+.explorer-editor {
+  position: relative;
+  z-index: var(--z-raised);
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+}
+.explorer-editor::selection {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: transparent;
+}
+.explorer-editor:focus {
+  outline: none;
+}
+.explorer .report-comments:not(:empty) {
+  margin: 0;
+  padding: var(--space-4);
+}
+.explorer .report-sendbar {
+  bottom: 0;
+  margin: 0;
+}
+.explorer:has(.report-sendbar.on) {
+  padding-bottom: 0;
+}
+.pane-body:has(> .explorer > .files-detail > .image-zoom-viewport) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) > .explorer-filebar {
+  flex: none;
+}
+.explorer > .files-detail:has(> .image-zoom-viewport) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.explorer > .files-detail > .image-zoom-viewport {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+}
+.explorer .image-zoom-viewport .files-image-frame,
+.explorer .image-zoom-viewport .files-pdf[data-pdf-pages="single"] {
+  --image-aspect: 1;
+  width: min(100cqw, calc(100cqh * var(--image-aspect)));
+}
+.explorer .image-zoom-viewport .files-pdf[data-pdf-pages="single"] {
+  padding: 0;
+  gap: 0;
+}
+.explorer .image-zoom-viewport .files-pdf[data-pdf-pages="multi"] {
+  width: min(100cqw, 920px);
+}
+.explorer .image-zoom-viewport .files-image {
+  width: 100%;
+  max-height: none;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) > .report-comments {
+  min-height: 0;
+  max-height: 40%;
+  overflow: auto;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport)
+  > .report-comments
+  > .report-comment {
+  flex: none;
+}
+.explorer:has(> .files-detail > .image-zoom-viewport) .report-sendbar {
+  flex: none;
+  position: static;
+  margin: var(--space-3) 0 0;
+  padding: var(--space-3);
+}
+@media (min-width: 701px) {
+  .file-tab .explorer-back {
+    display: none;
+  }
+  .explorer-row.pane-item-cursor,
+  .explorer-result.pane-item-cursor {
+    background: var(--row-selected-inactive);
+    outline: none;
+  }
+  .explorer:focus-within .explorer-row.pane-item-cursor,
+  .explorer:focus-within .explorer-result.pane-item-cursor {
+    background: var(--row-selected);
+    outline: 1px solid var(--row-cursor);
+    outline-offset: -1px;
+  }
+}
+@media (max-width: 700px) {
+  .explorer-row,
+  .explorer-result,
+  .explorer-download,
+  .explorer-filebar .btn {
+    min-height: 44px;
+  }
+  .explorer-editor {
+    font-size: 1rem;
+  }
+  .explorer-filebar {
+    padding: var(--space-1) var(--space-2);
+  }
+  .explorer-filebar .explorer-back,
+  .explorer-draw,
+  .explorer-download {
+    width: 44px;
+    height: 44px;
+    border-radius: 0;
+  }
+  .explorer-row,
+  .explorer-result {
+    font-size: 0.9375rem;
+  }
+  .explorer-controls input {
+    height: 44px;
+    font-size: 1rem;
+  }
+  .explorer-head .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .explorer {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}

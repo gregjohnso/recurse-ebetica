@@ -22,9 +22,9 @@
  * images (ten large), a 600 KB Markdown Artifact and a 500 KB HTML app each
  * opened from its conversation, closed and reopened (the Markdown one's
  * conversation also links a copy of the app), switching between five
- * conversations twice, an idle tab, a 20 KB reply streamed over about ten
- * seconds after five tool calls, and a turn in another conversation while 60
- * agents are in the tree. Each case first prepares its starting page
+ * conversations twice with Artifacts closed, an idle tab, a 20 KB reply
+ * streamed over about ten seconds after five tool calls, and a turn in another
+ * conversation while 60 agents are in the tree. Each case first prepares its starting page
  * unmeasured, so `--cases` can run one alone.
  *
  * Budgets live in `tests/dev/wire_budget.json`: received `bytes` and
@@ -621,6 +621,7 @@ const cachedAs = (item: Exchange) => (item.revalidated ? "304" : item.cacheHit);
 function wireOf(item: Exchange): number {
   if (item.revalidated) return Math.max(item.received, item.headers);
   if (item.cacheHit) return 0;
+  if (!item.status) return item.received;
   if (item.encoding) return item.received;
   return Math.max(item.received, item.headers + item.body);
 }
@@ -644,6 +645,14 @@ class Meter {
     const meter = new Meter();
     const cdp = await page.context().newCDPSession(page);
     const current = (id: string) => meter.hops.get(id)?.at(-1);
+    // A dedicated worker's script response arrives on the worker's own target,
+    // so worker targets are attached (unflattened) and their Network events
+    // share the page's handlers; request ids match across both targets.
+    const listeners = new Map<string, (event: Json) => void>();
+    const on = (name: string, listener: (event: Json) => void) => {
+      listeners.set(name, listener);
+      cdp.on(name as "Network.dataReceived", listener);
+    };
     // Invariant: CDP sends ExtraInfo only for hops it flags (hasExtraInfo,
     // redirectHasExtraInfo), in hop order, possibly before the hop's events.
     const pairings = new Map<string, Pairing>();
@@ -674,13 +683,13 @@ class Meter {
       handle: (event: Json, hop: Exchange) => void,
     ) => {
       handlers.set(name, handle);
-      cdp.on(name as "Network.requestWillBeSentExtraInfo", (event: Json) => {
+      on(name, (event: Json) => {
         const entry = pairing(event.requestId);
         entry.waiting.set(name, [...(entry.waiting.get(name) ?? []), event]);
         pair(event.requestId);
       });
     };
-    cdp.on("Network.requestWillBeSent", (event: Json) => {
+    on("Network.requestWillBeSent", (event: Json) => {
       const hops = meter.hops.get(event.requestId) ?? [];
       const prior = hops.at(-1);
       if (event.redirectResponse && prior) {
@@ -715,7 +724,7 @@ class Meter {
     onExtraInfo("Network.requestWillBeSentExtraInfo", (event, item) => {
       item.sent += headerBytes(event.headers);
     });
-    cdp.on("Network.requestServedFromCache", (event: Json) => {
+    on("Network.requestServedFromCache", (event: Json) => {
       const item = current(event.requestId);
       if (item) item.cacheHit = "memory";
     });
@@ -729,7 +738,7 @@ class Meter {
         item.status = 304;
       }
     });
-    cdp.on("Network.responseReceived", (event: Json) => {
+    on("Network.responseReceived", (event: Json) => {
       const item = current(event.requestId);
       if (!item) return;
       if (event.hasExtraInfo) flag(event.requestId, item);
@@ -746,25 +755,55 @@ class Meter {
       item.received = Math.max(item.received, response.encodedDataLength);
       item.headers ||= response.encodedDataLength;
     });
-    cdp.on("Network.dataReceived", (event: Json) => {
+    on("Network.dataReceived", (event: Json) => {
       const item = current(event.requestId);
       if (!item) return;
       item.body += event.dataLength;
       item.received += event.encodedDataLength;
     });
-    cdp.on("Network.loadingFinished", (event: Json) => {
+    on("Network.loadingFinished", (event: Json) => {
       const item = current(event.requestId);
       if (!item) return;
-      item.received = Math.max(item.received, event.encodedDataLength);
+      // A worker script's response event can precede its target's attach;
+      // then only the total transfer size is known, and 0 means a cache hit.
+      if (!item.status) {
+        item.received = event.encodedDataLength;
+        if (!item.received) item.cacheHit = "disk";
+      } else item.received = Math.max(item.received, event.encodedDataLength);
       item.done = true;
     });
-    cdp.on("Network.loadingFailed", (event: Json) => {
+    on("Network.loadingFailed", (event: Json) => {
       const item = current(event.requestId);
       if (item) item.done = true;
       const waiting = [...pairing(event.requestId).waiting.values()];
       if (waiting.some((events) => events.length)) flag(event.requestId, item);
     });
     await cdp.send("Network.enable");
+    cdp.on("Target.attachedToTarget", (event: Json) => {
+      // The browser fetches a worker's script before the worker target
+      // exists, so its end can be lost; the target attaching marks it fetched.
+      for (const item of meter.exchanges)
+        if (item.url === event.targetInfo.url) item.done = true;
+      const send = (id: number, method: string) =>
+        cdp
+          .send("Target.sendMessageToTarget", {
+            sessionId: event.sessionId,
+            message: JSON.stringify({ id, method }),
+          })
+          .catch(() => {});
+      void send(1, "Network.enable").then(() =>
+        send(2, "Runtime.runIfWaitingForDebugger"),
+      );
+    });
+    cdp.on("Target.receivedMessageFromTarget", (event: Json) => {
+      const message = JSON.parse(event.message);
+      if (message.method) listeners.get(message.method)?.(message.params);
+    });
+    await cdp.send("Target.setAutoAttach", {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: false,
+    });
     return meter;
   }
 
@@ -1122,7 +1161,15 @@ async function main(): Promise<void> {
       {
         name: "switch",
         focused: null,
-        setup: open(),
+        setup: async () => {
+          await open()();
+          for (const owner of world.peers.slice(0, 2)) {
+            await show(tab, owner);
+            await meter.settle();
+            const close = page.getByRole("button", { name: "Close Artifacts" });
+            if (await close.isVisible()) await closeArtifacts();
+          }
+        },
         run: async () => {
           for (let round = 0; round < 2; round++)
             for (const cid of world.peers) {
@@ -1144,7 +1191,11 @@ async function main(): Promise<void> {
       {
         name: "streaming-reply",
         focused: world.stream,
-        setup: open(world.stream),
+        setup: async () => {
+          await open(world.stream)();
+          await page.locator("#input:enabled").click();
+          await meter.settle();
+        },
         run: async () => {
           const text = markdown(20_000, "stream");
           await turn(world.stream, {
@@ -1164,8 +1215,7 @@ async function main(): Promise<void> {
             .waitFor();
           await page
             .getByRole("button", {
-              name: "Latest provider context: 2k tokens. Open context details.",
-              exact: true,
+              name: /^Latest provider context: 2,000 (?:of [\d,]+ )?tokens used\b/,
             })
             .waitFor();
           return { reply_bytes: text.length };

@@ -11,6 +11,7 @@ import {
 import { openSync, closeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { EFFORT_LEVELS } from "../../src/effort_levels.ts";
 import { ownSession, request, waitReady, waitSettled } from "../live_e2e.ts";
 import {
   assertAuthUnchanged,
@@ -157,7 +158,7 @@ async function run(): Promise<void> {
     console.log("private server ready");
     for (const model of models) {
       const ladder = Object.fromEntries(
-        [1, 2, 3, 4, 5].map((level) => [
+        EFFORT_LEVELS.map((level) => [
           level,
           { model, reasoning: level === 4 ? "high" : "medium" },
         ]),
@@ -275,7 +276,7 @@ async function run(): Promise<void> {
       );
       await turn(
         "S1-native-tools",
-        "Use codemode searchTools to discover the deferred Artifact tool and recurse_settings tool, then describeTool to inspect each. Reply exactly NATIVE_TOOLS_PRESENT if artifact and recurse_settings are available, otherwise NATIVE_TOOLS_MISSING.",
+        "Inspect your native tool schemas. Reply exactly NATIVE_TOOLS_PRESENT if artifact and recurse_settings are available, otherwise NATIVE_TOOLS_MISSING.",
         (reply) => reply.trim() === "NATIVE_TOOLS_PRESENT",
       );
       await turn(

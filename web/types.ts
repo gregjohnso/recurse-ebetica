@@ -3,7 +3,7 @@
 // Activity counts use closed labels, never paths, commands or raw arguments.
 // Pane selection defaults to session privacy; local ids must be non-sensitive.
 
-export type AgentStatus =
+type AgentStatus =
   | "idle"
   | "running"
   | "interrupting"
@@ -13,14 +13,14 @@ export type AgentStatus =
 export type AgentTreeStatus = AgentStatus | "working" | "waiting" | "unknown";
 
 export interface TreeNode {
-  agent?: import("../src/web/api_v1/schema.js").Agent & {
-    context?: import("../src/web/api_v1/schema.js").AgentStatus["context"];
+  agent?: import("../src/web/api_v1/schema/index.js").Agent & {
+    context?: import("../src/web/api_v1/schema/index.js").AgentStatus["context"];
   };
   status_reason?: string | null;
   workdir?: string | null;
   effort?: number | null;
   error?: boolean;
-  prs?: import("./sidebar/rows.js").SidebarRow["prs"];
+  prs?: import("../src/sidebar_script/index.js").SidebarRow["prs"];
   branch?: string;
   cwd?: string;
   id: string;
@@ -52,12 +52,16 @@ export interface TreeNode {
   tags?: Record<string, { at: number; by: string; until?: number }>;
   // When its latest turn finished (epoch seconds).
   replied_at?: number | null;
+  /** A new reply from this agent not yet viewed on any device. */
+  unread?: boolean;
   // Restart-interrupted; active parked work may resume automatically.
   restart_parked?: boolean;
   // Desired review-off state, applies next turn.
   safety_off?: boolean;
   // Effective launched review-off state for the in-flight turn.
   safety_off_active?: boolean;
+  // Revision of the newest safety request; a larger one is newer.
+  safety_rev?: number | null;
   // Opaque instance/workdir/config partition for persisted skills.
   skill_context?: string | null;
   // The parent of a side conversation, which the tree never shows.
@@ -81,12 +85,15 @@ export interface AgentAttachment {
     | "image/webp"
     | null;
   unavailable?: "copied" | "missing";
+  /** Absolute path of a file shown live from disk, not copied. */
+  path?: string;
 }
 
 export interface Message {
   // Marker is platform context summarization/reset, never authored input.
   role: "user" | "assistant" | "marker";
   content: string;
+  text_is_authored?: true;
   // latest bounded bold heading
   thinking_title?: string | null;
   /** Internal normalized title used by activity projection. */
@@ -144,6 +151,7 @@ export interface Message {
   model_responses?: ModelResponse[];
   /** Persisted Pi request-to-assistant-response duration in milliseconds. */
   model_time_ms?: number;
+  thinking_key?: string;
   /** Set while this assistant row's thinking is still streaming. */
   live_thinking?: boolean;
   /** Server-relative elapsed thinking time for a live request. */
@@ -234,6 +242,8 @@ export interface ToolEntry {
       }[]
     | null;
   count?: number;
+  /** Successful native publications from the view's owned file metadata. */
+  published_files?: number;
   // byte offset of the stored line
   offset: number;
   // 1-based call ordinal within the turn
@@ -256,6 +266,7 @@ export interface ToolEntry {
   thinking_entry_id?: string;
   /** Provider sent thinking for this request, even without a title. */
   has_thinking?: boolean;
+  thinking_key?: string;
   /** Set when the request is still receiving thinking deltas. */
   live_thinking?: boolean;
   /** Server-relative elapsed thinking time for a live request. */
@@ -279,9 +290,9 @@ export interface MessageEntry extends Message {
   has_summary?: boolean;
   // shell-notice full text, or a compact marker's notice line
   detail?: string;
+  // hook-context markers for the text hooks sent ahead of this input
+  hook_context?: MessageEntry[];
 }
-
-export type TurnEntry = ToolEntry | MessageEntry;
 
 export interface TurnSegment {
   user: MessageEntry[];
@@ -308,6 +319,7 @@ export interface Turn {
 export interface PromptView {
   system: string;
   naming?: { title: string | null; request: unknown; reply: unknown } | null;
+  safety_review?: unknown;
   // Latest captured request; older captures may omit it.
   system_messages?: unknown[] | null;
   capture_status?: "captured" | "pending" | "unavailable";
@@ -414,6 +426,7 @@ export interface ToolArtifact {
   finished_at?: number;
   input: ToolArtifactEvent | null;
   latest_update: ToolArtifactEvent | null;
+  safety_review_failure?: { status?: number; message: string };
   result: ToolArtifactEvent | null;
   background_latest: ToolArtifactEvent | null;
   update_count: number;
@@ -443,7 +456,7 @@ export interface BackgroundShell {
   elapsed_seconds: number;
 }
 
-export interface BackgroundShellView {
+interface BackgroundShellView {
   status: "ready" | "disabled" | "unavailable";
   scope: "selected_agent_current_session";
   agent_id: string;
@@ -475,6 +488,8 @@ export interface Conversation {
   safety_off?: boolean;
   // Effective launched review-off state for this in-flight turn.
   safety_off_active?: boolean;
+  // Revision of the newest safety request; a larger one is newer.
+  safety_rev?: number | null;
   safety_unavailable?: string | null;
   status: AgentStatus;
   // Restart-interrupted; active parked work may resume automatically.
@@ -482,7 +497,7 @@ export interface Conversation {
   msg_count: number;
   // Persisted reasoning effort for the next turn.
   effort?: string;
-  // Instance ladder level 1-5, matching stored model and effort.
+  // Instance ladder level, matching stored model and effort.
   level?: number | null;
   /** Composer selection to apply when the next operator message is admitted. */
   pending_model?: PendingModel | null;
@@ -498,8 +513,6 @@ export interface Conversation {
   backend?: string | null;
   description?: string | null;
   shells?: BackgroundShellView;
-  // a context summarization is running right now
-  compacting?: boolean;
   // "compact"/"clear" requested but not applied yet
   pending_actions?: string[];
   // legacy clear reconciliation epoch
@@ -507,6 +520,8 @@ export interface Conversation {
   // Active physical JSONL generation; advances on compact.
   message_log_generation?: number;
   active_run?: string | null;
+  active_run_start?: number | null;
+  running_hooks?: { label: string; at: number }[];
   run_state_clock?: [string, number];
   retry_notice?: string | null;
 }
@@ -520,12 +535,13 @@ export interface DraftCreator {
 
 export interface Draft {
   parent: string | null;
+  tags?: string[];
   backendLabel?: string;
   // ephemeral browser-only owner for this one live draft
   uiStateId?: string;
   model?: string | null;
   effort?: string;
-  // effort level 1-5, applied at create time
+  // Effort level applied at create time.
   level?: number | null;
   // snapshot the browser preference once
   muted?: boolean;
@@ -595,13 +611,32 @@ export interface PaneCacheDef {
   dispose?(el: HTMLElement, ctx: PaneContext): void;
 }
 
+export type PaneNavigation =
+  | "next"
+  | "previous"
+  | "top"
+  | "bottom"
+  | "half-down"
+  | "half-up"
+  | "open"
+  | "back"
+  | "previous-section"
+  | "next-section"
+  | "filter"
+  | "copy";
+
+interface PaneFinderItem {
+  key: string;
+  name: string;
+  open(): void;
+}
+
 export interface PaneDef {
   id: string;
   title?: string;
   icon?: string;
-  // Rail position: lower first; equal orders keep registration order.
-  order?: number;
-  available?(ctx: PaneContext): boolean;
+  // Undefined means discovery is pending, rather than known unavailable.
+  available?(ctx: PaneContext): boolean | undefined;
   // Content generation: undefined unknown/error, null known empty, else stable.
   autoOpenGeneration?(ctx: PaneContext): string | null | undefined;
   // Called when the reader starts a visit (a conversation, the draft, or none).
@@ -609,11 +644,23 @@ export interface PaneDef {
   // Called just before the policy opens this pane.
   autoOpened?(ctx: PaneContext): void;
   badge?(ctx: PaneContext): string | number | null | undefined;
+  /** Shows the attention dot on this pane's rail button and menu item. */
+  attention?(): boolean;
   viewState?: PaneViewStateDef;
   cache?: PaneCacheDef;
+  /** Things this pane can show, offered in the pane finder as `kind/name`. */
+  finder?: { kind: string; items(): PaneFinderItem[] };
   render?(el: HTMLElement, ctx: PaneContext): void;
+  /** Handle item navigation; false leaves movement to the pane scroller. */
+  navigate?(el: HTMLElement, command: PaneNavigation): boolean;
   // Poll refresh detects changes to avoid rebuilding steady panes.
   refresh?(el: HTMLElement, ctx: PaneContext): void;
+  /** Confirm discards on close (edits even when keeping comments); async asks call `retry`. */
+  guardClose?(
+    el: HTMLElement,
+    preserveComments: boolean,
+    retry: () => void,
+  ): boolean;
   /** Called just before the open body leaves the page. */
   leave?(el: HTMLElement): void;
 }

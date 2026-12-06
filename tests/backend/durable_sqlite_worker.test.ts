@@ -10,6 +10,7 @@ import {
   SqliteWorker,
 } from "../../src/agents/durable/sqlite_worker.ts";
 import { openFauxHarness } from "./fixtures/durable_sqlite/harness.ts";
+import { drainWorkerReplies } from "../../src/observability/slow-span";
 
 const root = mkdtempSync(join(tmpdir(), "durable-sqlite-"));
 const worker = new SqliteWorker();
@@ -48,7 +49,15 @@ registerStorageConformance(
   },
   "Worker SQLite",
   async (use) => {
-    const storage = await openWorkerSqliteStorage(worker, freshPath());
+    const storage = await openWorkerSqliteStorage(
+      worker,
+      freshPath(),
+      undefined,
+      undefined,
+      false,
+      false,
+      "conformance",
+    );
     try {
       await use(storage);
     } finally {
@@ -137,6 +146,16 @@ test("a busy database open does not block another database before the lock is re
     await other.exec("CREATE TABLE t (x INTEGER)");
     await other.transaction((tx) => tx.run("INSERT INTO t VALUES (?)", 2));
     expect(await other.all("SELECT x FROM t")).toEqual([{ x: 2 }]);
+    drainWorkerReplies(-Infinity);
+    const payload = "large reply \u2603".repeat(100_000);
+    expect(await other.get("SELECT ? AS payload", payload)).toEqual({
+      payload,
+    });
+    expect(drainWorkerReplies(-Infinity)).toEqual([
+      expect.stringMatching(
+        new RegExp(`^sqlite_get:${Buffer.byteLength(payload)}B:\\d+ms$`),
+      ),
+    ]);
     expect(settled).toBe(false);
   } finally {
     foreign.exec("ROLLBACK");
@@ -464,3 +483,45 @@ test("kill -9 inside a commit loses no settled turn and the storage reopens", as
     await harness.close(context);
   }
 }, 120_000);
+
+test("read-only opens read a current store without writing and refuse an older schema", async () => {
+  const path = freshPath();
+  await (await openWorkerSqliteStorage(worker, path)).close(context);
+  const readOnly = (native: boolean) =>
+    openWorkerSqliteStorage(
+      worker,
+      path,
+      undefined,
+      undefined,
+      true,
+      native,
+    ).then(
+      async (storage) => {
+        await storage.close(context);
+        return "opened";
+      },
+      (error: { code?: string }) => error.code,
+    );
+  const bytes = () =>
+    [path, `${path}-wal`].map((file) =>
+      statSync(file, { throwIfNoEntry: false })
+        ? readFileSync(file)
+        : Buffer.alloc(0),
+    );
+  const current = bytes();
+  expect([await readOnly(false), await readOnly(true)]).toEqual([
+    "opened",
+    "opened",
+  ]);
+  const db = new Database(path);
+  db.run("UPDATE durable_schema SET version = version - 1");
+  db.close();
+  const older = bytes();
+  expect(older).not.toEqual(current);
+  expect([await readOnly(false), await readOnly(true)]).toEqual([
+    "PI_SQLITE_MIGRATION_REQUIRED",
+    "PI_SQLITE_MIGRATION_REQUIRED",
+  ]);
+  expect(bytes()).toEqual(older);
+  await (await openWorkerSqliteStorage(worker, path)).close(context);
+});

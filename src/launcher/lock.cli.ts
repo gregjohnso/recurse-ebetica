@@ -16,7 +16,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { flockExclusive, TreeLifecycleBusy } from "../utils/flock";
-import { pyResolve } from "../workdir_git";
+import { pyResolve } from "../utils";
 import { setCloseOnExec } from "./system";
 
 export const LOCK_FD_ENV = "RECURSE_DATA_DIR_LOCK_FD";
@@ -34,7 +34,7 @@ export function writeLockOwner(fd: number, ...pids: number[]): void {
 }
 
 /** The newest recorded pid that is still alive, else "unknown". */
-export function lockOwner(fd: number): string {
+function lockOwner(fd: number): string {
   let values: string[] = [];
   try {
     const buffer = new Uint8Array(256);
@@ -72,7 +72,7 @@ export function inheritedLockFd(dataDir: string): number | null {
   return null;
 }
 
-export interface SupervisorLock {
+interface SupervisorLock {
   readonly fd: number;
   /** Close the descriptor; the kernel lock drops with its last holder. */
   close(): void;

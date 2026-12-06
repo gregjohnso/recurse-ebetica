@@ -72,22 +72,23 @@ describe("text deltas", () => {
       window(
         view,
         {
-          cid: "c1",
           sessionId: "pi",
-          sessionFile: "",
-          sessionCwd: "/work",
-          live: JSON.stringify([
+          live: [
             {
               type: "message",
               id: "reply",
               message: { role: "assistant", content: [{ type: "text", text }] },
             },
-          ]),
-          envelope: "{}",
-          files: "{}",
-          maxSessionBytes: 1 << 20,
+          ],
+          envelope: {},
+          files: {},
         },
-        { caughtUp: true, since, instance: view.instanceId, textDeltas: true },
+        {
+          caughtUp: true,
+          since,
+          instance: view.rows.instance_id,
+          textDeltas: true,
+        },
       ) as unknown as ViewPage;
     const textOf = (thread: RowThread | null | undefined) =>
       thread?.rows.find((row) => row.id === "reply")?.text;

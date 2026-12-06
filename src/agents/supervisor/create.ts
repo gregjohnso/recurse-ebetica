@@ -1,17 +1,21 @@
-// Create validates/reserves/claims/publishes under one lifecycle lease.
+// Create validates, claims, binds and publishes under one lifecycle lease.
 // Transactions drain despite cancellation; shutdown joins their TaskSet.
 // Refresh spawn-workdir before create; bindings retain read-only legacy state.
 // DurableHost owns Harness admission; cancellation bypasses failure cleanup.
 
+import { stat } from "node:fs/promises";
 import type { Config } from "../../config";
+import type { Tags } from "../../agent_metadata/index";
 import {
   WARNING,
   logEvent,
   type RuntimeLogger,
 } from "../../observability/runtime_logging";
-import { abortable, checkAbort, type TaskSet } from "../../utils/tasks";
+import { abortable, type TaskSet } from "../../utils/tasks";
 import {
   CID_RE,
+  ExternalKeyConflict,
+  ServiceStorageUnavailable,
   freshTakenOverOrder,
   stripPendingKeys,
   validLevel,
@@ -19,9 +23,15 @@ import {
   type ConversationGuardToken,
   type ConversationRecord,
   type ConversationStore,
-  type ConversationStoreHooks,
-} from "../conversation_store";
-import { TreeLifecycleBusy, type TreeLifecycle } from "../mutation_guard";
+  type RowReservation,
+  type ServiceBindings,
+} from "../storage";
+import {
+  TreeLifecycleBusy,
+  type LeaseToken,
+  type TreeLifecycle,
+} from "../lifecycle";
+import { modelStep } from "../../utils";
 import {
   KeyError,
   ValueError,
@@ -29,11 +39,11 @@ import {
   type NodeStore,
 } from "../runtime/agent_node";
 import type { AgentNodes } from "../runtime/agent_nodes";
-import type { SessionBinding as PiBinding } from "../runtime/pi/session";
 import type { ConfigActions } from "../runtime/config_actions";
+import type { WorktreeHolders } from "../worktree_holders";
 
-export const SERVICE_CREATE_BUSY_RETRIES = 20;
-export const SERVICE_CREATE_BUSY_RETRY_DELAY_SECONDS = 0.05;
+const SERVICE_CREATE_BUSY_RETRIES = 20;
+const SERVICE_CREATE_BUSY_RETRY_DELAY_SECONDS = 0.05;
 
 const THINKING_VALUES: ReadonlySet<string> = new Set([
   "off",
@@ -61,41 +71,43 @@ export class SpawnWorkdir {
 }
 
 export interface CreateDeps {
-  worktrees?: { hold(workdir: string, cid: string): Promise<void> };
+  worktrees?: Pick<WorktreeHolders, "hold" | "release">;
   conversations: Pick<
     ConversationStore,
     | "convRowExists"
+    | "discardConvProjection"
+    | "discardUnpublished"
+    | "reserveNewRow"
     | "projectionReady"
     | "load"
     | "save"
     | "newConversationId"
-    | "lookupExternalKey"
-    | "rollbackServiceConversation"
     | "effectiveWorkdir"
     | "withTitleGuard"
-    | "withMuteGuard"
-    | "withConfigurationMetadataGuard"
     | "loadCanonicalMetadata"
     | "updateSessionBinding"
-    | "invalidateContextUsage"
     | "allConvs"
+  >;
+  configActions: Pick<
+    ConfigActions,
+    "withMuteGuard" | "withConfigurationMetadataGuard" | "requestMute"
+  >;
+  serviceBindings: Pick<
+    ServiceBindings,
+    | "reclaimNeverCommitted"
+    | "lookupExternalKey"
+    | "serviceOwnedConversationCount"
+    | "bindServiceConversation"
+    | "bindExternalKey"
+    | "unbindExternalKey"
+    | "unbindServiceConversation"
   >;
   nodes: Pick<
     AgentNodes<AgentNode, NodeStore>,
     "existing" | "node" | "dropNode" | "retiring"
   >;
-  lifecycle: Pick<
-    TreeLifecycle,
-    "guard" | "guardAsync" | "mutateExternalStorage"
-  >;
-  config: Pick<
-    Config,
-    | "chatModel"
-    | "chatSettings"
-    | "resolveEffortLevel"
-    | "ladderHome"
-    | "defaultEffortLevel"
-  >;
+  lifecycle: Pick<TreeLifecycle, "guard" | "guardAsync">;
+  config: Pick<Config, "models" | "levels">;
   /** store_import.import_finalized(). */
   importFinalized(): boolean | null;
   spawnWorkdir: SpawnWorkdir;
@@ -108,16 +120,23 @@ export interface CreateDeps {
     ): Promise<void>;
   };
   agentTemp: {
+    safeRemoveTempKey(key: string): Promise<boolean>;
     newAgentTempKey(cid: string): Promise<string>;
     ensureAgentTemp(
       conv: ConversationRecord,
       options?: { persist?: boolean },
     ): Promise<string>;
   };
-  /** agent_tree._bump_tree_topology. */
+  /** Called under the create lease right after the row save. */
   bumpTreeTopology(): void;
   log: RuntimeLogger;
-  deliverPlatformNote(cid: string, content: string): Promise<string | null>;
+  rollbackLog?: RuntimeLogger;
+  /** Notes wait for the next turn unless startTurn asks to wake the agent. */
+  deliverPlatformNote(
+    cid: string,
+    content: string,
+    options?: { startTurn?: boolean },
+  ): Promise<string | null>;
   /** time.time(), seconds. */
   now(): number;
   /** Abortable sleep in seconds. */
@@ -133,22 +152,55 @@ export interface CreateOptions {
   title?: string | null;
   parent?: string | null;
   model?: string | null;
+  /** Only HTTP authentication may authorize a raw file-endpoint selection. */
+  operatorSelectedModel?: boolean;
   /** undefined inherits; null or "" records the default. */
   workdir?: string | null;
   attachmentDraft?: string | null;
   muted?: boolean;
+  /** Validated operator tags, saved before the conversation is published. */
+  tags?: Tags;
   takenOver?: boolean;
   spawnRequestId?: string | null;
-  externalKey?: string | null;
-  servicePrincipal?: string | null;
-  allowedModels?: readonly string[] | null;
-  externalKeyChecked?: boolean;
   effort?: string | null;
   level?: number | null;
   /** The archive id a revive restored (src/agents/supervisor/revive.ts). */
   revivedFrom?: string | null;
   /** Read-only fork of `parent`, hidden from the tree. */
   side?: boolean;
+}
+
+interface ServiceCreateOptions {
+  title: string | null;
+  servicePrincipal: string;
+  externalKey: string | null;
+  allowedModels: readonly string[] | null;
+  ownedLimit: number | null;
+}
+
+interface ServiceAttempt {
+  cid: string;
+  principal: string;
+  externalKey: string | null;
+  workdir: string;
+  /** The attempt's temp key, recorded in the bindings it writes. */
+  token: string;
+  /** The stamp of the worktree hold it took, if any. */
+  hold: number | null;
+  row: RowReservation | null;
+}
+
+interface ServiceCreateResult {
+  conversation: ConversationRecord;
+  created: boolean;
+}
+
+export class ServiceCreateRefusal extends Error {
+  constructor(
+    readonly reason: "quota_exceeded" | "service_storage_unavailable",
+  ) {
+    super(reason);
+  }
 }
 
 type Selection = [number | null, string, string];
@@ -159,85 +211,37 @@ function fullmatch(re: RegExp, value: unknown): value is string {
   return typeof value === "string" && re.test(value);
 }
 
-export interface BindingRuntime {
-  RuntimeError: new (message: string, options?: ErrorOptions) => Error;
-  binding(sessionId: string, sessionFile: string, cwd: string): PiBinding;
-}
-
-/** pi/process sameBinding: value equality of the frozen triple. */
-export function sameBinding(
-  a: PiBinding | null | undefined,
-  b: PiBinding | null | undefined,
-): boolean {
-  if (!a || !b) return a == b;
-  return (
-    a.sessionId === b.sessionId &&
-    a.sessionFile === b.sessionFile &&
-    a.cwd === b.cwd
-  );
-}
-
-// conversation's recorded (id, file, cwd), null when unset; throws when
-// partial.
-export function recordBinding(
-  rt: BindingRuntime,
-  conv: ConversationRecord,
-): PiBinding | null {
-  const id = conv.session_id ?? null;
-  const file = conv.session_file ?? null;
-  const cwd = conv.session_cwd ?? null;
-  if (id === null && file === null && cwd === null) return null;
-  if (
-    typeof id !== "string" ||
-    !id ||
-    typeof file !== "string" ||
-    !file ||
-    typeof cwd !== "string" ||
-    !cwd
-  )
-    throw new rt.RuntimeError(
-      "conversation has an incomplete Pi session binding",
-    );
-  return rt.binding(id, file, cwd);
-}
-
-/** Whether the projection still carries the adopted triple; never throws. */
-export function projectionMatches(
-  rt: BindingRuntime,
-  conv: ConversationRecord | null,
-  recorded: PiBinding,
-): boolean {
-  try {
-    return sameBinding(recordBinding(rt, conv ?? {}), recorded);
-  } catch (error) {
-    if (error instanceof rt.RuntimeError) return false;
-    throw error;
-  }
-}
-
-/** The store hooks this PR closes. */
-export function createStoreHooks(
-  configActions: Pick<ConfigActions, "withModelGuard">,
-  spawnWorkdir: SpawnWorkdir,
-): Pick<ConversationStoreHooks, "defaultSpawnWorkdir" | "withModelGuard"> {
-  return {
-    defaultSpawnWorkdir: () => spawnWorkdir.current(),
-    withModelGuard: (cid, fn, nodeToken) =>
-      configActions.withModelGuard(cid, fn, nodeToken),
-  };
-}
-
 export class SupervisorCreate {
   constructor(private readonly deps: CreateDeps) {}
 
-  // Create under a lifecycle lease; published spawn/external-key retries
-  // return the already live record without duplicating creation.
   async create(
     options: CreateOptions = {},
     signal?: AbortSignal,
   ): Promise<ConversationRecord> {
+    const cid = options.cid || this.deps.conversations.newConversationId();
+    const work = this.createTransaction(cid, options, null);
+    return (await this.waitForCreate(cid, work, signal)).conversation;
+  }
+
+  /** A principal-scoped service conversation, converging same-key racers. */
+  async createOrRejoinServiceConversation(
+    options: ServiceCreateOptions,
+    signal?: AbortSignal,
+  ): Promise<ServiceCreateResult> {
+    const cid = this.deps.conversations.newConversationId();
+    return this.waitForCreate(
+      cid,
+      this.createServiceWithRetry(cid, options),
+      signal,
+    );
+  }
+
+  private async createTransaction(
+    cid: string,
+    options: CreateOptions,
+    service: ServiceCreateOptions | null,
+  ): Promise<ServiceCreateResult> {
     const { conversations } = this.deps;
-    const cid = options.cid || conversations.newConversationId();
     if (!fullmatch(CID_RE, cid)) throw new ValueError("unsafe conversation id");
     if (
       this.deps.importFinalized() === false ||
@@ -246,19 +250,20 @@ export class SupervisorCreate {
       throw new Error(
         "startup import incomplete; creates refused until it completes",
       );
-    const work = (async () => {
-      try {
-        return await this.deps.lifecycle.guardAsync(
-          "create",
-          cid,
-          () => this.createLocked(cid, options),
-          undefined,
-          { timeoutSeconds: 3 },
-        );
-      } finally {
-        this.deps.bumpTreeTopology();
-      }
-    })();
+    return this.deps.lifecycle.guardAsync(
+      "create",
+      cid,
+      (token) => this.createLocked(cid, options, service, token),
+      undefined,
+      { timeoutSeconds: 3 },
+    );
+  }
+
+  private waitForCreate(
+    cid: string,
+    work: Promise<ServiceCreateResult>,
+    signal?: AbortSignal,
+  ): Promise<ServiceCreateResult> {
     // Invariant: The shutdown join owns the transaction even when its caller
     // left; the caller sees its errors.
     void this.deps.tasks.spawn(`create:${cid}`, () =>
@@ -271,57 +276,41 @@ export class SupervisorCreate {
     return signal ? abortable(work, signal) : work;
   }
 
-  /** A principal-scoped service conversation, converging same-key racers. */
-  async createOrRejoinServiceConversation(
-    options: {
-      title?: string | null;
-      servicePrincipal: string;
-      externalKey: string | null;
-      allowedModels?: readonly string[] | null;
-    },
-    signal: AbortSignal = NEVER,
-  ): Promise<ConversationRecord> {
-    const rejoinServiceCreate = async (principal: string, key: string) => {
-      const current = await this.deps.conversations.lookupExternalKey(
-        principal,
-        key,
-      );
-      if (current !== null) current._external_key_created = false;
-      return current;
-    };
-    let busyAttempts = 0;
-    for (;;) {
+  private async createServiceWithRetry(
+    cid: string,
+    options: ServiceCreateOptions,
+  ): Promise<ServiceCreateResult> {
+    for (let attempt = 1; ; attempt++) {
       try {
-        return await this.create(
-          {
-            title: options.title ?? null,
-            parent: null,
-            muted: false,
-            attachmentDraft: null,
-            servicePrincipal: options.servicePrincipal,
-            externalKey: options.externalKey,
-            allowedModels: options.allowedModels ?? null,
-          },
-          signal,
+        // Service callers cannot supply a parent or agent ID.
+        return await this.createTransaction(
+          cid,
+          { title: options.title },
+          options,
         );
       } catch (error) {
-        if (!(error instanceof TreeLifecycleBusy)) throw error;
-        busyAttempts += 1;
-        if (busyAttempts > SERVICE_CREATE_BUSY_RETRIES) {
+        if (error instanceof TreeLifecycleBusy) {
+          if (attempt <= SERVICE_CREATE_BUSY_RETRIES) {
+            await this.deps.sleep(
+              SERVICE_CREATE_BUSY_RETRY_DELAY_SECONDS,
+              NEVER,
+            );
+            continue;
+          }
           logEvent(this.deps.log, WARNING, "service_create_busy", {
-            fields: { attempts: busyAttempts },
+            fields: { attempts: attempt },
           });
-          throw error;
         }
-        if (options.externalKey) {
-          const rejoined = await this.deps.lifecycle.mutateExternalStorage(
-            rejoinServiceCreate,
-            [options.servicePrincipal, options.externalKey],
-          );
-          checkAbort(signal);
-          if (rejoined !== null) return rejoined;
-        }
-        await this.deps.sleep(SERVICE_CREATE_BUSY_RETRY_DELAY_SECONDS, signal);
+        if (
+          error instanceof ServiceStorageUnavailable ||
+          (typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            typeof error.code === "string" &&
+            /^E[A-Z]+$/.test(error.code))
+        )
+          throw new ServiceCreateRefusal("service_storage_unavailable");
+        throw error;
       }
     }
   }
@@ -336,7 +325,7 @@ export class SupervisorCreate {
     return [
       null,
       modelId,
-      want !== null ? want : this.deps.config.chatSettings(modelId)[1],
+      want !== null ? want : this.deps.config.models.chatSettings(modelId)[1],
     ];
   }
 
@@ -344,7 +333,8 @@ export class SupervisorCreate {
     const parentModel = (parent ?? {}).model;
     if (!parentModel) return null;
     try {
-      return this.deps.config.chatModel(parentModel as string).id;
+      const model = this.deps.config.models.chatModel(parentModel as string).id;
+      return this.deps.config.models.isFileProviderModel(model) ? null : model;
     } catch (error) {
       if ((error as Error)?.name === "ValueError") return null;
       throw error;
@@ -357,6 +347,7 @@ export class SupervisorCreate {
     effort: string | null,
     level: number | null,
     parentConv: ConversationRecord | null,
+    operatorSelectedModel = false,
   ): Selection {
     const { config } = this.deps;
     if (level !== null && model !== null)
@@ -364,7 +355,7 @@ export class SupervisorCreate {
     if (level !== null) {
       if (validLevel(level) === null)
         throw new ValueError(`unsupported effort level: ${pyRepr(level)}`);
-      const [m, r] = config.resolveEffortLevel(level);
+      const [m, r] = config.levels.resolveEffortLevel(level);
       return [level, m, r];
     }
     let want: string | null = null;
@@ -376,8 +367,12 @@ export class SupervisorCreate {
       }
     }
     if (model !== null) {
-      const selected = config.chatModel(model).id;
-      const home = config.ladderHome(selected, want);
+      if (config.models.isFileProviderModel(model) && !operatorSelectedModel)
+        throw new ValueError(
+          "unsupported raw file-defined model selection; choose an effort level saved in Settings",
+        );
+      const selected = config.models.chatModel(model).id;
+      const home = config.levels.ladderHome(selected, want);
       if (home === null) return this.pinLegacy(selected, want);
       return home;
     }
@@ -389,61 +384,75 @@ export class SupervisorCreate {
       try {
         reasoning = this.thinking(parentConv.effort);
       } catch {
-        reasoning = config.chatSettings(inherit)[1];
+        reasoning = config.models.chatSettings(inherit)[1];
       }
       return [null, inherit, reasoning];
     }
     if (parentLevel !== null && want === null) {
-      const [m, r] = config.resolveEffortLevel(parentLevel);
+      const [m, r] = config.levels.resolveEffortLevel(parentLevel);
       return [parentLevel, m, r];
     }
-    const home = config.ladderHome(inherit, want);
+    const home = config.levels.ladderHome(inherit, want);
     if (home !== null) return home;
     if (inherit !== null) return this.pinLegacy(inherit, want);
-    const [m, r] = config.resolveEffortLevel(config.defaultEffortLevel());
-    return [config.defaultEffortLevel(), m, r];
+    const [m, r] = config.levels.resolveEffortLevel(
+      config.levels.defaultEffortLevel(),
+    );
+    return [config.levels.defaultEffortLevel(), m, r];
   }
 
   private async createLocked(
-    cidArg: string,
+    cid: string,
     o: CreateOptions,
-  ): Promise<ConversationRecord> {
-    const { conversations, nodes } = this.deps;
-    let cid = cidArg;
+    service: ServiceCreateOptions | null,
+    token: LeaseToken,
+  ): Promise<ServiceCreateResult> {
+    const { conversations, nodes, serviceBindings } = this.deps;
+    const parent = o.parent ?? null;
+    // The admission decision: the quota and a live parent, for a fresh id.
+    const checked = () =>
+      modelStep("AgentTree", "CheckCreate", token.trace?.tree, {
+        params: { p: token.trace?.caller, n: cid, q: parent },
+        limit: service?.ownedLimit ?? null,
+      });
     let externalKey: string | null;
     try {
-      externalKey = validateExternalKey(o.externalKey ?? null);
+      externalKey = validateExternalKey(service?.externalKey ?? null);
     } catch (error) {
       throw new ValueError((error as Error).message);
     }
-    const principal = o.servicePrincipal ?? null;
-    if (principal !== null && (typeof principal !== "string" || !principal))
-      throw new ValueError("invalid service principal");
-    if (externalKey && principal === null)
-      throw new ValueError("external_key requires a service principal");
-    if (externalKey && !o.externalKeyChecked) {
-      const existing = await conversations.lookupExternalKey(
-        principal!,
-        externalKey,
-      );
-      if (existing !== null) {
-        const found = existing.id;
-        cid = typeof found === "string" && found ? found : cid;
-        const fresh = conversations.load(cid);
-        if (fresh === null) throw new ValueError("conversation was deleted");
-        nodes.node(cid);
-        fresh._external_key_created = false;
-        return fresh;
+    const principal = service?.servicePrincipal ?? null;
+    if (service !== null) {
+      if (typeof principal !== "string" || !principal)
+        throw new ValueError("invalid service principal");
+      if (externalKey)
+        await serviceBindings.reclaimNeverCommitted(principal, externalKey);
+      const existing =
+        externalKey &&
+        (await serviceBindings.lookupExternalKey(principal, externalKey));
+      if (existing) return { conversation: existing, created: false };
+      const limit = service.ownedLimit;
+      if (
+        limit !== null &&
+        (await serviceBindings.serviceOwnedConversationCount(principal)) >=
+          limit
+      ) {
+        checked();
+        throw new ServiceCreateRefusal("quota_exceeded");
       }
     }
-    const parent = o.parent ?? null;
     const parentConv = parent ? conversations.load(parent) : null;
-    if (parent !== null && parentConv === null)
+    if (parent !== null && parentConv === null) {
+      checked();
       throw new ValueError("parent conversation not found");
-    if (parentConv && parentConv.reap_deferred)
+    }
+    if (
+      (parentConv && parentConv.reap_deferred) ||
+      (parent !== null && nodes.retiring(parent))
+    ) {
+      checked();
       throw new ValueError("parent deletion is pending");
-    if (parent !== null && nodes.retiring(parent))
-      throw new ValueError("parent deletion is pending");
+    }
     const muted = o.takenOver || (parent !== null && (o.muted ?? false));
     if (!fullmatch(CID_RE, cid)) throw new ValueError("unsafe conversation id");
     const spawnRequestId = o.spawnRequestId ?? null;
@@ -451,17 +460,22 @@ export class SupervisorCreate {
     if (live !== null) {
       if (spawnRequestId !== null && live.spawn_request_id === spawnRequestId) {
         nodes.node(cid);
-        return live;
+        return { conversation: live, created: false };
       }
       throw new ValueError("conversation id already exists");
     }
+    checked();
     const [level, selectedModel, selectedEffort] = this.selectCreateModel(
       o.model ?? null,
       o.effort ?? null,
       o.level ?? null,
       parentConv,
+      o.operatorSelectedModel === true,
     );
-    if (o.allowedModels != null && !o.allowedModels.includes(selectedModel))
+    if (
+      service?.allowedModels != null &&
+      !service.allowedModels.includes(selectedModel)
+    )
       throw new ValueError("model_not_allowed");
     let workdir: string;
     if (o.workdir === undefined) {
@@ -480,13 +494,6 @@ export class SupervisorCreate {
     // worktree, so a refusal leaks neither.
     if (spawnRequestId !== null && !fullmatch(CID_RE, spawnRequestId))
       throw new ValueError("unsafe spawn request id");
-    nodes.node(cid);
-    try {
-      await this.deps.worktrees?.hold(workdir, cid);
-    } catch (error) {
-      nodes.dropNode(cid);
-      throw new ValueError((error as Error).message);
-    }
     const conv: ConversationRecord = {
       id: cid,
       title: o.title ?? null,
@@ -507,6 +514,7 @@ export class SupervisorCreate {
       updated: this.deps.now(),
       created: this.deps.now(),
     };
+    if (o.tags) conv.tags = o.tags;
     if (conv.taken_over)
       conv.taken_over_order = (
         this.deps.freshTakenOverOrder ?? freshTakenOverOrder
@@ -524,38 +532,252 @@ export class SupervisorCreate {
     if (o.side) {
       if (!parent) throw new ValueError("a side conversation needs a parent");
       conv.side_of = parent;
+      // Invariant: A side fork's tools start in the parent's chdir directory,
+      // so its record (and PR links) names it too, while that folder exists.
+      const cwd = parentConv?.cwd;
+      if (
+        typeof cwd === "string" &&
+        cwd &&
+        (await stat(cwd).then(
+          (s) => s.isDirectory(),
+          () => false,
+        ))
+      )
+        conv.cwd = cwd;
+    }
+    if (principal !== null)
+      return this.createServiceLocked(
+        conv,
+        principal,
+        externalKey,
+        workdir,
+        token,
+      );
+    nodes.node(cid);
+    try {
+      await this.deps.worktrees?.hold(workdir, cid);
+    } catch (error) {
+      nodes.dropNode(cid);
+      throw new ValueError((error as Error).message);
     }
     return conversations.withTitleGuard(cid, (titleToken) =>
-      conversations.withMuteGuard(cid, async () => {
-        try {
-          const draftClaim = conv.attachment_draft;
-          if (draftClaim)
-            await this.deps.drafts.claimAttachmentDraft(draftClaim, cid);
-          nodes.node(cid).muteDesired = conv.muted ? true : null;
+      this.deps.configActions.withMuteGuard(
+        cid,
+        async (_muteToken, nodeToken) => {
           try {
-            await conversations.save(conv, titleToken);
+            const draftClaim = conv.attachment_draft;
+            if (draftClaim)
+              await this.deps.drafts.claimAttachmentDraft(draftClaim, cid);
+            this.deps.configActions.requestMute(conv, !!conv.muted, nodeToken);
+            try {
+              await conversations.save(conv, titleToken);
+            } catch (error) {
+              await this.rollbackConversation(conv);
+              throw error;
+            }
+            this.deps.bumpTreeTopology();
+            modelStep("AgentTree", "SaveCreate", token.trace?.tree, {
+              params: [token.trace?.caller],
+            });
+            if (draftClaim)
+              await this.deps.drafts.transferAttachmentDraft(
+                draftClaim,
+                conv,
+                titleToken,
+              );
+            else
+              await this.deps.agentTemp.ensureAgentTemp(conv, {
+                persist: false,
+              });
+            conv.pending = [];
+            return { conversation: conv, created: true };
           } catch (error) {
-            await conversations.rollbackServiceConversation(conv);
+            if (conversations.load(cid, { withPending: false }) === null)
+              nodes.dropNode(cid);
             throw error;
           }
-          if (draftClaim)
-            await this.deps.drafts.transferAttachmentDraft(
-              draftClaim,
-              conv,
-              titleToken,
-            );
-          else
-            await this.deps.agentTemp.ensureAgentTemp(conv, { persist: false });
+        },
+      ),
+    );
+  }
+
+  // Invariant: a service attempt binds before its row exists and publishes the
+  // row only once committed, so no reader sees an unbound or losable row. Its
+  // bindings carry its temp key, so rollback removes only what it wrote.
+  private async createServiceLocked(
+    conv: ConversationRecord,
+    principal: string,
+    externalKey: string | null,
+    workdir: string,
+    token: LeaseToken,
+  ): Promise<ServiceCreateResult> {
+    const { conversations, nodes, serviceBindings } = this.deps;
+    const cid = String(conv.id);
+    const attempt: ServiceAttempt = {
+      cid,
+      principal,
+      externalKey,
+      workdir,
+      token: String(conv.tmp_key),
+      hold: null,
+      row: null,
+    };
+    nodes.node(cid);
+    try {
+      try {
+        attempt.hold = (await this.deps.worktrees?.hold(workdir, cid)) ?? null;
+      } catch (error) {
+        throw new ValueError((error as Error).message);
+      }
+      return await conversations.withTitleGuard(cid, (titleToken) =>
+        this.deps.configActions.withMuteGuard(cid, async () => {
+          nodes.node(cid).muteDesired = conv.muted ? true : null;
+          await this.deps.agentTemp.ensureAgentTemp(conv, { persist: false });
+          attempt.row = await conversations.reserveNewRow(cid);
+          if (attempt.row === null)
+            throw new ServiceCreateRefusal("service_storage_unavailable");
+          await serviceBindings.bindServiceConversation(
+            principal,
+            cid,
+            attempt.token,
+          );
+          if (externalKey) {
+            try {
+              await serviceBindings.bindExternalKey(
+                principal,
+                externalKey,
+                cid,
+                attempt.token,
+              );
+            } catch (error) {
+              if (!(error instanceof ExternalKeyConflict)) throw error;
+              const winner = await serviceBindings.lookupExternalKey(
+                principal,
+                externalKey,
+              );
+              if (winner === null) throw error;
+              return { conversation: winner, created: false };
+            }
+          }
+          await conversations.save(conv, titleToken, attempt.row);
+          this.deps.bumpTreeTopology();
+          modelStep("AgentTree", "SaveCreate", token.trace?.tree, {
+            params: [token.trace?.caller],
+          });
+          if (!conversations.convRowExists(cid))
+            throw new ServiceCreateRefusal("service_storage_unavailable");
           conv.pending = [];
-          if (conv.external_key) conv._external_key_created = true;
-          return conv;
-        } catch (error) {
-          if (conversations.load(cid, { withPending: false }) === null)
-            nodes.dropNode(cid);
-          throw error;
-        }
+          return { conversation: conv, created: true };
+        }),
+      );
+    } finally {
+      if (!conversations.convRowExists(cid)) {
+        await this.rollbackServiceAttempt(attempt);
+        nodes.dropNode(cid);
+      }
+    }
+  }
+
+  private async rollbackConversation(conv: ConversationRecord): Promise<void> {
+    const { conversations, serviceBindings, agentTemp, nodes } = this.deps;
+    const cid = conv.id;
+    if (typeof cid !== "string" || !CID_RE.test(cid))
+      throw new Error("unsafe conversation id for rollback");
+    const cleanup = async (
+      step: string,
+      action: () => void | Promise<void>,
+    ): Promise<void> => {
+      try {
+        await action();
+      } catch (error) {
+        logEvent(
+          this.deps.rollbackLog ?? this.deps.log,
+          WARNING,
+          "service_conversation_rollback_failed",
+          {
+            conversation_id: cid,
+            fields: {
+              step,
+              error_type:
+                error instanceof Error ? error.constructor.name : "unknown",
+            },
+          },
+        );
+      }
+    };
+    conversations.discardConvProjection(cid);
+    await cleanup("service_binding", () =>
+      serviceBindings.unbindServiceConversation(cid),
+    );
+    const { external_key: key, service_principal: principal } = conv;
+    if (typeof key === "string" && typeof principal === "string")
+      await cleanup("external_key", () =>
+        serviceBindings.unbindExternalKey(principal, key, cid),
+      );
+    await cleanup("temp", async () => {
+      if (!(await agentTemp.safeRemoveTempKey(String(conv.tmp_key || ""))))
+        throw new Error("temp cleanup incomplete");
+    });
+    nodes.dropNode(cid);
+  }
+
+  // Undo an unpublished attempt under its own lease. Bindings, scratch and the
+  // hold go only once its row is known gone, and only what this attempt wrote.
+  private async rollbackServiceAttempt(attempt: ServiceAttempt): Promise<void> {
+    const { cid, principal, externalKey, token, row, hold } = attempt;
+    const { conversations, serviceBindings, agentTemp, worktrees } = this.deps;
+    if (
+      row !== null &&
+      !(await this.cleanupStep(cid, "row", async () => {
+        if (!(await conversations.discardUnpublished(row)))
+          throw new Error("row files not retired");
+      }))
+    )
+      return;
+    if (externalKey !== null)
+      await this.cleanupStep(cid, "external_key", () =>
+        serviceBindings.unbindExternalKey(principal, externalKey, cid, token),
+      );
+    await this.cleanupStep(cid, "service_binding", () =>
+      serviceBindings.unbindServiceConversation(cid, {
+        principal,
+        createToken: token,
       }),
     );
+    await this.cleanupStep(cid, "temp", async () => {
+      if (!(await agentTemp.safeRemoveTempKey(token)))
+        throw new Error("temp cleanup incomplete");
+    });
+    if (hold !== null && worktrees)
+      await this.cleanupStep(cid, "worktree", () =>
+        worktrees.release(attempt.workdir, cid, hold),
+      );
+  }
+
+  private async cleanupStep(
+    cid: string,
+    step: string,
+    action: () => void | Promise<void>,
+  ): Promise<boolean> {
+    try {
+      await action();
+      return true;
+    } catch (error) {
+      logEvent(
+        this.deps.rollbackLog ?? this.deps.log,
+        WARNING,
+        "service_conversation_rollback_failed",
+        {
+          conversation_id: cid,
+          fields: {
+            step,
+            error_type:
+              error instanceof Error ? error.constructor.name : "unknown",
+          },
+        },
+      );
+      return false;
+    }
   }
 
   /** Set the operator Take-over flag and mute; notify on control changes. */
@@ -568,9 +790,9 @@ export class SupervisorCreate {
       "set_taken_over",
       cid,
       () =>
-        conversations.withConfigurationMetadataGuard(
+        this.deps.configActions.withConfigurationMetadataGuard(
           cid,
-          async (titleToken) => {
+          async (titleToken, _muteToken, nodeToken) => {
             const conv = conversations.load(cid);
             if (conv === null) throw new KeyError(cid);
             const controlChanged = !!conv.taken_over !== takenOver;
@@ -580,8 +802,7 @@ export class SupervisorCreate {
               this.deps.freshTakenOverOrder ?? freshTakenOverOrder
             )();
             conv.updated = this.deps.now();
-            nodes.node(cid).muteDesired =
-              conv.status === "running" ? takenOver : null;
+            this.deps.configActions.requestMute(conv, takenOver, nodeToken);
             await conversations.save(conv, titleToken);
             if (controlChanged) this.notifyControlChange(cid, conv);
             const found = nodes.existing(cid);
@@ -602,10 +823,17 @@ export class SupervisorCreate {
     const recipients = new Set([heldId]);
     if (typeof conv.parent === "string" && conv.parent)
       recipients.add(conv.parent);
+    // Invariant: a return of control starts a parent turn so it can direct the
+    // child; every other control note waits for the recipient's next turn.
     for (const cid of recipients) {
+      const startTurn = !conv.taken_over && cid !== heldId;
       this.deps.tasks.spawn("control_note", async () => {
         try {
-          if ((await this.deps.deliverPlatformNote(cid, content)) === null)
+          if (
+            (await this.deps.deliverPlatformNote(cid, content, {
+              startTurn,
+            })) === null
+          )
             throw new Error("recipient refused control-change note");
         } catch (error) {
           logEvent(this.deps.log, WARNING, "control_note_failed", {

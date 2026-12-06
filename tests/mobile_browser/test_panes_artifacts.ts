@@ -1,36 +1,36 @@
 import { expect } from "bun:test";
+import { assertDocumentLinks } from "./document_links";
+import { REFERENCE_LINKS } from "./fixtures/reference_links";
+import {
+  openPage,
+  postFixture,
+  rootAgentId,
+  runBrowserTests,
+  screenshot,
+  type BrowserTest,
+} from "./harness";
+import { gotoRoot } from "./app_page";
+import { answerDialog, themeColors, visibleAndUncovered } from "./page_checks";
 import {
   ARTIFACT,
   ARTIFACT_VERSION,
-  LOGIN,
-  startServer,
-  stopServer,
   assertArtifactVersionMenuEscape,
-  captureErrors,
   dispatchArtifactSelection,
-  dispatchArtifactTap,
-  gotoRoot,
-  postFixture,
-  rootAgentId,
   routeArtifacts,
-  runBrowserTests,
-  showDockTab,
-  themeColors,
-  visibleAndUncovered,
-  type BrowserTest,
-} from "./common";
-import { writeFile, rm } from "node:fs/promises";
+  stageArtifactComment,
+} from "./artifact_support";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import * as artifacts from "../../src/artifacts";
 import { artifactReopen } from "./artifact_reopen";
+import { artifactLinks } from "./artifact_links";
 
 export const tests: BrowserTest[] = [
-  // Feature: #2918 a reloaded Artifact retains its selection and revalidates cached content.
+  // Regression: #3200 staging a selection comment cannot override a later viewer focus change.
   async function test_artifact_reload_selection_and_content(
     browser,
     base,
     data,
-    serverPid,
   ) {
     const context = {
       artifactsDir: join(data, "data", "artifact_repos"),
@@ -50,13 +50,15 @@ export const tests: BrowserTest[] = [
       await artifacts.publish(context, owner, String(item.id));
     }
     for (const phone of [false, true]) {
-      const browserContext = await browser.newContext({
+      const {
+        context: browserContext,
+        page,
+        errors,
+      } = await openPage(browser, {
         viewport: { width: phone ? 390 : 1280, height: 800 },
-        isMobile: phone,
-        hasTouch: phone,
+        touch: phone,
+        permissions: ["clipboard-read", "clipboard-write"],
       });
-      const page = await browserContext.newPage();
-      const errors = captureErrors(page);
       await page.goto(`${base}#agent=${owner}&artifact=${first.id}`);
       await page.locator("#artifact-picker").waitFor();
       await page.evaluate(
@@ -137,13 +139,20 @@ export const tests: BrowserTest[] = [
           await request.continue();
         });
         const reload = page.reload();
-        await requested;
-        await page.locator(".agent").first().waitFor();
-        expect(
-          await page.locator('.pane-col[data-pane="report"]').count(),
-        ).toBe(0);
-        expect(files).toEqual([]);
-        release();
+        try {
+          await requested;
+          await page
+            .getByRole("tab", { name: "Artifacts", selected: true })
+            .waitFor();
+          expect(
+            await page
+              .getByRole("heading", { name: "Second initial", exact: true })
+              .count(),
+          ).toBe(0);
+          expect(files).toEqual([]);
+        } finally {
+          release();
+        }
         await reload;
         await page.unroute(route);
         page.off("request", recordFile);
@@ -153,7 +162,7 @@ export const tests: BrowserTest[] = [
       }
       await writeFile(
         join(String(second.repo_path), "index.md"),
-        "# Second updated",
+        "# Second updated\n\n" + "Artifact paragraph.\n\n".repeat(100),
       );
       const updated = await artifacts.publish(
         context,
@@ -173,6 +182,245 @@ export const tests: BrowserTest[] = [
           )
         ).status(),
       ).toBe(200);
+      const pane = page.locator('.pane-col[data-pane="report"]');
+      if (!phone) {
+        await pane
+          .getByRole("button", { name: "Version history", exact: true })
+          .click();
+        await pane.getByRole("menuitemradio").nth(1).waitFor();
+        await page.keyboard.press("Escape");
+        await pane.locator(".report-doc").focus();
+        await page.keyboard.press("[");
+        await page
+          .getByRole("heading", { name: "Second initial", exact: true })
+          .waitFor();
+        await page.keyboard.press("]");
+        await page
+          .getByRole("heading", { name: "Second updated", exact: true })
+          .waitFor();
+        await pane.locator(".report-doc").focus();
+        const body = pane.locator(".pane-body");
+        for (const key of ["j", "d"]) {
+          await page.keyboard.press(key);
+          await page.waitForFunction(
+            () =>
+              (globalThis as any).document.querySelector(
+                '.pane-body[data-pane="report"]',
+              ).scrollTop > 0,
+          );
+          expect(await page.locator("#artifact-picker").inputValue()).toBe(
+            String(second.id),
+          );
+          const down = await body.evaluate((element) => element.scrollTop);
+          await page.keyboard.press(key === "j" ? "k" : "u");
+          await page.waitForFunction(
+            (down) =>
+              (globalThis as any).document.querySelector(
+                '.pane-body[data-pane="report"]',
+              ).scrollTop < down,
+            down,
+          );
+        }
+        expect(
+          await pane.locator(".report-doc h1 ins.doc-diff-added").textContent(),
+        ).toBe("updated");
+        await dispatchArtifactSelection(page, "mouse", "Second updated");
+        await page
+          .locator(".report-comment-popover:not([hidden]) textarea")
+          .fill("Keep this note");
+        expect(
+          await page
+            .locator(".report-comment-popover-submit")
+            .evaluate((button: any) => {
+              button.click();
+              const viewer = button.ownerDocument.querySelector(
+                '.pane-col[data-pane="report"] .report-doc',
+              )!;
+              viewer.focus();
+              return new Promise<boolean>((resolve) =>
+                (globalThis as any).requestAnimationFrame(() =>
+                  resolve(button.ownerDocument.activeElement === viewer),
+                ),
+              );
+            }),
+        ).toBe(true);
+        await page.keyboard.press("h");
+        await answerDialog(page, "Keep comments");
+        expect(await pane.locator(".artifact-list").count()).toBe(0);
+        expect(await pane.locator(".report-comment").count()).toBe(1);
+        expect(
+          await pane
+            .locator(".report-comment .report-comment-quote")
+            .textContent(),
+        ).toBe("Second updated");
+        await page.keyboard.press("h");
+        await answerDialog(page, "Discard");
+        await pane.locator(".artifact-list").waitFor();
+        expect(await pane.locator(".report-doc").isVisible()).toBe(false);
+        expect(await pane.locator(".report-comment").count()).toBe(0);
+        const cursor = pane.locator(".pane-item-cursor");
+        await page.keyboard.press("j");
+        expect(await cursor.getAttribute("aria-label")).toBe("First");
+        await page.keyboard.press("k");
+        expect(await cursor.getAttribute("aria-label")).toBe("Second");
+        await page.keyboard.press("Shift+G");
+        expect(await cursor.getAttribute("aria-label")).toBe("First");
+        await page.keyboard.press("g");
+        await page.keyboard.press("g");
+        expect(await cursor.getAttribute("aria-label")).toBe("Second");
+        await page.keyboard.press("j");
+        await page.keyboard.press("y");
+        await pane.getByText("Link copied.", { exact: true }).waitFor();
+        const copied = await page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.readText(),
+        );
+        await page.keyboard.press("l");
+        await page
+          .getByRole("heading", { name: "First initial", exact: true })
+          .waitFor();
+        const download = pane.locator(".artifact-download");
+        expect(copied).toBe(
+          new URL((await download.getAttribute("href"))!, base).href,
+        );
+        await page.keyboard.press("/");
+        const filter = pane.getByRole("searchbox", {
+          name: "Filter artifacts",
+        });
+        await filter.fill("SECOND");
+        expect(await pane.locator(".artifact-list-item").count()).toBe(1);
+        await page.keyboard.type("j");
+        expect(await filter.inputValue()).toBe("SECONDj");
+        await pane
+          .getByText("No matching artifacts.", { exact: true })
+          .waitFor();
+        await page.keyboard.press("Backspace");
+        await body.focus();
+        await page.keyboard.press("j");
+        await page.keyboard.press("Enter");
+        await page
+          .getByRole("heading", { name: "Second updated", exact: true })
+          .waitFor();
+        await page.keyboard.press("y");
+        await pane.getByText("Link copied.", { exact: true }).waitFor();
+        expect(
+          await page.evaluate(() =>
+            (globalThis as any).navigator.clipboard.readText(),
+          ),
+        ).toBe(new URL((await download.getAttribute("href"))!, base).href);
+        await page.keyboard.press("/");
+        expect(await filter.inputValue()).toBe("SECOND");
+        const pointer = await browserContext.newCDPSession(page);
+        const changePointer = async (enabled: boolean) => {
+          await page.evaluate(() => {
+            const browser = globalThis as any;
+            browser.__pointerChanged = new Promise<void>((resolve) => {
+              browser
+                .matchMedia("(pointer: coarse)")
+                .addEventListener(
+                  "change",
+                  () => browser.requestAnimationFrame(() => resolve()),
+                  { once: true },
+                );
+            });
+          });
+          await pointer.send("Emulation.setTouchEmulationEnabled", { enabled });
+          await page.evaluate(() => (globalThis as any).__pointerChanged);
+        };
+        await changePointer(true);
+        await page.locator("#artifact-picker").waitFor();
+        expect(await pane.locator(".artifact-list").count()).toBe(0);
+        await changePointer(false);
+        await filter.waitFor();
+        expect(await filter.inputValue()).toBe("SECOND");
+        expect(await pane.locator(".artifact-list-item").count()).toBe(1);
+        for (const staged of [true, false]) {
+          await changePointer(true);
+          await dispatchArtifactSelection(page, "touch", "Second updated");
+          const draft = page.locator(".report-comment-popover:not([hidden])");
+          await draft
+            .locator("textarea")
+            .fill(staged ? "Touch note" : "Touch draft");
+          if (staged)
+            await draft.locator(".report-comment-popover-submit").click();
+          await changePointer(false);
+          expect(await pane.locator(".artifact-list").count()).toBe(0);
+          expect(await pane.locator(".report-doc").isVisible()).toBeTrue();
+          if (staged) {
+            expect(
+              await pane.locator(".report-comment").isVisible(),
+            ).toBeTrue();
+            expect(
+              await pane.locator(".report-sendbar-send").isVisible(),
+            ).toBeTrue();
+            await pane.locator(".report-doc").focus();
+            await page.keyboard.press("h");
+            await answerDialog(page, "Keep comments");
+            expect(await pane.locator(".report-comment").count()).toBe(1);
+            expect(
+              await pane
+                .locator(".report-comment .report-comment-quote")
+                .textContent(),
+            ).toBe("Second updated");
+          } else {
+            expect(await draft.isVisible()).toBeTrue();
+            expect(await draft.locator("textarea").inputValue()).toBe(
+              "Touch draft",
+            );
+            await draft.locator(".report-comment-popover-cancel").click();
+          }
+          await body.focus();
+          await page.keyboard.press("h");
+          if (staged) await answerDialog(page, "Discard");
+          await pane.locator(".artifact-list").waitFor();
+        }
+        await pointer.detach();
+        await body.focus();
+        await page.keyboard.press("Enter");
+        await pane
+          .getByRole("heading", { name: "Second updated", exact: true })
+          .waitFor();
+        await stageArtifactComment(
+          page,
+          "mouse",
+          "Second updated",
+          "Heading anchor",
+        );
+        expect(
+          await pane
+            .locator(".report-comment .report-comment-quote")
+            .textContent(),
+        ).toBe("Second updated");
+        const delivered = page.waitForRequest((request) =>
+          request.url().endsWith(`/api/conversations/${owner}/deliver`),
+        );
+        await pane.getByRole("button", { name: "Submit comments" }).click();
+        expect((await delivered).postDataJSON().content).toEndWith(
+          "- line 1, chars 0-14:\n> Second updated\nHeading anchor",
+        );
+        await pane.locator(".report-comment").waitFor({ state: "detached" });
+        await body.focus();
+        await page.keyboard.press("h");
+        await pane.locator(".artifact-list").waitFor();
+        await page.keyboard.press("j");
+      } else {
+        expect(await pane.locator(".artifact-list").count()).toBe(0);
+        expect(
+          await pane.locator(".artifact-browse-btn").isVisible(),
+        ).toBeFalse();
+      }
+      await screenshot(
+        page,
+        `panes-artifacts/${phone ? 390 : 1280}-artifacts-navigation`,
+      );
+      if (!phone) {
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(() =>
+          (globalThis as any).document.activeElement?.matches(".agent"),
+        );
+        await pane.locator(".pane-body").focus();
+        await page.keyboard.press("q");
+        await pane.waitFor({ state: "detached" });
+      }
       if (phone) {
         await artifacts.deleteArtifact(
           context,
@@ -203,180 +451,8 @@ export const tests: BrowserTest[] = [
         await artifacts.publish(context, owner, String(second.id));
       }
     }
-    const remote = await startServer({ auth: true });
-    try {
-      const login = await fetch(remote.base + "login", {
-        method: "POST",
-        redirect: "manual",
-        body: new URLSearchParams({ password: LOGIN }),
-      });
-      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-      const tree = (await (
-        await fetch(remote.base + "api/tree", { headers: { cookie } })
-      ).json()) as Array<{ id: string; parent: string | null }>;
-      const remoteOwner = tree.find((node) => node.parent === null)!.id;
-      const remoteContext = {
-        artifactsDir: join(remote.data, "data", "artifact_repos"),
-        trashDir: join(remote.data, "data", "trash"),
-      };
-      const app = await artifacts.create(remoteContext, {
-        owner: remoteOwner,
-        title: "Remote app",
-      });
-      await writeFile(
-        join(String(app.repo_path), "index.html"),
-        '<button id="count" onclick="this.textContent=\'clicked\'">click</button>',
-      );
-      const published = await artifacts.publish(
-        remoteContext,
-        remoteOwner,
-        String(app.id),
-      );
-      const page = await browser.newPage({
-        viewport: { width: 1280, height: 800 },
-      });
-      expect(
-        (
-          await page.request.post(base + "api/backends", {
-            data: { label: "CacheRemote", url: remote.base, password: LOGIN },
-          })
-        ).ok(),
-      ).toBeTrue();
-      const path = `/api/backends/CacheRemote/artifacts/${app.id}/page`;
-      const initial = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === path,
-      );
-      await page.goto(
-        `${base}#agent=${encodeURIComponent(`CacheRemote/${remoteOwner}`)}&artifact=${app.id}`,
-      );
-      const frame = page.frameLocator("iframe.artifact-embed-page");
-      await frame.locator("#count").click();
-      await frame.getByText("clicked", { exact: true }).waitFor();
-      const etag = (await initial).headers().etag;
-      expect(etag).toBeTruthy();
-      const unauthorized = await fetch(
-        `${remote.base}api/artifacts/${app.id}/page?agent=${remoteOwner}&version=${published.version}`,
-        { headers: { "If-None-Match": etag! } },
-      );
-      expect(unauthorized.status).not.toBe(304);
-      expect(unauthorized.ok).toBeFalse();
-      const revalidation = page.waitForRequest(
-        (request) => new URL(request.url()).pathname === path,
-      );
-      await page.reload();
-      expect((await (await revalidation).allHeaders())["if-none-match"]).toBe(
-        etag,
-      );
-      await frame.locator("#count").click();
-      await frame.getByText("clicked", { exact: true }).waitFor();
-      await writeFile(
-        join(remote.data, "data/config/themes.json"),
-        JSON.stringify({ theme: "Ocean" }),
-      );
-      const themed = await fetch(
-        `${remote.base}api/artifacts/${app.id}/page?agent=${remoteOwner}&version=${published.version}`,
-        {
-          headers: { cookie, "If-None-Match": etag! },
-        },
-      );
-      expect(themed.status).toBe(200);
-      expect(themed.headers.get("etag")).not.toBe(etag);
-      await page.close();
-    } finally {
-      await fetch(base + "api/backends/CacheRemote", {
-        method: "DELETE",
-      }).finally(() => stopServer(remote));
-    }
-    await artifactReopen(browser, base, data, serverPid);
   },
-  // Feature: #2728 Git commits publish into the already-open Artifact pane.
-  async function test_artifact_commit_updates_open_pane(browser, base, data) {
-    const page = await browser.newPage();
-    const context = {
-      artifactsDir: join(data, "data", "artifact_repos"),
-      trashDir: join(data, "data", "trash"),
-    };
-    for (const kind of ["document", "app"]) {
-      const item = await artifacts.create(context, {
-        owner: rootAgentId(),
-        title: `Commit ${kind}`,
-      });
-      const repo = String(item.repo_path);
-      const entry = kind === "document" ? "index.md" : "index.html";
-      const content = (text: string) =>
-        kind === "document"
-          ? `# ${text}`
-          : `<h1>${text}</h1><button>Try</button>`;
-      await writeFile(join(repo, entry), content("Initial commit"));
-      await artifacts.publish(context, rootAgentId(), String(item.id));
-      await page.goto(`${base}#artifact=${item.id}`);
-      const visible = (text: string) =>
-        kind === "document"
-          ? page.getByRole("heading", { name: text, exact: true })
-          : page
-              .frameLocator("iframe.artifact-embed-page")
-              .getByRole("heading", {
-                name: text,
-                exact: true,
-              });
-      await visible("Initial commit").waitFor();
-      await writeFile(join(repo, entry), content("Committed update"));
-      await Bun.$`git -C ${repo} add --all`.quiet();
-      const start = performance.now();
-      const commit = Bun.spawn(
-        ["git", "-C", repo, "commit", "-m", `Update ${kind}`],
-        {
-          stdout: "ignore",
-          stderr: "pipe",
-        },
-      );
-      let output = "";
-      let published: number | undefined;
-      const completion = (async () => {
-        for await (const chunk of commit.stderr) {
-          output += new TextDecoder().decode(chunk);
-          if (published === undefined && /"command":\s*"publish"/.test(output))
-            published = Math.round(performance.now() - start);
-        }
-        return {
-          exitCode: await commit.exited,
-          completed: Math.round(performance.now() - start),
-        };
-      })();
-      await visible("Committed update").waitFor();
-      console.log(
-        `ARTIFACT_LATENCY ${kind} viewer=${Math.round(performance.now() - start)}ms`,
-      );
-      const { exitCode, completed } = await completion;
-      console.log(
-        `ARTIFACT_LATENCY ${kind} published=${published}ms completion=${completed}ms`,
-      );
-      expect(exitCode).toBe(0);
-      const head = (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
-      expect(
-        (await artifacts.get(context, rootAgentId(), String(item.id))).version,
-      ).toBe(head);
-      if (kind === "app") {
-        expect(output).toMatch(/"command":\s*"check"/);
-        expect(output).toMatch(/"ok":\s*true/);
-        await writeFile(
-          join(repo, entry),
-          '<script type="module" src="./missing.ts"></script>',
-        );
-        await Bun.$`git -C ${repo} add --all`.quiet();
-        const failed =
-          await Bun.$`git -C ${repo} commit -m ${"Broken app"}`.quiet();
-        expect(failed.stderr.toString()).toMatch(/"code":\s*"build"/);
-        expect(
-          (await artifacts.get(context, rootAgentId(), String(item.id)))
-            .version,
-        ).toBe(head);
-        await visible("Committed update").waitFor();
-      }
-    }
-    await page.close();
-  },
-
+  artifactReopen,
   // Regression: #2721 image placeholders stretched figures and enlarged small images.
   async function test_artifact_figure_natural_dimensions(browser, base, data) {
     const page = await browser.newPage();
@@ -440,11 +516,9 @@ export const tests: BrowserTest[] = [
           );
         expect(gap).toBeGreaterThan(0);
       }
-      if (process.env.ARTIFACT_FIGURE_SHOTS)
-        await page.screenshot({
-          path: `${process.env.ARTIFACT_FIGURE_SHOTS}/${width}.png`,
-          fullPage: true,
-        });
+      await screenshot(page, `panes-artifacts/figure/${width}`, {
+        fullPage: true,
+      });
       measurements.push(
         ...(await page.locator(".artifact-image").evaluateAll((images) =>
           images.map((element) => {
@@ -479,279 +553,130 @@ export const tests: BrowserTest[] = [
     await page.close();
   },
 
-  // Regression: #2740 content settled with Refresh disabled until an unrelated toolbar render.
-  async function test_artifact_disk_publication_refresh(browser, base, data) {
-    const remote = await startServer({ auth: true });
-    try {
-      const login = await fetch(remote.base + "login", {
-        method: "POST",
-        redirect: "manual",
-        body: new URLSearchParams({ password: LOGIN }),
-      });
-      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
-      const tree = (await (
-        await fetch(remote.base + "api/tree", { headers: { cookie } })
-      ).json()) as Array<{ id: string; parent: string | null }>;
-      const remoteOwner = tree.find((node) => node.parent === null)!.id;
-      for (const [directory, label, owner] of [
-        [data, "", rootAgentId()],
-        [remote.data, "ArtifactRemote", remoteOwner],
-      ] as const) {
-        const page = await browser.newPage({
-          viewport: { width: 390, height: 844 },
-        });
-        const errors = captureErrors(page);
-        await page.addInitScript(() => {
-          const dom = globalThis as any;
-          new dom.MutationObserver((records: any[]) => {
-            for (const record of records) {
-              const pane = record.target;
-              if (
-                record.attributeName !== "aria-busy" ||
-                pane.getAttribute("aria-busy") !== "false" ||
-                !pane.textContent?.includes("Initial disk content")
-              )
-                continue;
-              const refresh = pane.parentElement?.querySelector(
-                ".artifact-refresh-btn",
-              );
-              if (
-                refresh &&
-                (globalThis as any).__settledArtifactRefreshDisabled ===
-                  undefined
-              )
-                (globalThis as any).__settledArtifactRefreshDisabled =
-                  refresh.disabled;
-            }
-          }).observe(dom.document, { subtree: true, attributes: true });
-        });
-        const agent = label ? `${label}/${owner}` : owner;
-        const apiBase = label ? `/api/backends/${label}` : "/api";
-        if (label) {
-          expect(
-            (
-              await page.request.post(base + "api/backends", {
-                data: { label, url: remote.base, password: LOGIN },
-              })
-            ).ok(),
-          ).toBeTrue();
-          await page.goto(base);
-          await page
-            .locator(
-              `.backend-section[data-backend="${label}"] .agent[data-id="${agent}"]`,
-            )
-            .waitFor();
-        }
-        const context = {
-          artifactsDir: join(directory, "data", "artifact_repos"),
-          trashDir: join(directory, "data", "trash"),
-        };
-        const item = await artifacts.create(context, {
-          owner,
-          title: "Disk refresh",
-        });
-        const repo = String(item.repo_path);
-        const publish = async (text: string) => {
-          await writeFile(
-            join(repo, "index.md"),
-            `${text}\n\n![Disk image](figure.svg)`,
-          );
-          await writeFile(
-            join(repo, "figure.svg"),
-            `<svg xmlns="http://www.w3.org/2000/svg" width="${text.length * 10}" height="40"><rect width="100%" height="100%" fill="steelblue"/></svg>`,
-          );
-          await artifacts.publish(context, owner, String(item.id));
-        };
-        await publish("Initial disk content");
-        const revisionRead = page.waitForResponse(
-          (response) =>
-            new URL(response.url()).pathname ===
-            `${apiBase}/artifacts/revision`,
-        );
-        await page.goto(
-          `${base}#agent=${encodeURIComponent(agent)}&artifact=${item.id}`,
-        );
-        await page.getByText("Initial disk content", { exact: true }).waitFor();
-        await page.waitForFunction(
-          () =>
-            typeof (globalThis as any).__settledArtifactRefreshDisabled ===
-            "boolean",
-        );
-        expect(
-          await page.evaluate(
-            () => (globalThis as any).__settledArtifactRefreshDisabled,
-          ),
-        ).toBeFalse();
-        const revision = await revisionRead;
-        expect(revision.status()).toBe(200);
-        expect(new URL(revision.url()).searchParams.get("agent")).toBe(owner);
-        const waitForRevision = async (
-          expected: string | null,
-          etag?: string,
-        ) => {
-          expect(typeof expected).toBe("string");
-          const deadline = performance.now() + 2000;
-          for (;;) {
-            const response = await page.request.get(
-              base + apiBase.slice(1) + "/tree",
-              {
-                headers: etag ? { "If-None-Match": etag } : {},
-              },
-            );
-            const actual =
-              response.status() === 200
-                ? (await response.json()).find((row: any) => row.id === owner)
-                    ?.artifacts_revision
-                : null;
-            if (actual === expected || performance.now() >= deadline) {
-              expect(response.status()).toBe(200);
-              expect(actual).toBe(expected);
-              return response;
-            }
-            await Bun.sleep(100);
-          }
-        };
-        const oldRevision = await artifacts.revision(context, owner);
-        const treeResponse = await waitForRevision(oldRevision);
-        const treeEtag = treeResponse.headers().etag!;
-        expect(
-          (
-            await page.request.get(base + apiBase.slice(1) + "/tree", {
-              headers: { "If-None-Match": treeEtag },
-            })
-          ).status(),
-        ).toBe(304);
-        const fileRequests: string[] = [];
-        page.on("request", (request) => {
-          if (
-            new URL(request.url()).pathname.endsWith(
-              `/artifacts/${item.id}/file`,
-            )
-          )
-            fileRequests.push(request.url());
-        });
-        await publish("Manually refreshed disk content");
-        const publishedRevision = await artifacts.revision(context, owner);
-        expect(publishedRevision).not.toBe(oldRevision);
-        const changedTree = await waitForRevision(publishedRevision, treeEtag);
-        expect(changedTree.headers().etag).not.toBe(treeEtag);
-        await page
-          .getByRole("button", { name: "Refresh artifact", exact: true })
-          .click({ timeout: 2000 });
-        await page
-          .getByText("Manually refreshed disk content", { exact: true })
-          .waitFor({ timeout: 2000 });
-        await page.waitForFunction(
-          () =>
-            (globalThis as any).document.querySelector(".artifact-image")
-              ?.naturalWidth ===
-            "Manually refreshed disk content".length * 10,
-        );
-        expect(
-          fileRequests.some(
-            (url) => new URL(url).searchParams.get("path") === "figure.svg",
-          ),
-        ).toBeTrue();
-        fileRequests.length = 0;
-        await Promise.all([
-          page.waitForRequest(
-            (request) =>
-              new URL(request.url()).searchParams.get("path") === "figure.svg",
-          ),
-          page
-            .getByRole("button", { name: "Refresh artifact", exact: true })
-            .click(),
-        ]);
-        await publish("Automatically refreshed disk content");
-        await page
-          .getByText("Automatically refreshed disk content", { exact: true })
-          .waitFor({ timeout: 2000 });
-        expect(
-          fileRequests.every((url) =>
-            new URL(url).pathname.startsWith(apiBase + "/"),
-          ),
-        ).toBeTrue();
-        expect(errors).toEqual([]);
-        await page.close();
-      }
-    } finally {
-      await fetch(base + "api/backends/ArtifactRemote", {
-        method: "DELETE",
-      }).finally(() => stopServer(remote));
-    }
-  },
-
-  // Regression: #2497 an open Artifact waited for the 15-second list refresh during a turn.
-  async function test_artifact_follows_publication_during_running_turn(
-    browser,
-    base,
-    data,
-  ) {
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 800 },
-    });
-    const { agent } = await (
-      await page.request.post(`${base}__browser-test/seed-live-tools`, {
-        data: { mode: "long" },
-      })
-    ).json();
-    const context = {
-      artifactsDir: join(data, "data", "artifact_repos"),
-      trashDir: join(data, "data", "trash"),
-    };
-    const item = await artifacts.create(context, {
-      owner: agent,
-      title: "Live publication",
-    });
-    const repo = String(item.repo_path);
-    await writeFile(
-      join(repo, "index.html"),
-      "<!doctype html><body>Initial version</body>",
-    );
-    const initial = await artifacts.publish(context, agent, String(item.id));
-    await page.goto(`${base}#agent=${agent}&artifact=${item.id}`);
-    await page
-      .frameLocator("iframe.artifact-embed-page")
-      .getByText("Initial version", { exact: true })
-      .waitFor();
-    const delivered = await page.request.post(
-      `${base}api/conversations/${agent}/deliver`,
-      { data: { content: "Run tools." } },
-    );
-    expect(delivered.ok()).toBeTrue();
-    await page
-      .locator(`.agent[data-id="${agent}"] .agent-state.running`)
-      .waitFor({ state: "attached" });
-    await writeFile(
-      join(repo, "index.html"),
-      "<!doctype html><body>Latest version</body>",
-    );
-    const latest = await artifacts.publish(context, agent, String(item.id));
-    expect(latest.version).not.toBe(initial.version);
-    await page
-      .frameLocator("iframe.artifact-embed-page")
-      .getByText("Latest version", { exact: true })
-      .waitFor({ timeout: 3000 });
-    const tree = await (await page.request.get(`${base}api/tree`)).json();
-    expect(tree.find((node: { id: string }) => node.id === agent).status).toBe(
-      "running",
-    );
-    await page.close();
-  },
-
   // Regression: #2365 pane keys must work after clicking sandboxed Artifact content.
   async function test_artifact_frame_pane_hotkeys(browser, base) {
     const app = await postFixture(base, "seed-artifact-app");
-    const context = await browser.newContext({
+    const { context, page } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
     });
-    const page = await context.newPage();
     await gotoRoot(page, base);
     await page.locator(`a[href="#artifact=${app.id}"]`).click();
     const frame = page.frameLocator("iframe.artifact-embed-page");
     await frame.locator("body[data-ready]").waitFor();
     const pane = page.locator('.pane-col[data-pane="report"]');
     const fullscreen = pane.locator('.fs[aria-pressed="true"]');
+    const content = await (await page
+      .locator("iframe.artifact-embed-page")
+      .elementHandle())!.contentFrame();
+    await frame.locator("body").evaluate((body) => {
+      body.style.setProperty("min-height", "2400px", "important");
+    });
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector("iframe.artifact-embed-page")
+          .clientHeight >= 2400,
+    );
+    await frame.locator("#count").click();
+    await page.keyboard.press("j");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(
+          '.pane-col[data-pane="report"] .pane-body',
+        ).scrollTop > 0,
+    );
+    await page.keyboard.press("k");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(
+          '.pane-col[data-pane="report"] .pane-body',
+        ).scrollTop === 0,
+    );
+    await page.keyboard.press("d");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(
+          '.pane-col[data-pane="report"] .pane-body',
+        ).scrollTop > 40,
+    );
+    const down = await pane
+      .locator(".pane-body")
+      .evaluate((body) => body.scrollTop);
+    await page.keyboard.press("u");
+    await page.waitForFunction(
+      (down) =>
+        (globalThis as any).document.querySelector(
+          '.pane-col[data-pane="report"] .pane-body',
+        ).scrollTop < down,
+      down,
+    );
+    await page.keyboard.press("Shift+G");
+    await page.waitForFunction(() => {
+      const body = (globalThis as any).document.querySelector(
+        '.pane-col[data-pane="report"] .pane-body',
+      );
+      return body.scrollTop + body.clientHeight >= body.scrollHeight - 1;
+    });
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(
+          '.pane-col[data-pane="report"] .pane-body',
+        ).scrollTop === 0,
+    );
+    await page.setViewportSize({ width: 1280, height: 600 });
+    await frame.locator("body").evaluate((body) => {
+      body.style.setProperty("min-height", "32000px", "important");
+      const win = body.ownerDocument.defaultView!;
+      win.addEventListener("message", (event: any) => {
+        if (event.data === "artifact-scroll-barrier")
+          win.parent.postMessage(event.data, "*");
+      });
+    });
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector("iframe.artifact-embed-page")
+          .clientHeight === 600,
+    );
+    await frame.locator("#count").click();
+    await pane.locator(".pane-body").evaluate((body) => {
+      body.scrollTop = 0;
+    });
+    await content!.evaluate(() => (globalThis as any).scrollTo(0, 0));
+    await page.keyboard.press("j");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(
+          '.pane-col[data-pane="report"] .pane-body',
+        ).scrollTop > 0,
+    );
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const win = globalThis as any;
+          const frame = win.document.querySelector(
+            "iframe.artifact-embed-page",
+          );
+          const receive = (event: any) => {
+            if (
+              event.source !== frame.contentWindow ||
+              event.data !== "artifact-scroll-barrier"
+            )
+              return;
+            win.removeEventListener("message", receive);
+            resolve();
+          };
+          win.addEventListener("message", receive);
+          frame.contentWindow.postMessage("artifact-scroll-barrier", "*");
+        }),
+    );
+    expect(await content!.evaluate(() => (globalThis as any).scrollY)).toBe(0);
+    await pane.locator(".pane-body").evaluate((body) => {
+      body.scrollTop = body.scrollHeight;
+    });
+    await page.keyboard.press("j");
+    await content!.waitForFunction(() => (globalThis as any).scrollY > 0);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await frame.locator("#count").click();
     await page.keyboard.press("z");
     await fullscreen.waitFor();
@@ -784,8 +709,20 @@ export const tests: BrowserTest[] = [
     );
     expect(await fullscreen.count()).toBe(0);
     await frame.locator("#count").click();
+    await page.keyboard.press("i");
+    await page.waitForFunction(
+      () => (globalThis as any).document.activeElement?.id === "input",
+    );
+    await frame.locator("#count").click();
+    await page.keyboard.press("o");
+    await page.locator("#pane-finder-query").waitFor();
+    await page.keyboard.press("Escape");
+    await frame.locator("#count").click();
     await page.keyboard.press("z");
     await fullscreen.waitFor();
+    await frame.locator("#count").click();
+    await page.keyboard.press("q");
+    await pane.waitFor({ state: "detached" });
     await context.close();
   },
 
@@ -794,13 +731,10 @@ export const tests: BrowserTest[] = [
     base,
   ) {
     const app = await postFixture(base, "seed-artifact-app");
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 412, height: 844 },
-      isMobile: true,
-      hasTouch: true,
+      touch: true,
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     await gotoRoot(page, base);
     await page.locator(`a[href="#artifact=${app.id}"]`).click();
     await page
@@ -844,10 +778,7 @@ export const tests: BrowserTest[] = [
       switchTo("artifact-link-source"),
     ]);
     await switchTo(rootAgentId());
-    if (process.env.ARTIFACT_ATTENTION_SHOTS)
-      await page.screenshot({
-        path: `${process.env.ARTIFACT_ATTENTION_SHOTS}/switch.png`,
-      });
+    await screenshot(page, "panes-artifacts/attention/switch");
     expect(await page.locator("#pane-fab.attention").count()).toBe(0);
     expect(
       await page
@@ -855,8 +786,8 @@ export const tests: BrowserTest[] = [
         .count(),
     ).toBe(0);
     await switchTo("artifact-link-source");
-    const revised = await postFixture(base, `revise-artifact-app?id=${app.id}`);
-    expect(revised.version).not.toBe(app.version);
+    const next = await postFixture(base, "revise-artifact-app", { id: app.id });
+    expect(next.version).not.toBe(app.version);
     await switchTo(rootAgentId());
     await page.locator("#pane-fab.attention").waitFor({ timeout: 25_000 });
     expect(await page.locator("#pane-fab").getAttribute("aria-label")).toBe(
@@ -871,10 +802,7 @@ export const tests: BrowserTest[] = [
         .locator('#pane-menu .pane-menu-item[data-pane="report"].attention')
         .count(),
     ).toBe(1);
-    if (process.env.ARTIFACT_ATTENTION_SHOTS)
-      await page.screenshot({
-        path: `${process.env.ARTIFACT_ATTENTION_SHOTS}/new-version.png`,
-      });
+    await screenshot(page, "panes-artifacts/attention/new-version");
     await page.locator("#pane-fab").click();
     await page
       .locator('#pane-menu .pane-menu-item[data-pane="report"]')
@@ -904,10 +832,9 @@ export const tests: BrowserTest[] = [
   async function test_artifact_reply_links(browser, base) {
     const app = await postFixture(base, "seed-artifact-app");
     for (const width of [1280, 390]) {
-      const context = await browser.newContext({
+      const { context, page } = await openPage(browser, {
         viewport: { width, height: 844 },
       });
-      const page = await context.newPage();
       await gotoRoot(page, base);
       const link = page.locator(`a[href="#artifact=${app.id}"]`);
       await link.waitFor();
@@ -921,10 +848,19 @@ export const tests: BrowserTest[] = [
       expect(await page.locator("#artifact-picker").inputValue()).toBe(app.id);
       expect(context.pages().length).toBe(1);
       expect(await page.evaluate<number>("performance.timeOrigin")).toBe(stamp);
-      if (process.env.ARTIFACT_LINK_SHOTS)
-        await page.screenshot({
-          path: `${process.env.ARTIFACT_LINK_SHOTS}/${width}.png`,
-        });
+      if (width === 1280) {
+        const pane = page.locator('.pane-col[data-pane="report"]');
+        await pane.locator(".pane-body").focus();
+        await page.keyboard.press("h");
+        await pane.locator(".artifact-list").waitFor();
+        await link.click();
+        await pane.locator(".artifact-list").waitFor({ state: "detached" });
+        await page.locator("#artifact-picker").waitFor();
+        expect(
+          await page.locator("iframe.artifact-embed-page").isVisible(),
+        ).toBeTrue();
+      }
+      await screenshot(page, `panes-artifacts/links/${width}`);
       await page.goto(`${base}#agent=artifact-link-source`);
       await page.locator("a", { hasText: "Shared" }).click();
       await page
@@ -957,272 +893,13 @@ export const tests: BrowserTest[] = [
     }
   },
 
-  async function test_artifact_published_mid_session_becomes_reachable(
-    browser,
-    base,
-  ) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    let published = false;
-    await page.route(`${base}api/artifacts**`, (route) => {
-      const url = route.request().url();
-      if (url.includes("/file"))
-        return route.fulfill({
-          body: "# Browser artifact\nVisible body.\n",
-          contentType: "text/markdown; charset=utf-8",
-        });
-      if (url.includes("/versions"))
-        return route.fulfill({
-          json: [
-            {
-              version: ARTIFACT_VERSION,
-              status: "ready",
-              created_at: ARTIFACT.created_at,
-            },
-          ],
-        });
-      return route.fulfill({ json: published ? [ARTIFACT] : [] });
-    });
-    const emptyArtifacts = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/artifacts",
-    );
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    const entry = page.locator(
-      '#pane-menu .pane-menu-item[data-pane="report"]',
-    );
-    await (await emptyArtifacts).finished();
-    await entry.waitFor({ state: "detached" });
-    expect(await entry.count()).toBe(0);
-    published = true;
-    await entry.waitFor({ state: "attached", timeout: 25_000 });
-    await page.locator("#pane-fab").click();
-    await entry.click();
-    await page.locator(".report-doc").waitFor();
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  async function test_artifact_comment_preserves_reader_scroll(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    const paragraphs = Array.from(
-      { length: 80 },
-      (_, i) => `Paragraph ${i}: long artifact body.`,
-    );
-    paragraphs.splice(40, 0, "Reader anchor");
-    await routeArtifacts(
-      page,
-      base,
-      `# Browser artifact\n\n${paragraphs.join("\n\n")}`,
-    );
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    await page.locator("#pane-fab").click();
-    await page.locator('.pane-menu-item[data-pane="report"]').click();
-    await page
-      .locator(".report-doc p", { hasText: "Reader anchor" })
-      .scrollIntoViewIfNeeded();
-    await page.evaluate(
-      "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
-    );
-    const paneBody = page.locator('.pane-col[data-pane="report"]');
-    const readerScroll = await paneBody.evaluate(
-      (element) =>
-        (globalThis as any).getComputedStyle(element) &&
-        (element as any).scrollTop,
-    );
-    expect(readerScroll).toBeGreaterThan(0);
-    await dispatchArtifactSelection(page, "touch", "Reader anchor");
-    await page.waitForFunction(
-      "getSelection()?.toString() === 'Reader anchor'",
-    );
-    const popover = page.locator(".report-comment-popover:not([hidden])");
-    await popover.waitFor();
-    await popover.locator("textarea").fill("keep my place");
-    await popover.locator(".report-comment-popover-submit").click();
-    await page.waitForFunction(
-      "document.activeElement?.classList.contains('report-comment-input')",
-    );
-    expect(
-      Math.abs(
-        (await paneBody.evaluate((element) => (element as any).scrollTop)) -
-          readerScroll,
-      ),
-    ).toBeLessThanOrEqual(1);
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  // Regression: #2351 artifact comment send bar floated 14px above the desktop pane bottom
-  async function test_artifact_send_bar_meets_pane_bottom(browser, base) {
-    const paragraphs = Array.from(
-      { length: 60 },
-      (_, i) => `Paragraph ${i}: long artifact body.`,
-    );
-    for (const phone of [false, true]) {
-      const context = await browser.newContext({
-        viewport: phone
-          ? { width: 390, height: 844 }
-          : { width: 1280, height: 800 },
-        isMobile: phone,
-        hasTouch: phone,
-      });
-      const page = await context.newPage();
-      const errors = captureErrors(page);
-      await routeArtifacts(
-        page,
-        base,
-        `# Browser artifact\nVisible body.\n\n${paragraphs.join("\n\n")}`,
-      );
-      await gotoRoot(page, base);
-      await page.locator(".agent").first().waitFor();
-      await page.evaluate((id) => {
-        (globalThis as any).location.hash = `artifact=${id}`;
-      }, ARTIFACT.id);
-      const pane = page.locator('.pane-col[data-pane="report"]');
-      await pane.locator(".report-doc", { hasText: "Visible body" }).waitFor();
-      await dispatchArtifactSelection(page, phone ? "touch" : "mouse");
-      const popover = page.locator(".report-comment-popover:not([hidden])");
-      await popover.waitFor();
-      await popover.locator("textarea").fill("bar placement");
-      await popover.locator(".report-comment-popover-submit").click();
-      const bar = page.locator(".report-sendbar.on");
-      await bar.waitFor();
-      await pane
-        .locator(".report-doc p", { hasText: "Paragraph 30:" })
-        .scrollIntoViewIfNeeded();
-      await page.evaluate(
-        "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
-      );
-      const [paneBox, barBox] = await Promise.all([
-        pane.boundingBox(),
-        bar.boundingBox(),
-      ]);
-      expect(
-        Math.abs(barBox!.y + barBox!.height - (paneBox!.y + paneBox!.height)),
-      ).toBeLessThanOrEqual(1);
-      expect(errors).toEqual([]);
-      await context.close();
-    }
-  },
-  async function test_artifact_comment_pointer_flow(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await routeArtifacts(page, base);
-    const submissions: any[] = [];
-    let attempts = 0;
-    await page.route(
-      `${base}api/conversations/${rootAgentId()}/deliver`,
-      (route) => {
-        attempts++;
-        submissions.push(route.request().postDataJSON());
-        if (attempts === 1 || attempts === 3)
-          return route.fulfill({ status: 500, json: { detail: "retry" } });
-        return route.fulfill({ json: { steer: false } });
-      },
-    );
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    await page.locator("#pane-fab").click();
-    await page.locator('.pane-menu-item[data-pane="report"]').click();
-    await page.locator('.pane-col[data-pane="report"] .report-doc').waitFor();
-    await page.locator(".report-doc", { hasText: "Visible body" }).waitFor();
-    await dispatchArtifactSelection(page, "touch");
-    let popover = page.locator(".report-comment-popover:not([hidden])");
-    await popover.waitFor();
-    await popover.locator("textarea").fill("draft survives tap");
-    await dispatchArtifactTap(page, "touch");
-    expect(await popover.isVisible()).toBeTrue();
-    expect(await popover.locator("textarea").inputValue()).toBe(
-      "draft survives tap",
-    );
-    await page.locator(".report-comment-popover-cancel").click();
-    expect(await page.locator(".report-comment").count()).toBe(0);
-    await dispatchArtifactSelection(page, "touch");
-    await page.locator(".report-comment-popover:not([hidden])").waitFor();
-    await page.locator(".report-comment-popover textarea").fill("first note");
-    await page.locator(".report-comment-popover-submit").click();
-    expect(await page.locator(".report-comment").count()).toBe(1);
-    await page.waitForFunction(
-      "document.activeElement?.classList.contains('report-comment-input') && !getSelection()?.toString()",
-    );
-    await dispatchArtifactSelection(page, "touch", "Browser artifact");
-    const stagedPopover = page.locator(".report-comment-popover:not([hidden])");
-    await stagedPopover.waitFor();
-    await stagedPopover.locator("textarea").fill("draft with staged comment");
-    await dispatchArtifactTap(page, "touch");
-    expect(await page.locator(".report-comment").count()).toBe(1);
-    expect(await stagedPopover.locator("textarea").inputValue()).toBe(
-      "draft with staged comment",
-    );
-    await page.locator(".report-comment-popover-cancel").click();
-    await dispatchArtifactSelection(page, "touch", "Browser artifact");
-    await page.locator(".report-comment-popover:not([hidden])").waitFor();
-    await page.locator(".report-comment-popover textarea").fill("second note");
-    await page.locator(".report-comment-popover-submit").click();
-    expect(await page.locator(".report-comment").count()).toBe(2);
-    await page.locator(".report-sendbar-send").click();
-    const pending = page.locator("[data-comment-send]");
-    const failure = pending.getByRole("alert");
-    await failure.waitFor();
-    expect(await pending.textContent()).toContain("first note");
-    expect(await pending.textContent()).toContain("second note");
-    await failure.getByRole("button", { name: "Retry" }).click();
-    await pending.waitFor({ state: "detached" });
-    expect(submissions.length).toBe(2);
-    expect(submissions[1].client_message_id).toBe(
-      submissions[0].client_message_id,
-    );
-    const payload = String(submissions[0].content);
-    expect(payload).toContain(ARTIFACT.title);
-    expect(payload).toContain(ARTIFACT.id);
-    expect(payload).toContain(ARTIFACT_VERSION);
-    expect(payload).toContain(
-      `$CHAT_DATA_DIR/artifact_repos/${rootAgentId()}/${ARTIFACT.id}`,
-    );
-    expect(payload).toContain("first note");
-    expect(payload).toContain("second note");
-    await page.locator("#pane-fab").click();
-    await page.locator('.pane-menu-item[data-pane="report"]').click();
-    await page.locator('.pane-col[data-pane="report"] .report-doc').waitFor();
-    await dispatchArtifactSelection(page, "touch");
-    await page
-      .locator(".report-comment-popover:not([hidden]) textarea")
-      .fill("Discard this note");
-    await page.locator(".report-comment-popover-submit").click();
-    await page.locator(".report-sendbar-send").click();
-    const discarded = page.locator("[data-comment-send]");
-    page.once("dialog", (dialog) => void dialog.accept());
-    await discarded.getByRole("button", { name: "Discard" }).click();
-    await discarded.waitFor({ state: "detached" });
-    expect(attempts).toBe(3);
-    expect(errors).toEqual([]);
-    await context.close();
-  },
   async function test_compact_artifact_header(browser, base) {
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     await routeArtifacts(page, base);
-    await gotoRoot(page, base);
+    await page.goto(`${base}#agent=${rootAgentId()}&artifact=${ARTIFACT.id}`);
     await page.locator(".agent").first().waitFor();
-    await showDockTab(page, "Artifacts");
     const picker = page.locator("#artifact-picker.artifact-title-select");
     await page
       .locator(".pane-powerbar-controls:not([inert]) #artifact-picker")
@@ -1261,11 +938,9 @@ export const tests: BrowserTest[] = [
     await context.close();
   },
   async function test_artifact_delete_flow(browser, base) {
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     const nextVersion = "e".repeat(40);
     const other = {
       ...ARTIFACT,
@@ -1309,20 +984,17 @@ export const tests: BrowserTest[] = [
           : [{ ...ARTIFACT, version: currentVersion }, other],
       });
     });
-    await gotoRoot(page, base);
+    await page.goto(`${base}#agent=${rootAgentId()}&artifact=${ARTIFACT.id}`);
     await page.locator(".agent").first().waitFor();
-    await showDockTab(page, "Artifacts");
     await page.locator(".report-doc", { hasText: "Visible body" }).waitFor();
-    const dialogMessages: string[] = [];
-    page.once("dialog", (dialog) => {
-      dialogMessages.push(dialog.message());
-      void dialog.accept();
-    });
     await page.locator(".artifact-delete-btn").click();
+    expect(await page.locator("dialog.confirm-dialog").innerText()).toContain(
+      "Browser artifact",
+    );
+    await answerDialog(page, "Delete");
     await page
       .locator(".artifact-notice.error", { hasText: "artifact changed" })
       .waitFor();
-    expect(dialogMessages[0]).toContain("Browser artifact");
     expect(deleteBodies[0].expected_version).toBe(ARTIFACT_VERSION);
     expect(await page.locator("#artifact-picker").inputValue()).toBe(
       ARTIFACT.id,
@@ -1330,9 +1002,9 @@ export const tests: BrowserTest[] = [
     await page.waitForFunction(
       "document.activeElement?.classList.contains('artifact-delete-btn')",
     );
-    page.once("dialog", (dialog) => void dialog.accept());
     const request = page.waitForRequest((r) => r.method() === "DELETE");
     await page.locator(".artifact-delete-btn").click();
+    await answerDialog(page, "Delete");
     await request;
     await page.locator(".artifact-notice", { hasText: "Deleting" }).waitFor();
     expect(await page.locator(".artifact-delete-btn").isDisabled()).toBeTrue();
@@ -1361,18 +1033,20 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await context.close();
   },
+  // Regression: #3307 Artifact Markdown omits unnecessary link labels.
   async function test_svg_artifact_asset(browser, base) {
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await routeArtifacts(page, base);
-    await page.goto(`${base}#agent=${rootAgentId()}`, {
+    await routeArtifacts(
+      page,
+      base,
+      `# Browser artifact\n\n${REFERENCE_LINKS}\n![SVG chart](chart.svg)\n`,
+    );
+    await page.goto(`${base}#agent=${rootAgentId()}&artifact=${ARTIFACT.id}`, {
       waitUntil: "domcontentloaded",
     });
     await page.locator(".agent").first().waitFor();
-    await showDockTab(page, "Artifacts");
     await page.locator('.pane-col[data-pane="report"]').waitFor();
     const expected = [`agent=${rootAgentId()}`, `version=${ARTIFACT_VERSION}`];
     await page.waitForFunction(
@@ -1384,19 +1058,18 @@ export const tests: BrowserTest[] = [
         .getAttribute("src"),
     );
     expect(src.includes(expected[0]) && src.includes(expected[1])).toBeTrue();
+    await assertDocumentLinks(page.locator(".report-doc .artifact-markdown"));
     expect(errors).toEqual([]);
     await context.close();
   },
+  artifactLinks,
   // Feature: #2323 a theme change refreshes the sandboxed page without rebuilding.
   async function test_published_app_runs_in_the_pane(browser, base, data) {
-    const context = await browser.newContext({
+    const { page, errors } = await openPage(browser, {
       viewport: { width: 1280, height: 800 },
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     const app = await postFixture(base, "seed-artifact-app");
-    await gotoRoot(page, base);
-    await showDockTab(page, "Artifacts");
+    await page.goto(`${base}#agent=${rootAgentId()}&artifact=${app.id}`);
     await page.locator('.pane-col[data-pane="report"]').waitFor();
     expect(await page.locator("#artifact-picker").inputValue()).toBe(app.id);
     const frame = page.frameLocator("iframe.artifact-embed-page");
@@ -1454,6 +1127,7 @@ export const tests: BrowserTest[] = [
       .getAttribute("sandbox");
     const themePath = join(data, "data/config/themes.json");
     try {
+      await mkdir(join(data, "data/config"), { recursive: true });
       for (const theme of ["GitHub Light", "Ocean"]) {
         const reloaded = page.waitForResponse((response) =>
           response.url().includes(`/api/artifacts/${app.id}/page`),
@@ -1572,6 +1246,38 @@ export const tests: BrowserTest[] = [
         (error) => !error.includes(appError) && !error.includes(laterError),
       ),
     ).toEqual([]);
+  },
+  async function test_oversized_artifact_page_is_not_previewed(
+    browser,
+    base,
+    data,
+  ) {
+    const context = {
+      artifactsDir: join(data, "data", "artifact_repos"),
+      trashDir: join(data, "data", "trash"),
+    };
+    const owner = rootAgentId();
+    const item = await artifacts.create(context, { owner, title: "Huge" });
+    await writeFile(
+      join(String(item.repo_path), "index.md"),
+      "# Huge page\n\n" + "x".repeat(5 * 1024 * 1024),
+    );
+    await artifacts.publish(context, owner, String(item.id));
+    const {
+      context: browserContext,
+      page,
+      errors,
+    } = await openPage(browser, { viewport: { width: 1280, height: 800 } });
+    await page.goto(`${base}#agent=${owner}&artifact=${item.id}`);
+    const pane = page.locator('.pane-col[data-pane="report"]');
+    await pane
+      .getByText("This page is too large to preview (limit: 4 MB).")
+      .waitFor();
+    expect(await pane.getByRole("heading", { name: "Huge page" }).count()).toBe(
+      0,
+    );
+    expect(errors).toEqual([]);
+    await browserContext.close();
   },
 ];
 

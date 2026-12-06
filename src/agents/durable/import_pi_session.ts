@@ -15,7 +15,8 @@ import { constants } from "node:fs";
 import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { BACKGROUND_CONTEXT as background } from "@earendil-works/chord/context";
-import type { Context, JsonValue } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type {
   Models,
   ModelThinkingLevel,
@@ -52,7 +53,7 @@ import {
 } from "../../extensions/core/environment/managed_tools";
 import { openWorkerSqliteStorage, SqliteWorker } from "./sqlite_worker";
 import { recordReplyTimes } from "./reply_times";
-import { retirePath } from "../../utils/trash_sweep";
+import { retirePath } from "../../utils/trash-sweep";
 
 type Rec = Record<string, unknown>;
 type Draft = { -readonly [K in keyof EntryDraft]: EntryDraft[K] };

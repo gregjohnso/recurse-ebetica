@@ -1,7 +1,8 @@
 // Pure bounded shell-liveness reminders and lifecycle formatting; no I/O or
 // state. Equal timestamps retain live launch order or legacy snapshot order.
+import { escapeReminderMarkers } from "../../../reminder_text.ts";
 
-export type BackgroundReminderStatus = "running" | "stopping";
+type BackgroundReminderStatus = "running" | "stopping";
 
 export interface BackgroundReminderShell {
   id: string;
@@ -11,11 +12,14 @@ export interface BackgroundReminderShell {
   launchSequence?: number;
 }
 
-export interface BackgroundReminderOptions {
+interface BackgroundReminderOptions {
   maxEntries?: number;
   maxBytes?: number;
   maxCommandChars?: number;
 }
+
+// Notification command cap; logs and trimmed output retain details.
+const COMMAND_CHARS_IN_MESSAGES = 300;
 
 const ANSI_ESCAPE_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 const FORMAT_CONTROL_RE = /\p{Cf}/u;
@@ -41,12 +45,7 @@ function escapeCommand(command: string, maxLength: number): string {
   // Invariant: Escape reminder markers in commands so hidden context cannot
   // forge blocks.
   const visible = [
-    ...command
-      .replace(ANSI_ESCAPE_RE, "")
-      .replaceAll("<system_reminder>", "<system_reminder-quoted>")
-      .replaceAll("</system_reminder>", "</system_reminder-quoted>")
-      .replaceAll("<system-reminder>", "<system-reminder-quoted>")
-      .replaceAll("</system-reminder>", "</system-reminder-quoted>"),
+    ...escapeReminderMarkers(command.replace(ANSI_ESCAPE_RE, "")),
   ]
     .map((char) => {
       const code = char.codePointAt(0) ?? 0;
@@ -122,7 +121,7 @@ export function formatBackgroundShellReminder(
   return output;
 }
 
-export interface StillRunningShell {
+interface StillRunningShell {
   id: string;
   command: string;
   pid: number | undefined;
@@ -146,8 +145,30 @@ export function formatStillRunningShell(
   return `Shell \`${shell.id}\` (${middleElide(shell.command, maxCommandChars)}) still running \u2014 pid ${shell.pid}, pgid ${pgid}, ${fmtElapsed(shell.elapsedMs)} elapsed.\nStop it (whole group): kill -- -${pgid}\nLog: ${shell.logPath}\nLast: ${shell.lastLine}`;
 }
 
+/** Completion notice: exit status, elapsed time, pid/pgid, log and output. */
+export function formatShellCompletion(
+  shell: Pick<
+    StillRunningShell,
+    "id" | "command" | "pid" | "pgid" | "logPath"
+  > & {
+    exitCode: number | null;
+    signal: string | null;
+    startedAt: number;
+    endedAt?: number;
+  },
+  output: string,
+): string {
+  const how = shell.signal
+    ? `killed by ${shell.signal}`
+    : `exited ${shell.exitCode}`;
+  const elapsed = fmtElapsed(
+    (shell.endedAt ?? shell.startedAt) - shell.startedAt,
+  );
+  return `Shell \`${shell.id}\` (${middleElide(shell.command, COMMAND_CHARS_IN_MESSAGES)}) ${how} after ${elapsed} (was pid ${shell.pid ?? "?"}, pgid ${shell.pgid ?? "?"}).\nLog: ${shell.logPath}\n${output}`;
+}
+
 /** Human-friendly elapsed time: `12s`, `3m4s`, `1h2m`. */
-export function fmtElapsed(ms: number): string {
+function fmtElapsed(ms: number): string {
   const s = Math.floor(Math.max(0, ms) / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);

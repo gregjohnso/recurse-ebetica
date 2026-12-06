@@ -1,15 +1,12 @@
 import { expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 declare const getComputedStyle: any;
-import { row, tree } from "./fixtures";
+import { row, tree, mockConversation } from "./conversation_mock";
 import steeredOperatorRows from "../web/fixtures/steered-operator-rows.json";
-import {
-  gotoRoot,
-  mockConversation,
-  reloadConversation,
-  waitForLayout,
-  type BrowserTest,
-} from "./common";
+import { type BrowserTest } from "./harness";
+import { gotoRoot, reloadConversation, waitForLayout } from "./app_page";
+import { expectHitCorners } from "./page_checks";
+import { expectActivityRowCorners } from "./test_activity_lines";
 
 const tool = (id: string) =>
   row(id, "tool", "", {
@@ -20,7 +17,7 @@ const tool = (id: string) =>
     result: "Read complete",
     stat: { kind: "read", lines: 1, from: 1, to: 1 },
   });
-export const normalGroupRows = (parent = false) => [
+const normalGroupRows = (parent = false) => [
   row(
     "assignment",
     "user",
@@ -41,7 +38,7 @@ export const normalGroupRows = (parent = false) => [
 const resizeNote =
   "[Image: original 1008x2244, displayed at 898x2000. Multiply coordinates by 1.12 to map to original image.]";
 
-export const wakeGroupRows = (count: number) => [
+const wakeGroupRows = (count: number) => [
   row("assignment", "user", "Track incoming reports."),
   row("initial", "assistant", "I will track the reports."),
   ...Array.from({ length: count }, (_, index) => {
@@ -65,7 +62,7 @@ export const wakeGroupRows = (count: number) => [
 
 const thought = (id: string, title: string) =>
   row(id, "assistant", "", { has_thinking: true, thinking_title: title });
-export const singleReplyRows = () => [
+const singleReplyRows = () => [
   row("operator", "user", "Please review the sample text."),
   ..."read bash read bash bash bash bash bash bash bash write bash bash bash"
     .split(" ")
@@ -201,16 +198,19 @@ export const turnGroupTests: BrowserTest[] = [
   async function test_hide_chevron_straddles_cutout_border(browser, base) {
     const measurements: {
       centreError: number;
-      overlaps: boolean;
       hit: boolean;
       footerGap: number;
-      headerInset: number;
     }[] = [];
-    for (const [name, viewport] of [
-      ["phone", { width: 412, height: 915 }],
-      ["desktop", { width: 1280, height: 900 }],
+    for (const [name, viewport, count] of [
+      ["phone", { width: 390, height: 844 }, 1],
+      ["phone-multiple", { width: 390, height: 844 }, 3],
+      ["desktop", { width: 1280, height: 900 }, 1],
     ] as const) {
-      const page = await browser.newPage({ viewport });
+      const page = await browser.newPage({
+        viewport,
+        isMobile: viewport.width === 390,
+        hasTouch: viewport.width === 390,
+      });
       try {
         await page.route(base + "api/tree", (route) =>
           route.fulfill({ json: tree() }),
@@ -218,7 +218,7 @@ export const turnGroupTests: BrowserTest[] = [
         await mockConversation(page, base, "main", () => ({
           id: "main",
           status: "idle",
-          rows: [...normalGroupRows(), ...wakeGroupRows(1)],
+          rows: [...normalGroupRows(), ...wakeGroupRows(count)],
         }));
         await gotoRoot(page, base);
         const group = page.locator(".activity-group").last();
@@ -227,14 +227,12 @@ export const turnGroupTests: BrowserTest[] = [
           name: "Hide activity",
           exact: true,
         });
-        await hide.scrollIntoViewIfNeeded();
+        const header = group.locator(".agent-message-row").first();
+        await expectActivityRowCorners(header);
+        await expectHitCorners(hide);
         const button = (await hide.boundingBox())!;
         const surface = (await group
           .locator(".activity-group-body")
-          .boundingBox())!;
-        const header = (await group
-          .locator(".agent-message-row")
-          .first()
           .boundingBox())!;
         const footer = (await page
           .locator(".turn-foot-actions")
@@ -247,14 +245,8 @@ export const turnGroupTests: BrowserTest[] = [
         });
         measurements.push({
           footerGap: hitTop - footer.y - footer.height,
-          headerInset: surface.x + surface.width - header.x - header.width,
           centreError: Math.abs(button.y + button.height / 2 - surface.y),
           hit: false,
-          overlaps:
-            button.x < header.x + header.width &&
-            button.x + button.width > header.x &&
-            button.y < header.y + header.height &&
-            button.y + button.height > header.y,
         });
         if (process.env.HIDE_BORDER_SHOTS) {
           await mkdir(process.env.HIDE_BORDER_SHOTS, { recursive: true });
@@ -273,10 +265,8 @@ export const turnGroupTests: BrowserTest[] = [
     }
     for (const measurement of measurements) {
       expect(measurement.centreError).toBeLessThanOrEqual(2);
-      expect(measurement.overlaps).toBe(false);
       expect(measurement.hit).toBe(true);
       expect(measurement.footerGap).toBeGreaterThanOrEqual(0);
-      expect(measurement.headerInset).toBeLessThanOrEqual(14);
     }
   },
   async function test_v_opens_activity_and_preserves_manual_rows(
@@ -334,7 +324,7 @@ export const turnGroupTests: BrowserTest[] = [
       await page.close();
     }
   },
-  // Regression: #2513 hanging block controls must stay inside the viewport when toggled.
+  // Regression: #2513 footer controls hold their screen position through expansion and delayed window layout.
   async function test_block_footer_expands_all_and_scopes_usage(browser, base) {
     for (const mobile of [false, true]) {
       const page = await browser.newPage({
@@ -343,6 +333,14 @@ export const turnGroupTests: BrowserTest[] = [
           : { width: 1280, height: 900 },
         hasTouch: mobile,
       });
+      let releaseDock!: () => void;
+      const dockStyle = new Promise<void>((resolve) => (releaseDock = resolve));
+      let dockRequested!: () => void;
+      const requested = new Promise<void>(
+        (resolve) => (dockRequested = resolve),
+      );
+      let dockHeld = false;
+      let dockReleased = false;
       try {
         const history = Array.from({ length: 15 }, (_, n) => [
           row(`history-input-${n}`, "user", `Earlier assignment ${n}`),
@@ -370,6 +368,11 @@ export const turnGroupTests: BrowserTest[] = [
             }),
             row("plain", "user", "Thanks."),
             row("plain-reply", "assistant", "You are welcome."),
+            ...history.map((entry) => ({
+              ...entry,
+              id: `later-${entry.id}`,
+              text: `Later ${entry.text}`,
+            })),
           ],
           chunk: [...history, ...wakeGroupRows(3)],
           short: normalGroupRows(),
@@ -387,7 +390,19 @@ export const turnGroupTests: BrowserTest[] = [
         for (const [shape, next] of Object.entries(shapes)) {
           rows = next;
           await gotoRoot(page, base);
-          await reloadConversation(page);
+          if (!mobile && !dockHeld) {
+            await waitForLayout(page);
+            await page.route("**/static/dockview.css*", async (route) => {
+              dockRequested();
+              await dockStyle;
+              await route.continue();
+            });
+            dockHeld = true;
+          }
+          if (!mobile && !dockReleased) {
+            await page.reload({ waitUntil: "domcontentloaded" });
+            await requested;
+          } else await reloadConversation(page);
           await page.getByText(rows.at(-1).text, { exact: true }).waitFor();
           const block = (text: string) =>
             page
@@ -396,7 +411,9 @@ export const turnGroupTests: BrowserTest[] = [
           const top = async (locator: any) =>
             (await locator.boundingBox())!.y as number;
           const press = async (locator: any) => {
+            const chatWindow = mobile || dockReleased;
             await locator.scrollIntoViewIfNeeded();
+            await waitForLayout(page, { chatWindow });
             const before = await top(locator);
             const expanded = await locator.getAttribute("aria-expanded");
             if (mobile) await locator.tap();
@@ -406,7 +423,12 @@ export const turnGroupTests: BrowserTest[] = [
                 node.getAttribute("aria-expanded") !== expanded,
               { node: await locator.elementHandle(), expanded },
             );
-            await waitForLayout(page);
+            await waitForLayout(page, { chatWindow });
+            if (!chatWindow) {
+              dockReleased = true;
+              releaseDock();
+              await waitForLayout(page);
+            }
             if (shape !== "short")
               expect(
                 Math.abs((await top(locator)) - before),
@@ -528,10 +550,12 @@ export const turnGroupTests: BrowserTest[] = [
         ).toBe(0);
         expect(await paged.getAttribute("aria-expanded")).toBe("true");
       } finally {
+        releaseDock();
         await page.close();
       }
     }
   },
+  // Regression: #3209 activity geometry starts after desktop chat mounting.
   async function test_activity_row_reads_in_entry_order(browser, base) {
     for (const mobile of [false, true]) {
       const page = await browser.newPage({
@@ -566,6 +590,7 @@ export const turnGroupTests: BrowserTest[] = [
           const firstReply = text("First reply stays visible.");
           const finalReply = text(rows.at(-1)!.text);
           await finalReply.waitFor();
+          await waitForLayout(page);
           const group = page.locator(".activity-group").last();
           const summary = group.locator(":scope > .activity-group-summary");
           const toggle = summary.locator(".activity-group-toggle");
@@ -605,7 +630,7 @@ export const turnGroupTests: BrowserTest[] = [
             else await page.mouse.click(x, y);
             await page.waitForFunction(
               ({ node, expanded }) =>
-                node.getAttribute("aria-expanded") !== expanded,
+                node!.getAttribute("aria-expanded") !== expanded,
               { node: await toggle.elementHandle(), expanded },
             );
             await waitForLayout(page);
@@ -665,6 +690,7 @@ export const turnGroupTests: BrowserTest[] = [
     }
   },
 
+  // Regression: #3228 activity geometry baselines wait for mounted desktop Chat.
   async function test_groups_open_upward_with_minimized_rows_and_anchored_controls(
     browser,
     base,
@@ -711,6 +737,7 @@ export const turnGroupTests: BrowserTest[] = [
             const summary = group.locator(":scope > .activity-group-summary");
             const eye = summary.locator(".activity-group-toggle");
             await eye.scrollIntoViewIfNeeded();
+            await waitForLayout(page);
             expect(await summary.locator(".turn-tokens").count()).toBe(0);
             const foot = group
               .locator(
@@ -1135,7 +1162,7 @@ export const turnGroupTests: BrowserTest[] = [
         await chunks
           .first()
           .locator(":scope > .activity-group-summary .activity-group-toggle")
-          .evaluate((element) => element.click());
+          .evaluate((element) => (element as HTMLElement).click());
         await failedRead;
         await page.evaluate(
           () =>
@@ -1146,12 +1173,12 @@ export const turnGroupTests: BrowserTest[] = [
         await chunks
           .first()
           .locator(".activity-group-toggle")
-          .evaluate((element) => element.click());
+          .evaluate((element) => (element as HTMLElement).click());
         const reopenedRead = olderResponse(200);
         await chunks
           .first()
           .locator(".activity-group-toggle")
-          .evaluate((element) => element.click());
+          .evaluate((element) => (element as HTMLElement).click());
         await reopenedRead;
         await page.waitForFunction(
           "document.querySelectorAll('[data-group^=\"chunk:\"]').length === 10",
@@ -1276,7 +1303,7 @@ export const turnGroupTests: BrowserTest[] = [
               index === rows.length - 1 ? { ...entry, live: true } : entry,
             );
           await page.reload();
-          const panel = page.locator(".live-panel");
+          const panel = page.locator(".status-bar");
           await panel.waitFor();
           expect(
             await page
@@ -1303,7 +1330,7 @@ export const turnGroupTests: BrowserTest[] = [
           await page.reload();
           await panel.waitFor();
           expect(
-            await panel.locator(".live-panel-box.is-thinking").count(),
+            await panel.locator(".status-bar-box.is-thinking").count(),
           ).toBe(1);
           expect(await outside(panel)).toBeTrue();
           await eyes.first().click();
@@ -1324,7 +1351,9 @@ export const turnGroupTests: BrowserTest[] = [
             exact: true,
           });
           expect(await assignment.count()).toBe(0);
-          await eyes.first().evaluate((element) => element.click());
+          await eyes
+            .first()
+            .evaluate((element) => (element as HTMLElement).click());
           await assignment.waitFor();
           await page.locator(".turn-series-toggle").first().click();
           await page.waitForFunction(

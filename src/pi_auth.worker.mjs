@@ -4,18 +4,20 @@
 // Register Recurse Anthropic OAuth so Settings refresh uses api.anthropic.com.
 // Failed refresh never leaks response bodies, regardless of PI_RECURSE.
 
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import readline from "node:readline";
+import { GEMINI_CREDENTIAL, OPENAI_CHOICE_MARKER, validCredential, validCredentials } from "./auth/index.ts";
 
-const EXPECTED_PI_VERSION = "1.5.0";
+const EXPECTED_PI_VERSION = "1.7.0";
 const ANTHROPIC_OAUTH_MODULE = new URL(
 	"./auth/anthropic_oauth.ts", import.meta.url).href;
 const MAX_INPUT_CHARS = 64 * 1024;
 // Login-owned routes include Muse's minted key; unknown IDs fail closed.
 const ALLOWED_PROVIDERS = new Set([
-	"anthropic", "openai-codex", "openai", "openrouter",
+	"anthropic", "openai-codex", "openai", "openrouter", "google",
 	"muse-code",
 ]);
 
@@ -49,7 +51,7 @@ function storageBackend(root) {
 
 function provider(value, extra) {
 	if (typeof value !== "string") throw new Error("invalid_input");
-	if (ALLOWED_PROVIDERS.has(value)) return value;
+	if (ALLOWED_PROVIDERS.has(value) || value === GEMINI_CREDENTIAL) return value;
 	
 	if (extra instanceof Set && extra.has(value)) return value;
 	throw new Error("invalid_input");
@@ -68,33 +70,6 @@ function extraProviders(request) {
 	return extra;
 }
 
-function validCredential(credential) {
-	if (credential === null || typeof credential !== "object"
-		|| Array.isArray(credential) || typeof credential.type !== "string") {
-		return false;
-	}
-	// Invariant: Fail closed on unusable selections: a partial credential must
-	// error rather than resolve, so ambient fallbacks can never override it.
-	if (credential.type === "oauth") {
-		return typeof credential.access === "string" && credential.access.length > 0
-			&& typeof credential.refresh === "string" && credential.refresh.length > 0
-			&& typeof credential.expires === "number" && Number.isFinite(credential.expires);
-	}
-	if (credential.type === "api_key") {
-		return (typeof credential.key === "string" && credential.key.length > 0)
-			|| (credential.env !== null && typeof credential.env === "object"
-				&& Object.keys(credential.env).length > 0);
-	}
-	return false;
-}
-
-function validCredentials(data) {
-	if (!data || typeof data !== "object" || Array.isArray(data)) {
-		return false;
-	}
-	return Object.values(data).every(validCredential);
-}
-
 function parseCredentials(current) {
 	let data;
 	try {
@@ -106,22 +81,42 @@ function parseCredentials(current) {
 	return data;
 }
 
+const isOpenAI = (id) => id === "openai" || id === "openai-codex";
+
 function mutate(FileAuthStorageBackend, authPath, remove, selected, onlyIfMissing = false) {
 	const backend = new FileAuthStorageBackend(authPath);
 	return backend.withLock((current) => {
 		const data = parseCredentials(current);
-		// Invariant: ChatGPT subscription and OpenAI API-key credentials are one
-		// mutually exclusive Settings route; never let ambient Codex import win a
-		// race with selecting the direct OpenAI route.
-		if (selected && onlyIfMissing && (
-			selected.provider in data
-			|| (selected.provider === "openai-codex" && "openai" in data)
-		)) {
+		if (selected && onlyIfMissing && selected.provider in data) {
 			return { result: false };
 		}
 		for (const id of remove) delete data[id];
 		if (selected) data[selected.provider] = selected.credential;
+		// Invariant: No key and no valid provider ID; Pi can preserve the marker.
+		if (isOpenAI(selected?.provider) || remove.some(isOpenAI)) {
+			data[OPENAI_CHOICE_MARKER] = { type: "api_key", env: { RECORDED: "1" } };
+		}
 		return { result: true, next: `${JSON.stringify(data, null, 2)}\n` };
+	});
+}
+
+// Releases before #3675 copied the Codex CLI sign-in into openai-codex and set
+// the OpenAI choice marker. Only a copy whose refresh token still matches the
+// CLI's is certainly that import; removing it and the marker hands ChatGPT back
+// to the live CLI sign-in. A saved OpenAI key would block the CLI, so keep both.
+function removeCodexCliImport(FileAuthStorageBackend, authPath, refreshSha256) {
+	const backend = new FileAuthStorageBackend(authPath);
+	return backend.withLock((current) => {
+		const data = parseCredentials(current);
+		const entry = data["openai-codex"];
+		if (entry?.type !== "oauth") return { result: "none" };
+		if (typeof entry.refresh !== "string") return { result: "unclassified" };
+		const digest = createHash("sha256").update(entry.refresh).digest("hex");
+		if (digest !== refreshSha256) return { result: "unclassified" };
+		if ("openai" in data) return { result: "kept_openai_key" };
+		delete data["openai-codex"];
+		delete data[OPENAI_CHOICE_MARKER];
+		return { result: "removed", next: `${JSON.stringify(data, null, 2)}\n` };
 	});
 }
 
@@ -153,10 +148,6 @@ function resolvedValue(auth) {
 		? /^Bearer\s+(.+)$/iu.exec(authorization)?.[1] : undefined;
 }
 
-function modelsPathFor(authPath) {
-	return resolve(dirname(authPath), "models.json");
-}
-
 function readStoredCredentialFrom(authPath, providerId) {
 	try {
 		return JSON.parse(readFileSync(authPath, "utf8"))?.[providerId];
@@ -165,17 +156,20 @@ function readStoredCredentialFrom(authPath, providerId) {
 	}
 }
 
-async function makeRuntime(imported, authPath) {
+// Only resolve_anthropic needs the package entry; importing it costs ~0.5 s,
+// which every Settings save and sign-out would otherwise pay.
+async function makeRuntime(entry, authPath) {
+	const imported = await import(pathToFileURL(entry).href);
+	if (imported.VERSION !== EXPECTED_PI_VERSION) {
+		throw new Error("package_mismatch");
+	}
 	if (typeof imported.ModelRuntime?.create !== "function"
 		|| typeof imported.readStoredCredential !== "function") {
 		throw new Error("package_mismatch");
 	}
-	// Invariant: Static catalogs only: the worker never refreshes model
-	// availability over the network, and getAuth still refreshes/persists OAuth
-	// through the normal request-auth path.
 	return imported.ModelRuntime.create({
 		authPath,
-		modelsPath: modelsPathFor(authPath),
+		modelsPath: null,
 		allowModelNetwork: false,
 		refreshOnCreate: false,
 	});
@@ -247,10 +241,7 @@ async function useRecurseAnthropicOAuth(runtime) {
 	await runtime.refresh({ allowNetwork: false });
 }
 
-async function main(request, root, imported, FileAuthStorageBackend) {
-	if (imported.VERSION !== EXPECTED_PI_VERSION) {
-		throw new Error("package_mismatch");
-	}
+async function main(request, root, entry, FileAuthStorageBackend) {
 	const authPath = process.env.RECURSE_PI_AUTH_PATH;
 	if (!authPath) throw new Error("invalid_input");
 	// Invariant: Pi writes auth.json in place and applies mode 0600 only when it
@@ -273,11 +264,11 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 			|| (request.update !== undefined && typeof request.update !== "boolean")) {
 			throw new Error("invalid_input");
 		}
-		const runtime = await makeRuntime(imported, authPath);
-		if (typeof runtime.refresh !== "function"
-			|| typeof runtime.getModels !== "function") {
-			throw new Error("package_mismatch");
-		}
+		const { durableModels, trustedModelCatalog } = await import("./agents/durable/models.ts");
+		const catalogErrors = [];
+		const catalogNotes = [];
+		const reserved = extraProviders(request);
+		const runtime = durableModels(dirname(authPath), (message, note) => { (note ? catalogNotes : catalogErrors).push(message); }, () => [...reserved]);
 		const errors = [];
 		if (request.update === true) {
 			const controller = new AbortController();
@@ -301,12 +292,14 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 		const levels = await thinkingLevelsReader(root);
 		let levelsUnavailable = levels.unavailable;
 		const models = [];
-		for (const id of ids) {
-			for (const model of runtime.getModels(id)) {
+		for (const id of new Set([...ids, ...reserved, ...runtime.getProviders().map((provider) => provider.id).filter((id) => !trustedModelCatalog(runtime).getProvider(id))])) {
+			const provider = runtime.getProvider(id);
+			for (const model of provider?.getModels() ?? []) {
 				if (typeof model?.id !== "string" || !model.id
 					|| !Number.isSafeInteger(model.contextWindow)
 					|| model.contextWindow <= 0) continue;
 				models.push({ provider: id, id: model.id,
+					...(!trustedModelCatalog(runtime).getProvider(id) ? { file_provider: true } : {}),
 					name: typeof model.name === "string" && model.name
 						? model.name : model.id,
 					context_window: model.contextWindow });
@@ -320,6 +313,8 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 			}
 		}
 		emit({ kind: "models", models, errors: errors.slice(0, 16),
+			...(catalogErrors.length ? { catalog_errors: catalogErrors } : {}),
+			...(catalogNotes.length ? { catalog_notes: catalogNotes } : {}),
 			...(levelsUnavailable
 				? { reasoning_levels_unavailable: levelsUnavailable } : {}) });
 		return;
@@ -349,6 +344,19 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 		emit({ kind: "complete" });
 		return;
 	}
+	if (request.action === "remove_codex_cli_import") {
+		if (typeof request.refresh_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(request.refresh_sha256)) {
+			throw new Error("invalid_input");
+		}
+		if (!existsSync(authPath)) {
+			emit({ kind: "complete", outcome: "none" });
+			return;
+		}
+		const outcome = removeCodexCliImport(
+			FileAuthStorageBackend, authPath, request.refresh_sha256);
+		emit({ kind: "complete", outcome });
+		return;
+	}
 	if (request.action !== "resolve_anthropic") throw new Error("invalid_input");
 	if (!existsSync(authPath)) {
 		emit({ kind: "credential", selected: false, changed: false });
@@ -372,7 +380,7 @@ async function main(request, root, imported, FileAuthStorageBackend) {
 		return;
 	}
 	if (!validCredential(before)) throw new Error("operation_failed");
-	const runtime = await makeRuntime(imported, authPath);
+	const runtime = await makeRuntime(entry, authPath);
 	await useRecurseAnthropicOAuth(runtime);
 	const auth = await runtime.getAuth("anthropic");
 	const value = resolvedValue(auth);
@@ -402,12 +410,12 @@ try {
 	}
 	const root = process.env.RECURSE_PI_PACKAGE_ROOT;
 	if (!root) throw new Error("package_unavailable");
-	const imported = await import(pathToFileURL(packageEntry()).href);
+	const entry = packageEntry();
 	const storage = await import(pathToFileURL(storageBackend(root)).href);
 	if (typeof storage.FileAuthStorageBackend !== "function") {
 		throw new Error("package_mismatch");
 	}
-	await main(request, root, imported, storage.FileAuthStorageBackend);
+	await main(request, root, entry, storage.FileAuthStorageBackend);
 } catch (error) {
 	const safe = new Set(["invalid_input", "package_unavailable", "package_mismatch"]);
 	const reason = error instanceof Error && safe.has(error.message)

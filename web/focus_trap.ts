@@ -9,19 +9,14 @@ const FOCUSABLE = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
-function visibleFocusable(container: HTMLElement): HTMLElement[] {
+export function visibleFocusable(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
     (element) =>
       !element.hidden &&
       !element.closest("[inert]") &&
-      element.getClientRects().length > 0,
+      element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility !== "hidden",
   );
-}
-
-export function focusFirst(container: HTMLElement): HTMLElement | null {
-  const first = visibleFocusable(container)[0] || null;
-  (first || container).focus();
-  return first;
 }
 
 export function installFocusTrap(

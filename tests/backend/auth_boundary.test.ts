@@ -9,7 +9,24 @@ import { loopbackAudience } from "../../src/web/route_audience";
 import { appWorld, PASSWORD } from "./web_app_support";
 import audiences from "./fixtures/loopback_routes.json";
 
-const PUBLIC = new Set(["POST /login"]);
+const PUBLIC = new Map([
+  ["POST /login", 401],
+  ["GET /app-icon", 404],
+  ["HEAD /app-icon", 404],
+  ["GET /manifest.webmanifest", 200],
+  ["HEAD /manifest.webmanifest", 200],
+  ...[
+    "app-icon-192.png",
+    "app-icon-512.png",
+    "app-icon-maskable-192.png",
+    "app-icon-maskable-512.png",
+    "app-icon.svg",
+    "apple-touch-icon.png",
+    "favicon-32.png",
+    "favicon-dark-32.png",
+    "favicon.svg",
+  ].map((name) => [`HEAD /static/brand/${name}`, 200] as const),
+]);
 const MUTATING = new Set(["POST", "PUT", "DELETE", "PATCH"]);
 
 let root = "";
@@ -148,6 +165,14 @@ test("loopback audiences classify every registered route and restrict scripts", 
   ).not.toBe(403);
   expect(
     (
+      await fetch(`${running.url}/api/conversations/abc123/unread`, {
+        method: "POST",
+        headers: { cookie, "x-recurse-agent": "abc123" },
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
       await fetch(`${running.url}/api/late-route`, {
         method: "POST",
         headers: { ...baseHeaders, "x-recurse-bundled-tool": "subagent" },
@@ -197,8 +222,8 @@ test("every route without a credential is refused, except PUBLIC", async () => {
       });
       const text = await response.text();
       if (PUBLIC.has(key)) {
-        expect([key, response.status]).toEqual([key, 401]);
-        expect(text).toContain("Wrong password");
+        expect([key, response.status]).toEqual([key, PUBLIC.get(key)!]);
+        if (key === "POST /login") expect(text).toContain("Wrong password");
         continue;
       }
       expect(text).not.toContain("Wrong password");

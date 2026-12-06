@@ -2,24 +2,28 @@
 // Fragments never reach HTTP and remain separate from generation query keys.
 // sidebar.ts wires history; conversation.ts chooses the boot view.
 
-import { parseConversationId } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 
-export const AGENT_LINK_KEY = "agent";
-export const TREE_LINK_KEY = "trees";
+const AGENT_LINK_KEY = "agent";
+const TREE_LINK_KEY = "trees";
 
 // Bounds id shape before DOM/path use; callers decide whether ids may open.
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 // Rejects oversized fragments before parsing; they are not recognized links.
 const MAX_FRAGMENT_LENGTH = 512;
+const VERSION_PARAMETER_LENGTH = 49; // &version= followed by a full SHA
+const PAGE_PARAMETER_LENGTH = 5 + 3 * 240;
 const MAX_SHARED_FRAGMENT_LENGTH = 8192;
 
 function fragmentTooLong(raw: string): boolean {
-  return (
-    raw.length >
-    (raw.startsWith("trees=")
-      ? MAX_SHARED_FRAGMENT_LENGTH
-      : MAX_FRAGMENT_LENGTH)
-  );
+  if (raw.length <= MAX_FRAGMENT_LENGTH) return false;
+  if (raw.startsWith("trees=")) return raw.length > MAX_SHARED_FRAGMENT_LENGTH;
+  if (!/(^|&)artifact=/.test(raw)) return true;
+  const pageLength = /(^|&)page=/.test(raw) ? PAGE_PARAMETER_LENGTH : 0;
+  const versionLength = /(^|&)version=/.test(raw)
+    ? VERSION_PARAMETER_LENGTH
+    : 0;
+  return raw.length > MAX_FRAGMENT_LENGTH + pageLength + versionLength;
 }
 
 function validAgentId(id: string): boolean {
@@ -47,7 +51,40 @@ export function treeLinkUrl(href: string, roots: string[]): string {
   return url.href;
 }
 
-export interface AgentLinkRead {
+/** Opens an Artifact in its owning conversation, optionally at a published version. */
+export function artifactLinkUrl(
+  href: string,
+  agent: string,
+  artifact: string,
+  page: string | null = null,
+  section: string | null = null,
+  version: string | null = null,
+): string {
+  const url = new URL(href);
+  const params = new URLSearchParams({ agent });
+  setArtifactTarget(params, artifact, page, section, version);
+  url.hash = params.toString();
+  return url.href;
+}
+
+/** Replace the Artifact address without disturbing other fragment parameters. */
+export function setArtifactTarget(
+  params: URLSearchParams,
+  artifact: string,
+  page: string | null,
+  section: string | null,
+  version: string | null,
+): void {
+  params.set("artifact", artifact);
+  if (page) params.set("page", page);
+  else params.delete("page");
+  if (section !== null) params.set("section", section);
+  else params.delete("section");
+  if (version !== null) params.set("version", version);
+  else params.delete("version");
+}
+
+interface AgentLinkRead {
   /** Whether the fragment carries an `agent` parameter at all. */
   present: boolean;
   /** The valid id it carries, or null when absent or rejected. */
@@ -79,7 +116,9 @@ export function agentLinkUrl(
   const params = new URLSearchParams(
     url.hash.startsWith("#") ? url.hash.slice(1) : url.hash,
   );
-  if (!keepArtifact) params.delete("artifact");
+  if (!keepArtifact)
+    for (const key of ["artifact", "page", "section", "version"])
+      params.delete(key);
   if (agent && validAgentId(agent)) params.set(AGENT_LINK_KEY, agent);
   else params.delete(AGENT_LINK_KEY);
   const fragment = params.toString();
@@ -102,7 +141,10 @@ export function readHistoryView(
     ?.recurseView;
   if (stamped && typeof stamped === "object") {
     const { agent, draft } = stamped as { agent?: unknown; draft?: unknown };
-    if (typeof agent === "string" && validAgentId(agent))
+    if (
+      typeof agent === "string" &&
+      (validAgentId(agent) || (agent === "" && draft === true))
+    )
       return { agent, draft: draft === true };
   }
   return { agent: readAgentLink(hash).id || "", draft: false };
@@ -122,7 +164,7 @@ export function historyDisposition(
     : "push";
 }
 
-export interface BootSelection {
+interface BootSelection {
   /** The agent to open, or null to stay on the default view. */
   select: string | null;
   /** The link named an agent this reader cannot be shown. */

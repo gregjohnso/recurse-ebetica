@@ -1,542 +1,934 @@
-// Desktop docking for the chat and side panels, built on dockview, which owns
-// tabs, close buttons, drag and drop, split sizing and serialization. This
-// adapts it: panels show elements panes.ts supplies, moved keeping focus and
-// scroll; layouts save and restore per conversation. Phones never load it.
+// Desktop dockview adapter: content moves preserve focus, editing selection and scroll.
+// Focus skips synthetic tabs and wrappers. Pointer drags stay in their source until release or interruption.
+// Active tab close selects and focuses the right neighbour, then the left, then a surviving window or the usual fallback.
+// Inactive tab close keeps selection and keyboard focus. Bulk and phone closes keep their existing rules.
 import {
   createDockview,
-  type DockviewApi,
+  themeAbyssSpaced,
   type IDockviewPanel,
   type SerializedDockview,
-  themeAbyssSpaced,
 } from "dockview";
-import { MAX_DOCK_SPOTS } from "./layout.js";
-
-export type DockLayout = SerializedDockview;
-
-export type DockSpot = {
-  /** The panel whose window a closed panel last sat beside or within. */
-  ref: string;
-  direction: "left" | "right" | "above" | "below" | "within";
-  /** Its tab position, for `within`. */
-  index?: number;
-  /** Its window's width (left/right) or height (above/below), in pixels. */
-  size?: number;
-};
-export type DockSpots = Record<string, DockSpot>;
+import { createWindowCommands } from "./commands.js";
+import { captureSelectionDraftRange } from "../comments/selection-draft/index.js";
+import type { FileTabDescriptor } from "../panes/file-tabs.js";
 
 export interface DockPanelSpec {
   id: string;
   title: string;
-  tooltip?: string;
-  /** Its content stays in the page while layouts are swapped. */
-  keep?: boolean;
+  icon: string;
+  file?: FileTabDescriptor;
 }
 
-export interface DockPlacement {
-  /** Add without making it the visible tab of its group. */
-  background?: boolean;
-  /** Join the group showing this panel, as a new tab. */
-  withPanel?: string;
-  /** Open in a new window to the right of this panel's group instead. */
-  rightOf?: string;
+export interface DockPlace {
+  before: SerializedDockview;
+  after: string;
 }
+
+/** Which tabs share which windows in which splits, ignoring sizes. */
+const arrangement = (layout: SerializedDockview): string =>
+  JSON.stringify([layout.grid.orientation, layout.grid.root], (key, value) =>
+    key === "size" || key === "activeView" ? undefined : value,
+  );
+
+type GridNode =
+  | { type: "branch"; data: GridNode[] }
+  | {
+      type: "leaf";
+      data: { id: string; views: string[]; activeView?: string };
+    };
 
 export interface DockCallbacks {
-  /** The element panel `id` shows; called when dockview creates the panel. */
   element(id: string): HTMLElement | null;
-  /** The user closed panel `id` from its tab. */
-  closed(id: string): void;
-  /** Which panels are visible changed. */
+  action(id: string): HTMLElement | null;
+  closed(id: string, restoreFocus?: boolean): boolean;
+  focus(id: string): void;
+  keyboardFocus(id: string): void;
+  moved(): void;
   changed(): void;
-  /** SVG markup shown before panel `id`'s tab title. */
-  icon(id: string): string;
+  arranged(): void;
+  fullscreen(id: string): void;
+  leaveFullscreen(): void;
+  shown(id: string): void;
 }
 
-export interface DockHost {
-  show(spec: DockPanelSpec, placement?: DockPlacement): void;
-  remove(id: string): void;
-  has(id: string): boolean;
-  visible(id: string): boolean;
-  ids(): string[];
-  /** The most recently active panel that passes `test`. */
-  lastActive(test: (id: string) => boolean): string | undefined;
-  /** The active panel of the right-most (then top-most) window. */
-  rightmost(): string | undefined;
-  save(): DockLayout;
-  /** Where each panel closed this visit last sat, for reopening there. */
-  spots(): DockSpots;
-  restore(layout: DockLayout | null, spots?: DockSpots): void;
-  dispose(): void;
+function captureFocus(root: HTMLElement): () => void {
+  const active = document.activeElement;
+  const focused =
+    active instanceof HTMLElement && root.contains(active) ? active : null;
+  const field =
+    focused instanceof HTMLTextAreaElement ||
+    focused instanceof HTMLInputElement
+      ? focused
+      : null;
+  const caret = field
+    ? ([
+        field.selectionStart,
+        field.selectionEnd,
+        field.selectionDirection,
+      ] as const)
+    : null;
+  return () => {
+    if (focused && document.activeElement !== focused)
+      focused.focus({ preventScroll: true });
+    if (field && caret && caret[0] !== null)
+      field.setSelectionRange(caret[0], caret[1], caret[2] ?? undefined);
+  };
 }
 
-type DockGroup = DockviewApi["groups"][number];
-
-/** The windows touching `gone` on each side: [before, after, vertical]. It
- * was stacked in a column when a window of exactly its width sits above or
- * below it; otherwise its neighbours are the windows to its left and right. */
-function adjacent(
-  gone: DOMRect,
-  sizes: Map<DockGroup, DOMRect>,
-  removed: DockGroup,
-  gap: number,
-): [DockGroup[], DockGroup[], boolean] {
-  const near = (a: number, b: number) => Math.abs(a - b) < 2;
-  const meets = (end: number, start: number) => near(start - end, gap);
-  const rects = [...sizes].filter(([group]) => group !== removed);
-  const touching = (test: (rect: DOMRect) => boolean) =>
-    rects.filter(([, rect]) => test(rect)).map(([group]) => group);
-  const column = (rect: DOMRect) =>
-    near(rect.left, gone.left) && near(rect.right, gone.right);
-  const row = (rect: DOMRect) =>
-    rect.top < gone.bottom - 1 && rect.bottom > gone.top + 1;
-  const above = touching((r) => meets(r.bottom, gone.top) && column(r));
-  const below = touching((r) => meets(gone.bottom, r.top) && column(r));
-  if (above.length || below.length) return [above, below, true];
-  return [
-    touching((r) => meets(r.right, gone.left) && row(r)),
-    touching((r) => meets(gone.right, r.left) && row(r)),
-    false,
-  ];
-}
-
-/** The gutter between windows (style.css's --dock-gutter), in pixels. */
-function gutterPx(container: HTMLElement): number {
-  const probe = document.createElement("div");
-  probe.style.cssText = "position:absolute;width:var(--dock-gutter)";
-  container.append(probe);
-  const width = probe.getBoundingClientRect().width;
-  probe.remove();
-  return width;
-}
-
-/** Move `child` into `parent`, keeping its focus, caret and scroll offsets. */
-function adopt(parent: HTMLElement, child: HTMLElement): void {
+/** Move connected content without resetting its editor or frame. */
+export function adopt(
+  parent: HTMLElement,
+  child: HTMLElement,
+  next: Node | null = null,
+): void {
   if (child.parentElement === parent) return;
   const scrollers = [child, ...child.querySelectorAll<HTMLElement>("*")]
     .filter((element) => element.scrollTop || element.scrollLeft)
     .map(
       (element) => [element, element.scrollTop, element.scrollLeft] as const,
     );
-  const active = document.activeElement;
-  const focused =
-    active instanceof HTMLElement && child.contains(active) ? active : null;
-  const field =
-    focused instanceof HTMLTextAreaElement ||
-    focused instanceof HTMLInputElement
-      ? focused
-      : null;
-  const caret = field ? [field.selectionStart, field.selectionEnd] : null;
-  const move = (parent as { moveBefore?: (node: Node, next: null) => void })
-    .moveBefore;
+  const restoreFocus = captureFocus(child);
+  const restoreDraftRange = captureSelectionDraftRange(child);
   try {
+    const move = (
+      parent as { moveBefore?: (node: Node, next: Node | null) => void }
+    ).moveBefore;
     if (!move || !child.isConnected || !parent.isConnected) throw Error();
-    move.call(parent, child, null);
+    move.call(parent, child, next);
   } catch {
-    parent.append(child);
+    parent.insertBefore(child, next);
   }
+  restoreDraftRange?.();
   for (const [element, top, left] of scrollers) {
     element.scrollTop = top;
     element.scrollLeft = left;
   }
-  if (focused && document.activeElement !== focused) {
-    focused.focus({ preventScroll: true });
-    if (field && caret && caret[0] !== null)
-      field.setSelectionRange(caret[0], caret[1]);
-  }
+  restoreFocus();
 }
 
-/** Where `panel` sits now, relative to a tab or window that would stay. */
-function spotOf(
-  panel: IDockviewPanel,
-  groups: readonly DockGroup[],
-  gap: number,
-): DockSpot | undefined {
-  const group = panel.group;
-  const tabs = group.panels;
-  if (tabs.length > 1) {
-    const index = tabs.indexOf(panel);
-    const ref = (tabs[index - 1] ?? tabs[index + 1])!;
-    return { ref: ref.id, direction: "within", index };
-  }
-  const box = group.element.getBoundingClientRect();
-  const near = (a: number, b: number) => Math.abs(a - b) < 2;
-  const overlap = (a0: number, a1: number, b0: number, b1: number) =>
-    Math.min(a1, b1) - Math.max(a0, b0);
-  let best: { spot: DockSpot; shared: number } | undefined;
-  for (const other of groups) {
-    const ref = other.activePanel?.id;
-    if (other === group || !ref) continue;
-    const r = other.element.getBoundingClientRect();
-    const across = overlap(r.top, r.bottom, box.top, box.bottom);
-    const along = overlap(r.left, r.right, box.left, box.right);
-    const sides: [boolean, DockSpot["direction"], number, number][] = [
-      [near(r.right + gap, box.left), "right", across, box.width],
-      [near(box.right + gap, r.left), "left", across, box.width],
-      [near(r.bottom + gap, box.top), "below", along, box.height],
-      [near(box.bottom + gap, r.top), "above", along, box.height],
-    ];
-    for (const [touches, direction, shared, size] of sides)
-      if (touches && shared > 1 && (!best || shared > best.shared))
-        best = { spot: { ref, direction, size: Math.round(size) }, shared };
-  }
-  return best?.spot;
-}
-
-let styles: Promise<void> | null = null;
-/** Load dockview's stylesheet; the dock is built once it applies. */
+/** Apply the separately published styles before laying out the chat. */
 export function loadDockStyles(): Promise<void> {
-  styles ??= new Promise((resolve) => {
-    const link = document.createElement("link");
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById(
+      "dockview-css",
+    ) as HTMLLinkElement | null;
+    if (existing?.sheet) return resolve();
+    const link = existing || document.createElement("link");
     link.id = "dockview-css";
     link.rel = "stylesheet";
-    link.href = "/static/dockview.css";
-    link.onload = link.onerror = () => resolve();
-    document.head.append(link);
+    const version = document.body.dataset.version;
+    link.href = version
+      ? `/static/dockview.css?v=${encodeURIComponent(version)}`
+      : "/static/dockview.css";
+    link.onload = () => resolve();
+    link.onerror = () => {
+      link.remove();
+      reject(new Error("Window styles could not load"));
+    };
+    if (!existing) document.head.append(link);
   });
-  return styles;
 }
 
 export function createDockHost(
   container: HTMLElement,
   callbacks: DockCallbacks,
-): DockHost {
-  let quiet = 0;
-  // Invariant: Spots are noted for open panels as the layout changes, and
-  // kept for a panel once it closes, so reopening it returns it there.
-  let spots = new Map<string, DockSpot>();
-  const live = new Map<string, DockSpot>();
-  const remember = (id: string, spot: DockSpot): void => {
-    spots.delete(id);
-    spots.set(id, spot);
-    for (const old of spots.keys())
-      if (spots.size > MAX_DOCK_SPOTS) spots.delete(old);
-  };
-  const tooltips = new Map<string, string>();
-  const kept = new Set<string>();
+) {
+  let quiet = false;
   let recent: string[] = [];
-  // Invariant: Content is placed once dockview has put a panel in the page,
-  // so moves keep focus and scroll; kept content parks in the page meanwhile.
+  let held: HTMLElement | null = null;
+  const specs = new Map<string, DockPanelSpec>();
+  let commands: ReturnType<typeof createWindowCommands>;
+  let restoring = false;
+  let parking: HTMLElement | null = null;
+  const refocus = (): void => {
+    const element = held;
+    held = null;
+    if (element?.isConnected) element.focus({ preventScroll: true });
+  };
+  const actionViews = new Map<HTMLElement, () => void>();
+  const actionOrigins = new Map<
+    HTMLElement,
+    { parent: HTMLElement; next: Node | null }
+  >();
+  const restoreAction = (action: HTMLElement): void => {
+    const origin = actionOrigins.get(action);
+    if (!origin) return;
+    actionOrigins.delete(action);
+    adopt(
+      origin.parent,
+      action,
+      origin.next?.parentNode === origin.parent ? origin.next : null,
+    );
+  };
+  const tabLayouts = new WeakMap<
+    HTMLElement,
+    { width: number; extent: number; active: HTMLElement }
+  >();
+  const resizeTabs = (): void => {
+    for (const group of api.groups) {
+      const strip =
+        group.element.querySelector<HTMLElement>(".dv-tabs-container");
+      if (!strip) continue;
+      strip.classList.remove("dock-compact");
+      const width = strip.clientWidth;
+      const extent = strip.scrollWidth;
+      strip.classList.toggle("dock-compact", extent > width);
+      const active = strip.querySelector<HTMLElement>(".dv-active-tab");
+      if (!active) continue;
+      const prior = tabLayouts.get(strip);
+      if (
+        prior?.width === width &&
+        prior.extent === extent &&
+        prior.active === active
+      )
+        continue;
+      tabLayouts.set(strip, { width, extent, active });
+      const bounds = strip.getBoundingClientRect();
+      const title = active.querySelector<HTMLElement>(
+        ".dv-default-tab-content",
+      )!;
+      const tab = (
+        active.offsetWidth > strip.clientWidth ? title : active
+      ).getBoundingClientRect();
+      if (tab.width > bounds.width || tab.left < bounds.left)
+        strip.scrollLeft += tab.left - bounds.left;
+      else if (tab.right > bounds.right)
+        strip.scrollLeft += tab.right - bounds.right;
+    }
+  };
+  const refreshActions = (): void => {
+    for (const refresh of actionViews.values()) refresh();
+    resizeTabs();
+  };
   const pending = new Map<HTMLElement, string>();
   let placing = 0;
   let waited = 0;
   const place = (): void => {
+    if (restoring) return;
+    let waitingForBounds = false;
     for (const [element, id] of pending) {
       if (!element.isConnected) continue;
-      // Invariant: Kept content (the chat) moves once its panel is laid out,
-      // so it never shows squeezed; a panel that stays hidden gets it anyway.
-      if (kept.has(id) && !element.getBoundingClientRect().width && waited < 30)
-        continue;
-      pending.delete(element);
       const content = callbacks.element(id);
-      if (content) adopt(element, content);
+      if (!content) continue;
+      const visible =
+        element.getBoundingClientRect().width > 0 &&
+        getComputedStyle(element).visibility !== "hidden";
+      if (
+        (id === "chat" || api.getPanel(id)?.api.isVisible) &&
+        !visible &&
+        waited < 30
+      ) {
+        waitingForBounds = true;
+        continue;
+      }
+      element.querySelector(":scope > .dock-loading")?.remove();
+      adopt(element, content);
+      pending.delete(element);
+      if (visible) callbacks.shown(id);
     }
-    if (!pending.size) waited = 0;
-    else if (!placing)
+    refreshActions();
+    if (!pending.size) {
+      waited = 0;
+      if (!parking?.childElementCount) {
+        parking?.remove();
+        parking = null;
+      }
+    } else if (waitingForBounds && !placing)
       placing = requestAnimationFrame(() => {
         placing = 0;
         waited++;
         place();
       });
   };
-  const parking = document.createElement("div");
-  parking.className = "dock-parking";
-  container.after(parking);
-  const gutter = (): number => gutterPx(container);
   const api = createDockview(container, {
-    theme: {
-      ...themeAbyssSpaced,
-      gap: 0,
-      dndOverlayBorder: "1px solid var(--dv-drag-over-border-color)",
-    },
+    theme: { ...themeAbyssSpaced, gap: 0 },
     disableFloatingGroups: true,
     defaultRenderer: "always",
+    scrollbars: "native",
+    createRightHeaderActionComponent: (group) => {
+      const element = document.createElement("div");
+      element.className = "dock-window-actions";
+      const hint = document.createElement("span");
+      hint.className = "dock-opening-hint";
+      element.append(hint);
+      let current: HTMLElement | null = null;
+      const refresh = (): void => {
+        hint.textContent = commands?.hint(group.id) || "";
+        hint.hidden = !hint.textContent;
+        const id = group.activePanel?.id;
+        const next = id ? callbacks.action(id) : null;
+        element.dataset.dockPanel = id || "";
+        if (current === next) return;
+        if (current?.parentElement === element) restoreAction(current);
+        current = next;
+        if (next) {
+          if (!actionOrigins.has(next) && next.parentElement)
+            actionOrigins.set(next, {
+              parent: next.parentElement,
+              next: next.nextSibling,
+            });
+          adopt(element, next);
+        }
+      };
+      const changed = group.api.onDidActivePanelChange(refreshActions);
+      return {
+        element,
+        init: () => {
+          actionViews.set(element, refresh);
+          refresh();
+        },
+        dispose: () => {
+          changed.dispose();
+          actionViews.delete(element);
+          if (current?.parentElement === element) restoreAction(current);
+        },
+      };
+    },
     createComponent: () => {
       const element = document.createElement("div");
       element.className = "dock-panel";
       return {
         element,
         init: (parameters) => {
-          pending.set(element, parameters.api.id);
+          const id = parameters.api.id;
+          element.dataset.dockPanel = id;
+          if (id !== "chat" && !callbacks.element(id)) {
+            const loading = document.createElement("div");
+            loading.className = "dock-loading";
+            loading.setAttribute("role", "status");
+            loading.textContent = id.startsWith("file:")
+              ? "Loading file…"
+              : "Loading pane…";
+            element.append(loading);
+          }
+          pending.set(element, id);
           place();
         },
       };
     },
+    createTabComponent: () => {
+      const element = document.createElement("div");
+      element.className = "dv-default-tab";
+      return {
+        element,
+        init: ({ api: panel }) => {
+          element.dataset.dockPanel = panel.id;
+          const title = document.createElement("span");
+          title.className = "dv-default-tab-content";
+          const close = document.createElement("button");
+          close.className = "dv-default-tab-action";
+          close.type = "button";
+          close.addEventListener("pointerdown", (event) =>
+            event.stopPropagation(),
+          );
+          close.addEventListener("mousedown", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          });
+          close.addEventListener("click", (event) => {
+            event.stopPropagation();
+            closeTab(panel.id);
+          });
+          element.append(title, close);
+        },
+      };
+    },
   });
-  // Invariant: The grid follows its container in the same frame, so tab
-  // strips and panel contents never show different sizes.
-  const sizer = new ResizeObserver(() =>
-    api.layout(container.clientWidth, container.clientHeight, true),
-  );
-  sizer.observe(container);
+  const layout = (): void => {
+    api.layout(container.clientWidth, container.clientHeight, true);
+    place();
+  };
+  const sizer = new ResizeObserver(layout);
+  sizer.observe(container, { box: "content-box" });
+  const tabElement = (panel: IDockviewPanel): HTMLElement =>
+    panel.view.tab.element.closest<HTMLElement>(".dv-tab") ||
+    panel.view.tab.element;
+  const closeTab = (
+    id: string,
+    close: (restoreFocus: boolean) => boolean = (restoreFocus) =>
+      callbacks.closed(id, restoreFocus),
+  ): boolean | undefined => {
+    const panel = api.getPanel(id);
+    if (!panel) return;
+    const group = panel.group;
+    if (group.activePanel !== panel) {
+      const hadFocus = tabElement(panel).contains(document.activeElement);
+      const closed = close(false);
+      if (closed && hadFocus && api.activePanel)
+        callbacks.keyboardFocus(api.activePanel.id);
+      return closed;
+    }
+    const index = group.panels.indexOf(panel);
+    const neighbour = group.panels[index + 1] ?? group.panels[index - 1];
+    const lastTab = api.panels.length === 1;
+    if (!close(lastTab)) return false;
+    const next =
+      (neighbour && api.getPanel(neighbour.id)) ??
+      api.activePanel ??
+      api.panels[0];
+    if (next) {
+      const changed = api.activePanel !== next;
+      next.api.setActive();
+      callbacks.keyboardFocus(next.id);
+      if (changed) callbacks.arranged();
+    }
+    return true;
+  };
   const label = (panel: IDockviewPanel): void => {
-    const tooltip = tooltips.get(panel.id);
-    if (tooltip) panel.view.tab.element.title = tooltip;
-    const strip = panel.view.tab.element;
-    const tab = strip.matches(".dv-default-tab")
-      ? strip
-      : strip.querySelector(".dv-default-tab");
-    if (tab && !tab.querySelector(".dock-tab-icon")) {
-      const icon = document.createElement("span");
-      icon.className = "dock-tab-icon";
-      icon.dataset.ext = /\.([a-z0-9]+)$/i.exec(panel.id)?.[1]?.toLowerCase();
-      icon.innerHTML = callbacks.icon(panel.id);
-      tab.prepend(icon);
+    const tab = tabElement(panel);
+    tab.dataset.dockPanel = panel.id;
+    const title = panel.title || panel.id;
+    tab.setAttribute("aria-label", title);
+    tab.removeAttribute("tabindex");
+    const renderer = panel.view.tab.element;
+    const content = renderer.matches(".dv-default-tab")
+      ? renderer
+      : renderer.querySelector(".dv-default-tab");
+    if (content) {
+      content.setAttribute("title", title);
+      content.querySelector(".dv-default-tab-content")!.textContent = title;
+      content
+        .querySelector(".dv-default-tab-action")!
+        .setAttribute("aria-label", `Close ${title}`);
+      if (!content.querySelector(".dock-tab-icon")) {
+        const icon = document.createElement("span");
+        icon.className = "dock-tab-icon";
+        icon.innerHTML = specs.get(panel.id)?.icon || "";
+        content.prepend(icon);
+      }
     }
     place();
   };
   api.onDidAddPanel(label);
-  const note = (): void => {
-    const gap = gutter();
-    for (const panel of api.panels) {
-      const spot = spotOf(panel, api.groups, gap);
-      if (spot) live.set(panel.id, spot);
-    }
-  };
+  api.onDidLayoutChange(() => {
+    refreshActions();
+    if (!quiet && !restoring) callbacks.changed();
+  });
+  api.onDidMutateLayout(({ origin }) => {
+    if (origin === "user" && !quiet && !restoring) callbacks.arranged();
+  });
+  api.onDidMovePanel(({ panel }) => {
+    if (panel) label(panel);
+    place();
+    refocus();
+    callbacks.moved();
+  });
   api.onDidRemovePanel((panel) => {
-    const spot = live.get(panel.id);
-    live.delete(panel.id);
-    if (spot && !quiet) remember(panel.id, spot);
-    tooltips.delete(panel.id);
     recent = recent.filter((id) => id !== panel.id);
     for (const [element, id] of pending)
       if (id === panel.id) pending.delete(element);
-    if (!quiet) callbacks.closed(panel.id);
+    if (!quiet) {
+      specs.delete(panel.id);
+      commands.removed();
+      callbacks.closed(panel.id);
+    }
   });
-  // Invariant: Dragging a tab must not take focus from the panel that had
-  // it (the composer keeps its caret and draft while the chat moves).
-  let held: HTMLElement | null = null;
+  // Invariant: Dockview may recreate wrappers during dragging. None become a
+  // keyboard stop or take focus from the content they wrap.
+  const stripFocus = (): void => {
+    for (const element of container.querySelectorAll<HTMLElement>("[tabindex]"))
+      if (
+        !element.closest(".dock-panel") &&
+        !parking?.contains(element) &&
+        !element.matches("button")
+      )
+        element.removeAttribute("tabindex");
+  };
+  const observer = new MutationObserver(stripFocus);
+  observer.observe(container, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["tabindex"],
+  });
+  const panelAt = (target: Element): IDockviewPanel | undefined => {
+    const tab =
+      target.closest<HTMLElement>("[data-dock-panel]") ||
+      target
+        .closest(".dv-render-overlay")
+        ?.querySelector<HTMLElement>("[data-dock-panel]");
+    if (tab) return api.getPanel(tab.dataset.dockPanel!);
+    const group = api.groups.find((group) => group.element.contains(target));
+    return group?.activePanel;
+  };
+  const gestures = new AbortController();
+  let selectionScope: Element | null = null;
+  let selectionEvents: AbortController | null = null;
+  const finishSelection = (): void => {
+    selectionEvents?.abort();
+    selectionEvents = null;
+    const scope = selectionScope;
+    const selection = document.getSelection();
+    if (
+      scope?.isConnected &&
+      selection?.rangeCount === 1 &&
+      !selection.isCollapsed &&
+      selection.getRangeAt(0).intersectsNode(scope)
+    ) {
+      const range = selection.getRangeAt(0).cloneRange();
+      const backward =
+        selection.anchorNode === range.endContainer &&
+        selection.anchorOffset === range.endOffset;
+      const bounds = document.createRange();
+      bounds.selectNodeContents(scope);
+      let clipped = false;
+      if (range.compareBoundaryPoints(Range.START_TO_START, bounds) < 0) {
+        range.setStart(bounds.startContainer, bounds.startOffset);
+        clipped = true;
+      }
+      if (range.compareBoundaryPoints(Range.END_TO_END, bounds) > 0) {
+        range.setEnd(bounds.endContainer, bounds.endOffset);
+        clipped = true;
+      }
+      if (clipped)
+        selection.setBaseAndExtent(
+          backward ? range.endContainer : range.startContainer,
+          backward ? range.endOffset : range.startOffset,
+          backward ? range.startContainer : range.endContainer,
+          backward ? range.startOffset : range.endOffset,
+        );
+    }
+    scope?.classList.remove("dock-selection-scope");
+    selectionScope = null;
+    document.body.classList.remove("dock-selection-scoped");
+  };
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      finishSelection();
+      const target = event.target as Element;
+      if (target.closest("input, textarea, [contenteditable]")) return;
+      selectionScope = target.closest(".dock-panel, #sidebar");
+      if (!selectionScope) return;
+      selectionScope.classList.add("dock-selection-scope");
+      document.body.classList.add("dock-selection-scoped");
+      selectionEvents = new AbortController();
+      const options = { capture: true, signal: selectionEvents.signal };
+      for (const type of ["pointerup", "pointercancel"])
+        window.addEventListener(
+          type,
+          (release) => {
+            if ((release as PointerEvent).pointerId === event.pointerId)
+              finishSelection();
+          },
+          options,
+        );
+      for (const type of [
+        "pointermove",
+        "pointerover",
+        "pointerout",
+        "mousemove",
+        "mouseover",
+        "mouseout",
+        "mouseenter",
+        "mouseleave",
+        "mouseup",
+      ])
+        window.addEventListener(
+          type,
+          (move) => {
+            if ((move as MouseEvent).buttons === 0) finishSelection();
+          },
+          options,
+        );
+      for (const type of ["contextmenu", "dragstart", "dragend", "keydown"])
+        window.addEventListener(type, finishSelection, options);
+      document.addEventListener("visibilitychange", finishSelection, options);
+      window.addEventListener("blur", finishSelection, {
+        signal: selectionEvents.signal,
+      });
+    },
+    { capture: true, signal: gestures.signal },
+  );
+  let resizeFrom: { x: number; y: number; layout: string } | null = null;
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      const target = event.target as Element;
+      if (container.contains(target) && target.closest(".dv-sash"))
+        resizeFrom = {
+          x: event.clientX,
+          y: event.clientY,
+          layout: JSON.stringify(api.toJSON()),
+        };
+    },
+    { capture: true, signal: gestures.signal },
+  );
+  window.addEventListener(
+    "pointerup",
+    (event) => {
+      const start = resizeFrom;
+      resizeFrom = null;
+      if (!start || (start.x === event.clientX && start.y === event.clientY))
+        return;
+      queueMicrotask(() => {
+        if (
+          container.isConnected &&
+          start.layout !== JSON.stringify(api.toJSON())
+        )
+          callbacks.arranged();
+      });
+    },
+    { capture: true, signal: gestures.signal },
+  );
+  window.addEventListener(
+    "pointercancel",
+    () => {
+      resizeFrom = null;
+    },
+    {
+      signal: gestures.signal,
+    },
+  );
+  document.addEventListener(
+    "click",
+    (event) => {
+      const target = event.target as Element;
+      if (target.closest("button") || quiet || restoring) return;
+      const tab = target.closest<HTMLElement>(".dv-tab");
+      const id =
+        tab?.dataset.dockPanel ||
+        tab?.querySelector<HTMLElement>("[data-dock-panel]")?.dataset.dockPanel;
+      if (id && api.getPanel(id)) callbacks.arranged();
+    },
+    { signal: gestures.signal },
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (
+        event.key !== "Enter" ||
+        !(event.target as Element).closest(
+          ".dv-tabs-overflow-dropdown-root, .dv-tabs-overflow-container",
+        )
+      )
+        return;
+      const prior = api.activePanel;
+      queueMicrotask(() => {
+        if (container.isConnected && api.activePanel !== prior)
+          callbacks.arranged();
+      });
+    },
+    { capture: true, signal: gestures.signal },
+  );
   container.addEventListener(
     "pointerdown",
     (event) => {
-      const active = document.activeElement;
+      const target = event.target as Element;
+      if (!target.closest(".dv-tab")) return;
+      if (event.button === 1) event.preventDefault();
+      if (event.button !== 0 || target.closest("button")) return;
       held =
-        (event.target as Element).closest?.(".dv-tab") &&
-        active instanceof HTMLElement &&
-        container.contains(active)
-          ? active
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
           : null;
     },
     true,
   );
-  const refocus = (): void => {
-    const element = held;
-    held = null;
-    const active = document.activeElement;
-    if (element?.isConnected && (!active || active === document.body))
-      element.focus({ preventScroll: true });
-  };
-  api.onDidMovePanel(refocus);
   container.addEventListener("dragend", refocus);
-  // Invariant: A drag-selection stays in the window (or the copyable path)
-  // where the press began; divider highlights wait for the release. The
-  // release lifts the limit, so keyboard and script selections reach every
-  // window, and the finished selection keeps its ends.
-  let scope: Element | null = null;
   container.addEventListener(
-    "pointerdown",
+    "focusin",
     (event) => {
-      if (event.button !== 0) return;
-      const next = (event.target as Element).closest?.(
-        "#conv-cwd, .dv-render-overlay, .dv-content-container",
-      );
-      if (!next) return;
-      scope?.classList.remove("dock-select-scope");
-      scope = next;
-      scope.classList.add("dock-select-scope");
-      container.classList.add("dock-scoped");
-      document.body.classList.add("pointer-held");
-      const release = new AbortController();
-      const end = () => {
-        document.body.classList.remove("pointer-held");
-        container.classList.remove("dock-scoped");
-        scope?.classList.remove("dock-select-scope");
-        scope = null;
-        release.abort();
-      };
-      for (const type of ["pointerup", "pointercancel"])
-        window.addEventListener(type, end, { signal: release.signal });
+      const target = event.target as Element | null;
+      const group = api.groups.find((item) => item.element.contains(target));
+      if (group && !group.isActive) group.activePanel?.api.setActive();
     },
     true,
   );
-  const fit = (
-    targets: [DockGroup, number][],
-    axis: "width" | "height",
-  ): void => {
-    // Invariant: targets are card sizes; a slot also holds the gutter.
-    const slot = gutter();
-    for (let pass = 0; pass < 2; pass++)
-      for (const [group, target] of targets)
-        if (api.groups.includes(group))
-          group.api.setSize({ [axis]: target + slot });
+  const stopDockResize = () => {
+    document.body.classList.remove("dock-resizing");
   };
-  // Invariant: When a window closes, only its neighbour toward the chat (or
-  // its only neighbour) takes the freed space; every other window keeps its
-  // size. Sizes are recorded before any close a pointer or panes.ts starts.
-  let sizes = new Map<DockGroup, DOMRect>();
-  const record = (): void => {
-    sizes = new Map(
-      api.groups.map((group) => [group, group.element.getBoundingClientRect()]),
-    );
-  };
-  container.addEventListener("pointerdown", record, true);
-  api.onDidRemoveGroup((removed) => {
-    const gone = sizes.get(removed);
-    if (!gone) return;
-    const chat = api.groups.find((group) =>
-      group.panels.some((panel) => kept.has(panel.id)),
-    );
-    const neighbours = adjacent(gone, sizes, removed, gutter());
-    const towardChat = chat && sizes.get(chat);
-    const pick = (side: DockGroup[][]): DockGroup[] =>
-      side.find((groups) => groups.length) ?? [];
-    const [before, after, vertical] = neighbours;
-    const chatAfter = towardChat
-      ? vertical
-        ? towardChat.top >= gone.bottom
-        : towardChat.left >= gone.right
-      : false;
-    const growing = pick(chatAfter ? [after, before] : [before, after]);
-    if (!growing.length) return;
-    const keep = [...sizes].filter(
-      ([group]) => group !== removed && api.groups.includes(group),
-    );
-    const axis = vertical ? "height" : "width";
-    const freed = gone[axis] + gutter();
-    queueMicrotask(() =>
-      fit(
-        keep.map(([group, rect]) => [
-          group,
-          rect[axis] + (growing.includes(group) ? freed : 0),
-        ]),
-        axis,
-      ),
-    );
+  container.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!(event.target as Element | null)?.closest(".dv-sash")) return;
+      document.body.classList.add("dock-resizing");
+      window.getSelection()?.removeAllRanges();
+    },
+    true,
+  );
+  window.addEventListener("pointerup", stopDockResize);
+  window.addEventListener("pointercancel", stopDockResize);
+  window.addEventListener("blur", stopDockResize);
+  document.addEventListener("selectstart", (event) => {
+    if (document.body.classList.contains("dock-resizing"))
+      event.preventDefault();
+  });
+  container.addEventListener("auxclick", (event) => {
+    if (event.button !== 1) return;
+    const id = (event.target as Element).closest<HTMLElement>(".dv-tab")
+      ?.dataset.dockPanel;
+    if (!id) return;
+    event.preventDefault();
+    closeTab(id);
+  });
+  container.addEventListener("click", (event) => {
+    const target = event.target as Element;
+    if (
+      target.closest(
+        "button, input, textarea, select, summary, a, [contenteditable], [role=button], [role=menuitem], [role=menuitemradio]",
+      )
+    )
+      return;
+    const panel = panelAt(target);
+    if (panel) {
+      panel.api.setActive();
+      callbacks.focus(panel.id);
+    }
   });
   api.onDidActivePanelChange(({ panel }) => {
-    if (panel) recent = [...recent.filter((id) => id !== panel.id), panel.id];
-    callbacks.changed();
+    if (panel && !quiet)
+      recent = [...recent.filter((id) => id !== panel.id), panel.id];
   });
-  api.onDidLayoutChange(() => {
-    note();
-    callbacks.changed();
-  });
-  const silently = (run: () => void): void => {
-    quiet++;
-    try {
-      run();
-    } finally {
-      quiet--;
-    }
+  const eligible = (panel: IDockviewPanel): boolean =>
+    !panel.group.panels.some(
+      (tab) => tab.id === "chat" || tab.id === "explorer",
+    );
+  const targetGroup = (): IDockviewPanel | undefined => {
+    const last = recent
+      .map((id) => api.getPanel(id))
+      .filter((panel): panel is IDockviewPanel => !!panel && eligible(panel))
+      .at(-1);
+    return (
+      last ||
+      api.groups
+        .filter((group) => group.activePanel && eligible(group.activePanel))
+        .sort(
+          (a, b) =>
+            b.element.getBoundingClientRect().right -
+              a.element.getBoundingClientRect().right ||
+            a.element.getBoundingClientRect().top -
+              b.element.getBoundingClientRect().top,
+        )[0]?.activePanel
+    );
   };
-  return {
-    show(spec, placement = {}) {
-      const existing = api.getPanel(spec.id);
-      if (existing) {
-        if (!placement.background) existing.api.setActive();
-        return;
-      }
-      if (spec.tooltip) tooltips.set(spec.id, spec.tooltip);
-      if (spec.keep) kept.add(spec.id);
-      const spot = spots.get(spec.id);
-      const back = spot && api.getPanel(spot.ref);
-      const beside = placement.rightOf && api.getPanel(placement.rightOf);
-      const near = placement.withPanel && api.getPanel(placement.withPanel);
-      const across = spot?.direction === "left" || spot?.direction === "right";
-      api.addPanel({
-        id: spec.id,
-        component: "panel",
-        title: spec.title,
-        inactive: placement.background && !!(back || near || beside),
-        ...(back
-          ? {
-              position: {
-                referencePanel: back,
-                ...(spot.direction === "within"
-                  ? { index: spot.index }
-                  : { direction: spot.direction }),
-              },
-              ...(spot.size
-                ? across
-                  ? { initialWidth: spot.size }
-                  : { initialHeight: spot.size }
-                : {}),
-            }
-          : beside
-            ? { position: { referenceGroup: beside.group, direction: "right" } }
-            : near
-              ? { position: { referenceGroup: near.group } }
-              : {}),
-      });
-      const added = api.getPanel(spec.id);
-      if (added && !added.api.isVisible) {
-        // Invariant: A tab added out of sight is marked new until it shows.
-        const tab = added.view.tab.element;
-        tab.classList.add("dock-new");
-        const seen = added.api.onDidVisibilityChange(({ isVisible }) => {
-          if (!isVisible) return;
-          tab.classList.remove("dock-new");
-          seen.dispose();
-        });
-      }
-      place();
-    },
-    remove(id) {
-      record();
-      const panel = api.getPanel(id);
-      if (!panel) return;
-      const spot = spotOf(panel, api.groups, gutter()) ?? live.get(id);
-      silently(() => api.removePanel(panel));
-      if (spot) remember(id, spot);
-    },
-    has: (id) => !!api.getPanel(id),
-    visible: (id) => {
-      const panel = api.getPanel(id);
-      return !!panel?.api.isVisible && panel.group.activePanel === panel;
-    },
-    ids: () => api.panels.map((panel) => panel.id),
-    lastActive: (test) => recent.filter(test).at(-1),
-    rightmost() {
-      let best: { id: string; right: number; top: number } | undefined;
-      for (const group of api.groups) {
-        const id = group.activePanel?.id;
-        if (!id) continue;
-        const { right, top } = group.element.getBoundingClientRect();
-        if (
-          !best ||
-          right > best.right + 1 ||
-          (right > best.right - 1 && top < best.top)
-        )
-          best = { id, right, top };
-      }
-      return best?.id;
-    },
-    save: () => api.toJSON(),
-    spots: () => Object.fromEntries(spots),
-    restore(layout, saved = {}) {
-      for (const id of kept) {
-        const content = callbacks.element(id);
-        if (content?.isConnected) adopt(parking, content);
+  const restoreLayout = (layout: SerializedDockview | null): void => {
+    const restoreFocus = captureFocus(document.documentElement);
+    restoring = true;
+    quiet = true;
+    parking ||= document.createElement("div");
+    parking.className = "dock-parking";
+    parking.hidden = true;
+    container.append(parking);
+    try {
+      for (const panel of api.panels) {
+        const content = callbacks.element(panel.id);
+        if (content) adopt(parking, content);
       }
       pending.clear();
-      silently(() => {
-        api.clear();
-        if (!layout) return;
-        try {
-          api.fromJSON(layout);
-        } catch {
-          api.clear();
+      if (layout) api.fromJSON(layout);
+      else api.clear();
+    } finally {
+      quiet = false;
+      restoring = false;
+    }
+    stripFocus();
+    place();
+    restoreFocus();
+  };
+  commands = createWindowCommands(api, {
+    focus: callbacks.keyboardFocus,
+    close: (id, restoreFocus = true) =>
+      restoreFocus ? closeTab(id) : callbacks.closed(id, false),
+    fullscreen: callbacks.fullscreen,
+    leaveFullscreen: callbacks.leaveFullscreen,
+    restore: restoreLayout,
+    changed: refreshActions,
+    arranged: callbacks.arranged,
+  });
+  const reopen = (
+    id: string,
+    layout: SerializedDockview,
+    background: boolean,
+  ): void => {
+    const next = structuredClone(layout);
+    Object.assign(next.panels, api.toJSON().panels);
+    const shown = new Map(
+      api.groups.map((group) => [group.id, group.activePanel?.id]),
+    );
+    if (background) next.activeGroup = api.activeGroup?.id;
+    const visit = (node: GridNode): void => {
+      if (node.type === "branch") return node.data.forEach(visit);
+      const leaf = node.data;
+      const current = shown.get(leaf.id);
+      if (!background && leaf.views.includes(id)) {
+        leaf.activeView = id;
+        next.activeGroup = leaf.id;
+      } else if (current && leaf.views.includes(current))
+        leaf.activeView = current;
+    };
+    visit(next.grid.root as GridNode);
+    const history = recent;
+    commands.restore(next);
+    recent = history.filter((entry) => entry !== id && api.getPanel(entry));
+    if (!background) recent.push(id);
+  };
+  const reset = (): void => {
+    resizeFrom = null;
+    recent = [];
+    commands.reset();
+  };
+  return {
+    command: commands.run,
+    save: () => api.toJSON(),
+    reset,
+    restore(value: SerializedDockview | null, fallback?: DockPanelSpec): void {
+      const restoreFocus = captureFocus(document.documentElement);
+      reset();
+      try {
+        const defaultChat =
+          value === null &&
+          fallback?.id === "chat" &&
+          api.panels.length === 1 &&
+          api.groups.length === 1 &&
+          api.getPanel("chat")?.api.isVisible &&
+          !api.hasMaximizedGroup();
+        if (!defaultChat) restoreLayout(value);
+        if (fallback) {
+          this.show(fallback, true);
+          layout();
         }
-      });
-      for (const panel of api.panels) label(panel);
-      spots = new Map(Object.entries(saved));
-      live.clear();
-      note();
+      } finally {
+        restoreFocus();
+      }
+    },
+    show(spec: DockPanelSpec, background = false, closed?: DockPlace) {
+      const existing = api.getPanel(spec.id);
+      if (existing) {
+        if (!background) {
+          const changed = api.activePanel !== existing;
+          existing.api.setActive();
+          if (changed) callbacks.arranged();
+        }
+        return;
+      }
+      specs.set(spec.id, spec);
+      const opening = commands.takeOpening();
+      if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
+      const chat = api.getPanel("chat");
+      const near =
+        opening?.group.activePanel ||
+        (spec.id === "chat" ? undefined : (spec.file && chat) || targetGroup());
+      const reference = near || chat || api.activePanel;
+      const active =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      quiet = background;
+      try {
+        if (!opening && closed?.after === arrangement(api.toJSON()))
+          reopen(spec.id, closed.before, background);
+        else
+          api.addPanel({
+            id: spec.id,
+            title: spec.title,
+            component: "panel",
+            tabComponent: "tab",
+            ...(spec.file ? { params: { file: spec.file } } : {}),
+            inactive: background && !!near,
+            ...(reference
+              ? {
+                  position: {
+                    referenceGroup: reference.group,
+                    ...(opening
+                      ? {
+                          direction:
+                            opening.direction === "right"
+                              ? ("right" as const)
+                              : ("below" as const),
+                        }
+                      : near
+                        ? {}
+                        : {
+                            direction:
+                              spec.id === "chat"
+                                ? ("left" as const)
+                                : ("right" as const),
+                          }),
+                  },
+                }
+              : {}),
+          });
+        const added = api.getPanel(spec.id)!;
+        const tab = tabElement(added);
+        if (!added.api.isVisible) {
+          tab.classList.add("dock-new");
+          const seen = added.api.onDidVisibilityChange(({ isVisible }) => {
+            if (!isVisible) return;
+            tab.classList.remove("dock-new");
+            seen.dispose();
+          });
+        }
+      } finally {
+        quiet = false;
+      }
+      stripFocus();
       place();
+      if (
+        background &&
+        active?.isConnected &&
+        document.activeElement !== active
+      )
+        active.focus({ preventScroll: true });
+    },
+    updateFile(id: string, title: string, file: FileTabDescriptor): void {
+      const panel = api.getPanel(id);
+      if (!panel) return;
+      panel.api.updateParameters({ file });
+      panel.api.setTitle(title);
+      label(panel);
+    },
+    layout,
+    refreshActions: place,
+    closeTab,
+    remove(id: string): DockPlace | undefined {
+      for (const action of actionOrigins.keys())
+        if (action.dataset.pane === id) restoreAction(action);
+      const panel = api.getPanel(id);
+      if (!panel) return;
+      const before = api.toJSON();
+      delete (before.grid as { maximizedNode?: unknown }).maximizedNode;
+      quiet = true;
+      try {
+        api.removePanel(panel);
+        specs.delete(id);
+        commands.removed();
+      } finally {
+        quiet = false;
+      }
+      return { before, after: arrangement(api.toJSON()) };
+    },
+    restoreWindows() {
+      callbacks.leaveFullscreen();
+      if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
+    },
+    has: (id: string) => !!api.getPanel(id),
+    focus(id: string | null) {
+      commands.focus(id);
+      for (const group of api.groups) {
+        const focused = !!id && group.panels.some((panel) => panel.id === id);
+        if (!focused) group.element.classList.remove("dock-flash");
+        if (focused && !group.element.classList.contains("dock-focused")) {
+          group.element.classList.remove("dock-flash");
+          void group.element.offsetWidth;
+          group.element.classList.add("dock-flash");
+        }
+        group.element.classList.toggle("dock-focused", focused);
+      }
     },
     dispose() {
+      finishSelection();
+      gestures.abort();
+      cancelAnimationFrame(placing);
+      observer.disconnect();
       sizer.disconnect();
-      silently(() => api.dispose());
-      parking.remove();
+      commands.dispose();
+      quiet = true;
+      for (const action of actionOrigins.keys()) restoreAction(action);
+      api.dispose();
     },
   };
 }
+
+export type DockHost = ReturnType<typeof createDockHost>;

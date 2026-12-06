@@ -18,12 +18,12 @@ import {
   AttachmentError,
   CALL_ID_REGEX,
   displayName,
+  livePublication,
   FILE_ID_REGEX,
   ID_REGEX,
   INLINE_RASTER_TYPES,
   MAX_FILE_BYTES,
   MAX_MANIFEST_BYTES,
-  readRelatedFiles,
   MEDIA_TYPE_REGEX,
   RUN_ID_REGEX,
   SOURCE_PUBLICATION,
@@ -144,7 +144,7 @@ export async function readManifest(
   }
 }
 
-export function manifestFieldsValid(
+function manifestFieldsValid(
   value: unknown,
   id: string,
   owner: string,
@@ -162,14 +162,15 @@ export function manifestFieldsValid(
     (v.version === VERSION || v.version === true) &&
     v.id === id &&
     v.owner === owner &&
-    v.blob === blobName(id) &&
     safeName === v.name &&
-    ((typeof v.size === "number" && Number.isInteger(v.size)) ||
-      typeof v.size === "boolean") &&
-    Number(v.size) > 0 &&
-    Number(v.size) <= MAX_FILE_BYTES &&
-    typeof v.sha256 === "string" &&
-    hex64.test(v.sha256) &&
+    (livePublication(v) ||
+      (v.blob === blobName(id) &&
+        ((typeof v.size === "number" && Number.isInteger(v.size)) ||
+          typeof v.size === "boolean") &&
+        Number(v.size) > 0 &&
+        Number(v.size) <= MAX_FILE_BYTES &&
+        typeof v.sha256 === "string" &&
+        hex64.test(v.sha256))) &&
     typeof v.media_type === "string" &&
     MEDIA_TYPE_REGEX.test(v.media_type) &&
     (v.inline_media_type == null ||
@@ -179,15 +180,13 @@ export function manifestFieldsValid(
     (typeof v.created_at === "number" || typeof v.created_at === "boolean") &&
     Number.isFinite(Number(v.created_at)) &&
     typeof v.published === "boolean" &&
-    (!Object.hasOwn(v, "related_files") ||
-      readRelatedFiles(v.related_files) !== null) &&
     SOURCES.has(
       (Object.hasOwn(v, "source") ? v.source : SOURCE_PUBLICATION) as string,
     )
   );
 }
 
-export function validBinding(value: Manifest): boolean {
+function validBinding(value: Manifest): boolean {
   if (
     (Object.hasOwn(value, "source") ? value.source : SOURCE_PUBLICATION) ===
     SOURCE_UPLOAD

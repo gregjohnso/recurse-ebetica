@@ -1,6 +1,10 @@
 // On-the-fly mermaid rendering. `mermaid` is a large dependency, so it loads
 // through a dynamic import — the main bundle never pays for it, and the
 // diagram module is only fetched when a ```mermaid fence first appears.
+// Connected staging stays outside the app's flex layout and is always removed.
+import { CLOSE_ICON } from "./icons.js";
+import { installFrameZoom } from "./image-preview/index.js";
+import { viewerHistoryDismiss } from "./phone-nav.js";
 
 // Recognizes bare and MIME-style Mermaid fence language names.
 const LANG_RE =
@@ -27,20 +31,11 @@ function loadMermaid(): Promise<Mermaid> {
 let queue: Promise<unknown> = Promise.resolve();
 
 // Short one-line summary of a mermaid render failure for the error note.
-export function mermaidErrorMessage(err: unknown): string {
+function mermaidErrorMessage(err: unknown): string {
   const first = String((err as Error)?.message || err)
     .split("\n", 1)[0]
     .trim();
   return first.length > 160 ? first.slice(0, 157) + "\u2026" : first;
-}
-
-// Mermaid appends its error diagram to document.body (the `d<id>` element)
-// unless suppressErrorRendering is set; sweep any stray node for this
-// render id so a failed render can never leave layout-breaking SVG behind.
-function removeStrayMermaidErrorNodes(id: string): void {
-  for (const strayId of ["d" + id, id]) {
-    document.getElementById(strayId)?.remove();
-  }
 }
 
 function renderOne(host: HTMLElement, code: string): Promise<void> {
@@ -48,7 +43,7 @@ function renderOne(host: HTMLElement, code: string): Promise<void> {
   host.dataset.renderId = id;
   const chain = queue
     .then(() => loadMermaid())
-    .then((m) => {
+    .then(async (m) => {
       const style = getComputedStyle(document.documentElement);
       const token = (name: string) =>
         style.getPropertyValue(`--${name}`).trim();
@@ -70,18 +65,29 @@ function renderOne(host: HTMLElement, code: string): Promise<void> {
           textColor: token("text"),
         },
       });
-      return m.render(id, code);
+      const staging = document.createElement("div");
+      staging.inert = true;
+      staging.style.cssText =
+        "position:fixed;left:0;top:0;visibility:hidden;pointer-events:none";
+      staging.style.width = `${host.clientWidth || document.documentElement.clientWidth}px`;
+      document.body.append(staging);
+      try {
+        return await m.render(id, code, staging);
+      } finally {
+        staging.remove();
+      }
     });
   queue = chain.catch(() => {});
   return chain
     .then(({ svg }) => {
       if (host.dataset.renderId !== id) return;
-      host.innerHTML = svg;
+      host.querySelector(".mermaid-render")!.innerHTML = svg;
+      host.classList.remove("mermaid-error");
       host.classList.add("mermaid-done");
     })
     .catch((err) => {
-      removeStrayMermaidErrorNodes(id);
       if (host.dataset.renderId !== id) return;
+      host.classList.remove("mermaid-done");
       host.classList.add("mermaid-error");
       const note = document.createElement("code");
       note.textContent = mermaidErrorMessage(err);
@@ -91,7 +97,7 @@ function renderOne(host: HTMLElement, code: string): Promise<void> {
       const src = document.createElement("code");
       src.textContent = code;
       pre.appendChild(src);
-      host.replaceChildren(note, pre);
+      host.querySelector(".mermaid-render")!.replaceChildren(note, pre);
     });
 }
 
@@ -109,6 +115,60 @@ if (typeof window !== "undefined") {
     .addEventListener("change", repaintDiagrams);
 }
 
+function openDiagram(svg: SVGSVGElement, opener: HTMLButtonElement): void {
+  const { width, height } = svg.viewBox.baseVal;
+  const box = svg.getBoundingClientRect();
+  const diagramWidth = width || box.width;
+  const diagramHeight = height || box.height;
+  const dialog = document.createElement("dialog");
+  dialog.className = "image-popout mermaid-viewer";
+  dialog.setAttribute("aria-label", "Diagram viewer");
+  dialog.innerHTML = `<div class="image-popout-body">
+    <header class="viewer-topbar image-popout-bar">
+      <span class="files-name">Diagram</span>
+      <button type="button" class="icon-btn lg" aria-label="Zoom out" title="Zoom out">−</button>
+      <button type="button" class="icon-btn lg" aria-label="Zoom in" title="Zoom in">+</button>
+      <button type="button" class="btn sm" aria-label="Fit diagram">Fit</button>
+      <button type="button" class="icon-btn lg" aria-label="Close diagram" title="Close diagram" autofocus>${CLOSE_ICON}</button>
+    </header>
+    <div class="image-zoom-viewport" tabindex="0" role="region" aria-label="Diagram canvas">
+      <div class="files-image-frame"></div>
+    </div>
+  </div>`;
+  const frame = dialog.querySelector<HTMLElement>(".files-image-frame")!;
+  frame.style.setProperty(
+    "--image-aspect",
+    String(diagramWidth / diagramHeight),
+  );
+  frame.style.maxWidth = `min(100%, ${diagramWidth}px)`;
+  // Move the SVG rather than duplicate Mermaid's IDs and fragment references.
+  const placeholder = document.createElement("div");
+  placeholder.style.height = `${box.height}px`;
+  svg.replaceWith(placeholder);
+  frame.append(svg);
+  installFrameZoom(frame, {
+    zoomIn: dialog.querySelector('[aria-label="Zoom in"]')!,
+    zoomOut: dialog.querySelector('[aria-label="Zoom out"]')!,
+    fit: dialog.querySelector('[aria-label="Fit diagram"]')!,
+    maxScale: () => Math.max(8, diagramWidth / (frame.offsetWidth || 1)),
+  });
+  const dismiss = viewerHistoryDismiss(() => dialog.close());
+  dialog
+    .querySelector('[aria-label="Close diagram"]')!
+    .addEventListener("click", dismiss);
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  dialog.addEventListener("close", () => {
+    placeholder.replaceWith(svg);
+    dialog.remove();
+    opener.focus({ preventScroll: true });
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 /** Replace every `language-mermaid` code block under `root` with a diagram. */
 export function renderMermaidIn(root: ParentNode): void {
   const blocks = [...root.querySelectorAll<HTMLElement>("pre > code")].filter(
@@ -122,7 +182,26 @@ export function renderMermaidIn(root: ParentNode): void {
     const host = document.createElement("div");
     host.className = "mermaid-host";
     host.dataset.mermaidSource = code;
-    host.textContent = "Diagram…";
+    const drawing = document.createElement("div");
+    drawing.className = "mermaid-render";
+    drawing.textContent = "Diagram…";
+    const actions = document.createElement("div");
+    actions.className = "mermaid-actions";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "btn sm mermaid-open";
+    open.textContent = "Open diagram";
+    open.onclick = () => {
+      const svg = drawing.querySelector("svg");
+      if (svg) openDiagram(svg, open);
+    };
+    actions.append(open);
+    const head = pre.previousElementSibling;
+    if (head?.matches(".code-head")) {
+      actions.append(head.querySelector(".copy-btn")!);
+      head.remove();
+    }
+    host.append(actions, drawing);
     pre.replaceWith(host);
     void renderOne(host, code);
   }

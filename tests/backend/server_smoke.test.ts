@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureFixture } from "./fixture_subprocess";
 import { groupMembers, expectGroupGone } from "./pi_real_support";
-import { AgentStore } from "../../src/agents/agent_store";
+import { AgentStore } from "../../src/agents/storage/agent_store";
 
 const REPO = join(import.meta.dir, "..", "..");
 const PASSWORD = "smoke-test-password-1";
@@ -65,8 +65,7 @@ function checkout(scope = root): string {
     cpSync(join(REPO, "web", file), join(dir, "web", file), {
       recursive: true,
     });
-  for (const linked of ["node_modules"])
-    symlinkSync(join(REPO, linked), join(dir, linked));
+  symlinkSync(join(REPO, "node_modules"), join(dir, "node_modules"));
   return dir;
 }
 
@@ -506,7 +505,8 @@ test("first messages report malformed and unavailable stored models", async () =
       const error = JSON.parse(result.body).detail as string;
       if (models[index]) expect(error).toContain(models[index]!);
       else expect(error).toContain("No model");
-      expect(error).toContain("Pick another model in the model menu.");
+      expect(error).toContain("effort level");
+      expect(error).toContain("update the ladder in Settings");
       expect(error).not.toContain("durable");
     }
     const repaired = await api(`/api/conversations/${agents[0]}/model`, {

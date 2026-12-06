@@ -11,18 +11,23 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { join, relative } from "node:path";
 
 import * as artifacts from "../../src/artifacts";
-import { ARTIFACT_ACTIVE_CSP } from "../../src/artifacts";
 import {
+  ARTIFACT_ACTIVE_CSP,
+  ARTIFACT_APP_PAGE_CSP,
+} from "../../src/artifacts";
+import {
+  importFile,
   registerFile,
-  removeFile,
 } from "../../src/agents/runtime/attachments/publish";
-import { registerDocumentFile } from "../../src/agents/runtime/attachments/document";
-import { listPage, previewSnippet } from "../../src/session_files";
-import { publishedCallFiles } from "../../src/agents/runtime/attachments/published";
+import {
+  SOURCE_PUBLICATION,
+  inlineRasterMediaType,
+} from "../../src/agents/runtime/attachments/base";
+import { listPage } from "../../src/session_files";
 import {
   THUMBNAIL_QUEUE,
   THUMBNAIL_SLOTS,
@@ -85,6 +90,33 @@ const get = async (path: string, method = "GET") =>
     method,
   );
 
+async function copiedPublication(
+  collection: string,
+  owner: string,
+  call: string,
+  source: string,
+) {
+  const digest = createHash("sha256");
+  for await (const chunk of Bun.file(source).stream()) digest.update(chunk);
+  const reader = Bun.file(source).stream().getReader();
+  return importFile(collection, owner, {
+    fileId: createHash("md5").update(call).digest("hex"),
+    name: source.split("/").at(-1)!,
+    size: Bun.file(source).size,
+    sha256: digest.digest("hex"),
+    created: Date.now() / 1000,
+    source: SOURCE_PUBLICATION,
+    published: true,
+    runId: "b".repeat(32),
+    toolCallId: call,
+    intentSha256: createHash("sha256").update(call).digest("hex"),
+    inlineMediaType: inlineRasterMediaType(
+      new Uint8Array(await Bun.file(source).slice(0, 16).arrayBuffer()),
+    ),
+    readChunk: async () => (await reader.read()).value ?? new Uint8Array(),
+  });
+}
+
 describe("http_files corpus", () => {
   // Regression: #1989 HTML artifact file was not previewed inline
   test("every recorded case matches", async () => {
@@ -110,7 +142,7 @@ describe("http_files corpus", () => {
     expect(page.headers["content-disposition"]).toBe(
       'inline; filename="index.html"',
     );
-    expect(page.headers["content-security-policy"]).toBe(ARTIFACT_ACTIVE_CSP);
+    expect(page.headers["content-security-policy"]).toBe(ARTIFACT_APP_PAGE_CSP);
     const pageBytes = await exchange(
       app.running.port,
       requestBytes({
@@ -128,6 +160,150 @@ describe("http_files corpus", () => {
 });
 
 describe("owner scoping", () => {
+  // Feature: #3142 local image paths expose only validated snapshots to the operator.
+  test("local images resolve document paths and refuse non-images and agent callers", async () => {
+    const png = new Uint8Array(Buffer.from(seed.png, "hex"));
+    const source = join(dir, "path-image.png");
+    const documents = join(dir, "documents");
+    await mkdir(documents);
+    await writeFile(source, png);
+    await writeFile(join(documents, "picture.png"), png);
+    await writeFile(join(dir, "not-image.png"), "private text");
+    await symlink(source, join(dir, "linked.png"));
+    await writeFile(
+      join(dir, "chart.svg"),
+      '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    );
+    await writeFile(join(dir, "fake.svg"), "<html>private text</html>");
+    await writeFile(
+      join(dir, "entity.svg"),
+      '<!DOCTYPE svg [<!ENTITY secret SYSTEM "file:///etc/passwd">]><svg>&secret;</svg>',
+    );
+    await writeFile(join(dir, "raster.svg"), png);
+    const base = `http://127.0.0.1:${app.running.port}`;
+    const url = (
+      path: string,
+      query: Record<string, string> = {},
+      cid = "owner-a",
+    ) =>
+      `${base}/api/conversations/${cid}/path-image?${new URLSearchParams({ path, ...query })}`;
+    for (const [path, query] of [
+      [source, {}],
+      ["path-image.png", {}],
+      ["linked.png", {}],
+      [`~/${relative(homedir(), source)}`, {}],
+      ["picture.png", { document: "documents/report.md" }],
+      ["picture.png", { document: join(documents, "report.md") }],
+      ["raster.svg", {}],
+      ["path-image.png", { thumbnail: "1" }],
+    ] as [string, Record<string, string>][]) {
+      const response = await fetch(url(path, query));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; sandbox",
+      );
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(png);
+    }
+    const head = await fetch(url(source), { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-type")).toBe("image/png");
+    expect(await head.text()).toBe("");
+    const download = await fetch(url(source, { download: "1" }));
+    expect(download.headers.get("content-disposition")).toStartWith(
+      "attachment;",
+    );
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(png);
+    const svg = await fetch(url("chart.svg"));
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get("content-type")).toBe("image/svg+xml");
+    expect(svg.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox",
+    );
+    for (const path of [
+      "not-image.png",
+      "documents/../not-image.png",
+      "fake.svg",
+      "entity.svg",
+    ]) {
+      for (const query of [{}, { download: "1" }] as Record<string, string>[]) {
+        const refused = await fetch(url(path, query));
+        expect(refused.status).toBe(415);
+        expect(await refused.text()).not.toContain("private text");
+      }
+    }
+    for (const path of ["missing.png", "documents", "/dev/null"])
+      expect((await fetch(url(path))).status).toBe(404);
+    const fifo = join(dir, "path-image.fifo");
+    expect(await Bun.spawn(["mkfifo", fifo]).exited).toBe(0);
+    expect((await fetch(url(fifo))).status).toBe(404);
+    const oversized = join(dir, "oversized.png");
+    await writeFile(oversized, png);
+    await truncate(oversized, 25 * 1024 * 1024 + 1);
+    expect((await fetch(url(oversized))).status).toBe(413);
+    expect((await fetch(url(source, {}, "missing-owner"))).status).toBe(404);
+    for (const headers of [
+      { "x-loopback-token": app.loopbackToken },
+      { "x-recurse-agent": "owner-a" },
+      { "x-recurse-agent-caller": "owner-a" },
+    ] as Record<string, string>[])
+      expect((await fetch(url(source), { headers })).status).toBe(403);
+    const key = await app.backendKeys.mint("image-test");
+    const authorization = `Bearer ${key.key}`;
+    const remote = await fetch(url(source), { headers: { authorization } });
+    expect(remote.status).toBe(200);
+    expect(new Uint8Array(await remote.arrayBuffer())).toEqual(png);
+    expect(
+      (
+        await fetch(url(source), {
+          headers: { authorization, "x-recurse-agent-caller": "owner-a" },
+        })
+      ).status,
+    ).toBe(403);
+    const artifact = await artifacts.create(app.artifacts, {
+      owner: "owner-a",
+      title: "Image document",
+    });
+    const repo = String(artifact.repo_path);
+    await mkdir(join(repo, "nested"));
+    await writeFile(join(repo, "index.md"), "# Image document\n");
+    await artifacts.publish(app.artifacts, "owner-a", String(artifact.id));
+    await writeFile(join(repo, "nested", "picture.png"), png);
+    const artifactImage = (agent: string) =>
+      fetch(
+        `${base}/api/artifacts/${artifact.id}/file?${new URLSearchParams({ agent, path: "nested/picture.png" })}`,
+      );
+    expect((await artifactImage("owner-a")).status).toBe(404);
+    await artifacts.publish(app.artifacts, "owner-a", String(artifact.id));
+    const published = await artifactImage("owner-a");
+    expect(published.status).toBe(200);
+    expect(new Uint8Array(await published.arrayBuffer())).toEqual(png);
+    expect((await artifactImage("owner-b")).status).toBe(404);
+    const document = join(documents, "report.md");
+    await writeFile(document, "![Picture](picture.png)");
+    const saved = await registerFile(
+      await app.temp.ensureUploadsDir("20260925-owner-a"),
+      "owner-a",
+      "a".repeat(32),
+      "call-document",
+      document,
+      dir,
+    );
+    expect(saved.path).toBe(document);
+    const page = await listPage(
+      collectionSnapshot(app.records.get("owner-a")!, app.temp.paths)!,
+      { paths: app.temp.paths },
+      null,
+      null,
+      50,
+    );
+    expect(page.files.find((file) => file.id === saved.id)).toMatchObject({
+      storage: "path",
+      path: document,
+    });
+  }, 30_000);
   // Feature: #2937 crop retries and cancellation remain owner-scoped and ordered.
   test("crop uploads replay, conflict, cancel and expire under the owner lock", async () => {
     const base = `http://127.0.0.1:${app.running.port}`;
@@ -433,43 +609,8 @@ describe("owner scoping", () => {
     expect(part.headers["content-range"]).toBe("bytes 2-5/10");
     expect(Buffer.from(raw).toString("latin1")).toEndWith("\r\n\r\n2345");
     expect((await get(await upload("notes.zip", "PK"))).status).toBe(404);
-    const source = join(dir, "published-doc");
-    await mkdir(join(source, "results"), { recursive: true });
-    const markdown =
-      '# Report\n\n![Figure](results/figure.png)\n\n[Metrics](results/metrics.csv)\n\n<a href="results/report.html">Full report</a>\n';
-    await writeFile(join(source, "README.md"), markdown);
-    await writeFile(
-      join(source, "results/figure.png"),
-      new Uint8Array(Buffer.from(seed.png, "hex")),
-    );
-    await writeFile(
-      join(source, "results/metrics.csv"),
-      "label,value\ncaptured,1\n",
-    );
-    await writeFile(
-      join(source, "results/report.html"),
-      "<h1>Captured report</h1><script>alert(1)</script>",
-    );
-    const collection = app.temp.uploadsDir("20260925-owner-b");
-    const published = await registerDocumentFile(
-      collection,
-      "owner-b",
-      "c".repeat(32),
-      "call-doc",
-      join(source, "README.md"),
-      source,
-    );
-    expect(published.included).toBe(3);
-    expect(published.warnings).toEqual([]);
-    for (const name of [
-      "README.md",
-      "results/figure.png",
-      "results/metrics.csv",
-      "results/report.html",
-    ])
-      await unlink(join(source, name));
     await app.running.close();
-    await rm(app.temp.config.paths.AGENT_TEMP_ROOT, {
+    await rm(app.temp.paths.AGENT_TEMP_ROOT, {
       recursive: true,
       force: true,
     });
@@ -477,12 +618,12 @@ describe("owner scoping", () => {
     await app.temp.reconcileAgentTempStartup();
     const snapshot = collectionSnapshot(
       app.records.get("owner-b")!,
-      app.temp.config,
+      app.temp.paths,
     )!;
     const page = await listPage(
       snapshot,
       {
-        config: app.temp.config,
+        paths: app.temp.paths,
         boundSessionFile: () => null,
       },
       null,
@@ -500,54 +641,6 @@ describe("owner scoping", () => {
     );
     expect(normalise(restarted, "GET").status).toBe(206);
     expect(Buffer.from(restarted).toString("latin1")).toEndWith("\r\n\r\n2345");
-    const origin = `http://127.0.0.1:${app.running.port}`;
-    const prefix = `/api/conversations/owner-b/attachments/`;
-    expect(
-      await (await fetch(`${origin}${prefix}${published.item.id}`)).text(),
-    ).toBe(markdown);
-    const preview = (await previewSnippet(
-      snapshot,
-      { config: app.temp.config, boundSessionFile: () => null },
-      "published",
-      String(published.item.id),
-    ))!;
-    expect(preview).not.toBeNull();
-    expect(preview.text).toBe(markdown);
-    const related = preview.related_files!;
-    expect(Object.keys(related)).toHaveLength(3);
-    for (const id of [published.item.id, ...Object.values(related)])
-      expect(
-        (await get(`/api/conversations/owner-a/attachments/${id}`)).status,
-      ).toBe(404);
-    const image = await fetch(
-      `${origin}${prefix}${related["results/figure.png"]}/preview`,
-    );
-    expect(image.status).toBe(200);
-    expect(image.headers.get("content-type")).toBe("image/png");
-    for (const name of ["results/metrics.csv", "results/report.html"]) {
-      const response = await fetch(`${origin}${prefix}${related[name]}`);
-      expect(response.status).toBe(200);
-      expect(response.headers.get("content-disposition")).toStartWith(
-        "attachment;",
-      );
-      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-    }
-    const listed = page.files.map((file) => file.id);
-    expect(listed).toContain(published.item.id);
-    for (const id of Object.values(related)) expect(listed).not.toContain(id);
-    expect(
-      (await publishedCallFiles(collection, "owner-b")).files["call-doc"]!.map(
-        (item) => item.id,
-      ),
-    ).toEqual([published.item.id]);
-    await removeFile(collection, "owner-b", related["results/figure.png"]!);
-    expect(
-      (await get(`${prefix}${related["results/figure.png"]}/preview`)).status,
-    ).toBe(404);
-    await removeFile(collection, "owner-b", String(published.item.id));
-    for (const id of [published.item.id, ...Object.values(related)])
-      expect((await get(`${prefix}${id}`)).status).toBe(404);
-    expect(JSON.stringify(page)).toContain("clip.mp4");
   });
 
   test("thumbnails shrink large rasters and pass other previews through", async () => {
@@ -579,13 +672,11 @@ describe("owner scoping", () => {
     const publish = async (name: string, data: Uint8Array | string) => {
       const source = join(dir, name);
       await writeFile(source, data);
-      const { id } = await registerFile(
+      const { id } = await copiedPublication(
         collection,
         "owner-b",
-        "b".repeat(32),
         `call-${name}`,
         source,
-        "/",
       );
       return `http://127.0.0.1:${app.running.port}/api/conversations/owner-b/attachments/${id}`;
     };
@@ -605,6 +696,12 @@ describe("owner scoping", () => {
       format: "webp",
     });
     expect(small.byteLength * 4).toBeLessThan(photo.byteLength);
+    const localThumb = await fetch(
+      `http://127.0.0.1:${app.running.port}/api/conversations/owner-b/path-image?${new URLSearchParams({ path: join(dir, "photo.jpg"), thumbnail: "1" })}`,
+    );
+    expect(localThumb.headers.get("content-type")).toBe("image/webp");
+    expect(localThumb.headers.get("cache-control")).toBe("private, no-store");
+    expect(new Uint8Array(await localThumb.arrayBuffer())).toEqual(small);
     const together = await Promise.all(
       Array.from({ length: 5 }, () => fetch(`${large}/thumbnail`)),
     );
@@ -673,19 +770,6 @@ describe("owner scoping", () => {
     const original = await fetch(`${large}/preview`);
     expect(original.headers.get("content-type")).toBe("image/jpeg");
     expect(new Uint8Array(await original.arrayBuffer())).toEqual(photo);
-    const figure = await new Image(noise(1600, 1600)).png().bytes();
-    expect(figure.byteLength).toBeGreaterThan(7 * 1024 * 1024);
-    await publish("figure.png", figure);
-    const listed = await listPage(
-      collectionSnapshot(app.records.get("owner-b")!, app.temp.config)!,
-      { config: app.temp.config, boundSessionFile: () => null },
-      null,
-      null,
-      50,
-    );
-    expect(
-      listed.files.find((file) => file.name === "figure.png")?.preview,
-    ).toBe("image");
     const icon = await new Image(noise(32, 20)).png().bytes();
     const tiny = await publish("icon.png", icon);
     const passed = await fetch(`${tiny}/thumbnail`);
@@ -707,13 +791,11 @@ describe("owner scoping", () => {
     const expected = createHash("sha256");
     for await (const chunk of Bun.file(source).stream()) expected.update(chunk);
     const collection = app.temp.uploadsDir("20260925-owner-b");
-    const { id } = await registerFile(
+    const { id } = await copiedPublication(
       collection,
       "owner-b",
-      "b".repeat(32),
       "call-big",
       source,
-      "/",
     );
     const blob = join(collection, `${id}.blob`);
     const openBlobs = () =>
@@ -791,7 +873,62 @@ describe("owner scoping", () => {
     }
   });
 
-  test("an artifact is addressable only under its owner", async () => {
+  // Regression: #3674 Artifact image previews must not read outside the published tree.
+  test("artifact file reads refuse traversal and symlink escapes", async () => {
+    const owner = "owner-a";
+    const created = await artifacts.create(app.artifacts, {
+      owner,
+      title: "Image guide",
+    });
+    const artifact = String(created.id);
+    const repo = String(created.repo_path);
+    const fileUrl = `/api/artifacts/${artifact}/file?agent=${owner}&path=`;
+    await writeFile(join(repo, "index.md"), "# Image guide\n");
+    await artifacts.publish(app.artifacts, owner, artifact);
+    const ownerRoot = join(app.artifacts.artifactsDir, owner);
+    const outside = join(ownerRoot, "outside-figure.svg");
+    const escape = join(repo, "alias-figure.svg");
+    await writeFile(outside, '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    await symlink(outside, escape);
+    try {
+      for (const [path, status] of [
+        ["../outside-figure.svg", 400],
+        [outside, 400],
+        ["alias-figure.svg", 404],
+      ] as const) {
+        expect((await get(fileUrl + encodeURIComponent(path))).status).toBe(
+          status,
+        );
+        expect(
+          (
+            await get(
+              `/api/conversations/${owner}/path-image?${new URLSearchParams({ artifact, path })}`,
+            )
+          ).status,
+        ).toBe(404);
+      }
+      expect((await get(fileUrl + "%2e%2e%2foutside-figure.svg")).status).toBe(
+        400,
+      );
+
+      await Bun.$`git -C ${repo} add -- alias-figure.svg`.quiet();
+      const tree = (await Bun.$`git -C ${repo} write-tree`.text()).trim();
+      const commit = (
+        await Bun.$`git -C ${repo} commit-tree ${tree} -p HEAD -m ${"Track the image symlink"}`.text()
+      ).trim();
+      await Bun.$`git -C ${repo} update-ref ${artifacts.GIT_REF} ${commit}`.quiet();
+      const refused = await get(fileUrl + "alias-figure.svg");
+      expect([refused.status, refused.body]).toEqual([
+        400,
+        { json: { detail: "artifact tree contains a symlink or submodule" } },
+      ]);
+    } finally {
+      await unlink(escape);
+      await unlink(outside);
+    }
+  });
+
+  test("artifact files and saved app state are addressable only under their owner", async () => {
     const other = refs.values.get("art_b")!;
     expect(
       (await get(`/api/artifacts/${other}/file?agent=owner-b&path=notes.md`))
@@ -802,6 +939,59 @@ describe("owner scoping", () => {
         (await get(`/api/artifacts/${other}/file?agent=${agent}&path=notes.md`))
           .status,
       ).toBe(404);
+    const artifact = refs.values.get("art_a")!;
+    const base = `http://127.0.0.1:${app.running.port}`;
+    const state = (agent: string) =>
+      `${base}/api/artifacts/${artifact}/app-state?agent=${agent}`;
+    const ownState = state("owner-a");
+    const json = { "content-type": "application/json", origin: base };
+    const put = (
+      url: string,
+      headers: Record<string, string>,
+      body = '{"attendees":2}',
+    ) => fetch(url, { method: "PUT", headers, body });
+    expect((await fetch(ownState)).status).toBe(200);
+    expect((await put(ownState, json)).status).toBe(204);
+    for (const agent of ["owner-b", "missing-owner"]) {
+      expect((await fetch(state(agent))).status).toBe(404);
+      expect((await put(state(agent), json)).status).toBe(404);
+    }
+    for (const origin of ["null", "https://another-site.example"]) {
+      const denied = await put(ownState, { ...json, origin }, "false");
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({
+        detail: "cross-site request blocked",
+      });
+    }
+    const authorization = `Bearer ${(await app.backendKeys.mint("app-state-test")).key}`;
+    for (const marker of [
+      { "x-recurse-agent": "" },
+      { "x-recurse-agent-caller": "owner-a", authorization },
+      { "x-loopback-token": app.loopbackToken },
+    ] as Record<string, string>[]) {
+      expect((await fetch(ownState, { headers: marker })).status).toBe(403);
+      expect(
+        (await put(ownState, { ...json, ...marker }, "false")).status,
+      ).toBe(403);
+    }
+    expect(
+      (await put(ownState, { ...json, "content-type": "text/plain" })).status,
+    ).toBe(415);
+    expect((await put(ownState, json, "attendees:2")).status).toBe(400);
+    expect(
+      (await put(ownState, json, JSON.stringify("ä".repeat(131072)))).status,
+    ).toBe(413);
+    const saved = await fetch(ownState, { headers: { authorization } });
+    expect(saved.status).toBe(200);
+    expect(saved.headers.get("cache-control")).toBe("private, no-store");
+    expect(await saved.json()).toEqual({ attendees: 2 });
+    expect(
+      (
+        await fetch(ownState, {
+          headers: { "if-none-match": saved.headers.get("etag")! },
+        })
+      ).status,
+    ).toBe(304);
   });
 });
 

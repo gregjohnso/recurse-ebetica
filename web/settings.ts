@@ -1,4 +1,4 @@
-// Settings rebuilds sections on open and target changes (settings/target.ts).
+// Settings mounts only the open category; closing removes its controls.
 // Label controls; add text only for non-obvious consequences or actionable
 // errors. Do not expose implementation names. Each section or list item has at
 // most one primary button for its main action.
@@ -9,7 +9,7 @@ import { backends } from "./backends/backend.js";
 import {
   buildClaudeSection,
   buildOpenAISection,
-  buildOpenRouterSection,
+  buildProviderApiKeySection,
   buildCustomKeysSection,
   buildMuseSubscriptionSection,
   SHOW_MUSE_SUBSCRIPTION,
@@ -17,23 +17,32 @@ import {
 import {
   buildPromptCacheSection,
   buildMaximumContextSection,
+  buildLadderSection,
   buildModelMenuSection,
 } from "./settings/models.js";
 import { clearSkillsCache } from "./skills.js";
 import { installFocusTrap, restoreFocus } from "./focus_trap.js";
-import { buildThemeSection } from "./settings/theme.js";
+import { buildThemeSection, cancelThemeCssPreview } from "./settings/theme.js";
 import { buildBrandingSection } from "./settings/branding.js";
 import { buildSidebarSection } from "./settings/sidebar.js";
+import {
+  buildShortcutsSection,
+  buildTipsLinkSection,
+} from "./settings/shortcuts.js";
+import { buildTwoFactorSection } from "./settings/two-factor.js";
 import { buildMcpStatus } from "./settings/mcp.js";
 import { buildConnectedBackends } from "./settings/backends.js";
-import { buildNotificationsSection } from "./settings/notifications.js";
-import { buildUpdatesSection, showRelease } from "./settings/updates.js";
-import { buildShortcutsSection } from "./settings/shortcuts.js";
-import { buildStatusLegend } from "./settings/status-legend.js";
 import {
+  buildHooksSection,
+  buildNotificationsSection,
+} from "./settings/index.js";
+import { hideVersion, showVersion } from "./settings/updates.js";
+import {
+  CATEGORY_LABELS,
   categoryButton,
   categoryPage,
   closeSettingsDetails,
+  relayoutSettingsDetails,
   settingsDetail,
   settingsSectionShell,
   type Category,
@@ -51,24 +60,64 @@ async function errDetail(r: Response, fallback: string): Promise<string> {
 }
 
 type BuildFn = (body: HTMLElement, close: () => void) => void;
-const settingsSections: { title: string; cat: Category; build: BuildFn }[] = [];
-const settingsSection = (title: string, cat: Category, build: BuildFn) =>
-  settingsSections.push({ title, cat, build });
+type Section = { title: string; cat: Category; build: BuildFn };
+const section = (title: string, cat: Category, build: BuildFn): Section => ({
+  title,
+  cat,
+  build,
+});
+/** Sections for the Recurse chosen in Settings, in page order. */
+const remoteSections = [
+  section("Claude", "providers", buildClaudeSection),
+  section("OpenAI", "providers", buildOpenAISection),
+  ...(SHOW_MUSE_SUBSCRIPTION
+    ? [section("Muse", "providers", buildMuseSubscriptionSection)]
+    : []),
+  section("Gemini", "providers", (body) =>
+    buildProviderApiKeySection(body, "Gemini"),
+  ),
+  section("OpenRouter", "providers", (body) =>
+    buildProviderApiKeySection(body, "OpenRouter"),
+  ),
+  section("Custom model keys", "providers", buildCustomKeysSection),
+  section("Safety review", "models", buildLadderSection),
+  section("Model menu", "models", buildModelMenuSection),
+  section("Context", "models", buildPromptCacheSection),
+  section("Maximum context window", "models", buildMaximumContextSection),
+  section("MCP servers", "agents", buildMcpSection),
+];
+/** This Recurse's own sections, before the chosen Recurse's in a category. */
+const homeSections = [
+  section("Notifications", "agents", buildNotificationsSection),
+  section("Hooks", "agents", buildHooksSection),
+  section("Deleted agents' history", "agents", buildDeletedHistorySection),
+  section("Theme", "appearance", buildThemeSection),
+  section("Name and icon", "appearance", buildBrandingSection),
+  section("Sidebar", "appearance", buildSidebarSection),
+  section("Connected remotes", "remotes", buildConnectedBackends),
+  section("Change password", "account", buildPasswordSection),
+  section("Two-factor sign-in", "account", buildTwoFactorSection),
+  section("Session", "account", buildSessionSection),
+  section("Tips", "tips", buildTipsLinkSection),
+  section("Keyboard shortcuts", "tips", buildShortcutsSection),
+];
+/** The category last chosen in this browser; Settings reopens on it. */
+const LAST_CATEGORY_KEY = "recurse.settingsCategory";
 // Login sections show the provider's tile and login state.
-const PROVIDERS = new Set(["Claude", "OpenAI", "Muse", "OpenRouter"]);
+const PROVIDERS = new Set(["Claude", "OpenAI", "Muse", "Gemini", "OpenRouter"]);
 
 const settingsOverlay = $("#settings-overlay")!;
 const settingsModal = $("#settings-modal")!;
 let settingsReturnFocus: HTMLElement | null = null;
 installFocusTrap(
   settingsModal,
-  () => !settingsModal.querySelector("dialog[open]"),
+  () => !settingsModal.querySelector("dialog:modal"),
 );
 const settingsBackend = $<HTMLSelectElement>("#settings-backend")!;
 settingsBackend.onchange = () => renderSettings(settingsBackend.value);
 let showCategory: (cat: Category, drill: boolean) => void = () => {};
 /** Open Settings; a category opens that page directly, also on phones. */
-export function openSettings(cat?: Category) {
+function openSettings(cat?: Category) {
   const active =
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -101,60 +150,49 @@ export function openSettings(cat?: Category) {
   if (target) setTimeout(() => target.focus(), 30);
 }
 const settingsRelease = $("#settings-release")!;
-/** Build every section for one Recurse: "" is this one, else a remote label. */
+/** Mount one category for this Recurse or a remote, never hidden forms. */
 function renderSettings(label: string) {
+  cancelThemeCssPreview();
   closeSettingsDetails();
   setSettingsLabel(label);
   settingsBackend.value = label;
-  void showRelease(settingsRelease, label);
+  showVersion(settingsRelease, label);
   const pane = $("#settings-sections")!;
   const nav = $("#settings-nav")!;
-  pane.textContent = "";
-  nav.textContent = "";
-  let current: Category | null = null;
-  const pages: HTMLElement[] = [];
-  // Invariant: Phones show the category list until a category is chosen;
-  // wide screens always show the sidebar and the chosen page side by side.
+  pane.replaceChildren();
+  nav.replaceChildren();
+  const sections = label
+    ? remoteSections
+    : [...homeSections, ...remoteSections];
+  const cats = (Object.keys(CATEGORY_LABELS) as Category[]).filter((cat) =>
+    sections.some((s) => s.cat === cat),
+  );
+  let last: string | null = null;
+  try {
+    last = localStorage.getItem(LAST_CATEGORY_KEY);
+  } catch {}
+  let current = cats.find((cat) => cat === last) ?? cats[0]!;
+  let mounted: Category | null = null;
+  const back = () => {
+    if (settingsDepth() === 2) return history.back();
+    show(current, false);
+    nav.querySelector<HTMLElement>(`[data-cat="${current}"]`)?.focus();
+  };
   const show = (cat: Category, drill: boolean) => {
     settingsModal.classList.toggle("drilled", drill);
     for (const btn of nav.querySelectorAll("button"))
       btn.classList.toggle("on", btn.dataset.cat === cat);
-    if (current === cat) return;
     current = cat;
-    for (const page of pages) page.hidden = page.dataset.cat !== cat;
-  };
-  showCategory = show;
-  const back = () => {
-    if (settingsDepth() === 2) return history.back();
-    settingsModal.classList.remove("drilled");
-    nav.querySelector<HTMLElement>(`[data-cat="${current}"]`)?.focus();
-  };
-  const cats = label
-    ? (["auth", "models", "agents"] as const)
-    : ([
-        "account",
-        "appearance",
-        "auth",
-        "models",
-        "agents",
-        "keyboard",
-        "status",
-      ] as const);
-  for (const cat of cats) {
-    const btn = categoryButton(cat);
-    btn.onclick = () => {
-      show(cat, true);
-      const link = pages
-        .find((page) => !page.hidden)
-        ?.querySelector<HTMLElement>(".settings-back");
-      if (link?.offsetParent) {
-        pushSettingsEntry(2);
-        link.focus();
-      }
-    };
-    nav.appendChild(btn);
+    if (mounted === cat && (!phoneSettings.matches || drill)) return;
+    cancelThemeCssPreview();
+    closeSettingsDetails();
+    pane.replaceChildren();
+    mounted = null;
+    if (phoneSettings.matches && !drill) return;
     const page = categoryPage(cat, back);
-    for (const s of settingsSections.filter((x) => x.cat === cat)) {
+    page.hidden = false;
+    pane.appendChild(page);
+    for (const s of sections.filter((x) => x.cat === cat)) {
       const { section, body } = settingsSectionShell(
         s.title,
         PROVIDERS.has(s.title),
@@ -162,13 +200,40 @@ function renderSettings(label: string) {
       page.appendChild(section);
       s.build(body, closeSettings);
     }
-    pane.appendChild(page);
-    pages.push(page);
+    mounted = cat;
+  };
+  showCategory = show;
+  for (const cat of cats) {
+    const btn = categoryButton(cat);
+    btn.onclick = () => {
+      try {
+        localStorage.setItem(LAST_CATEGORY_KEY, cat);
+      } catch {}
+      show(cat, true);
+      const link = pane.querySelector<HTMLElement>(".settings-back");
+      if (link?.offsetParent) {
+        pushSettingsEntry(2);
+        link.focus();
+      }
+    };
+    nav.appendChild(btn);
   }
-  show(cats[0], false);
+  show(current, false);
 }
 const phoneSettings = matchMedia("(max-width: 700px)");
 const settingsDepth = (): number => Number(history.state?.settings) || 0;
+phoneSettings.addEventListener("change", () => {
+  if (!settingsOpen()) return;
+  const category = $("#settings-nav button.on")?.dataset.cat as
+    | Category
+    | undefined;
+  if (!category) return;
+  if (phoneSettings.matches && $("#settings-sections .settings-cat")) {
+    settingsModal.classList.add("drilled");
+    if (settingsDepth() === 1) pushSettingsEntry(2);
+  } else if (!phoneSettings.matches) showCategory(category, false);
+  relayoutSettingsDetails();
+});
 let unwinding = false;
 function unwind(): void {
   unwinding = true;
@@ -211,13 +276,19 @@ window.addEventListener("popstate", () => {
   if (location.href !== settingsHref) return;
   const depth = settingsDepth();
   if (depth === 1 && settingsModal.classList.contains("drilled")) {
-    settingsModal.classList.remove("drilled");
-    $("#settings-nav button.on")?.focus();
+    const selected = $("#settings-nav button.on")!;
+    showCategory(selected.dataset.cat as Category, false);
+    selected.focus();
   } else if (depth === 0) closeSettings();
 });
 export function closeSettings(): boolean {
   if (!settingsOverlay.classList.contains("on")) return false;
+  cancelThemeCssPreview();
   closeSettingsDetails();
+  $("#settings-sections")!.replaceChildren();
+  $("#settings-nav")!.replaceChildren();
+  hideVersion(settingsRelease);
+  showCategory = () => {};
   if (settingsDepth() && !unwinding) unwind();
   else seen();
   settingsOverlay.classList.remove("on");
@@ -237,11 +308,8 @@ $("#settings-close")!.onclick = closeSettings;
 settingsOverlay.addEventListener("click", (e) => {
   if (e.target === settingsOverlay) closeSettings();
 });
-settingsSection("Theme", "appearance", buildThemeSection);
-settingsSection("Name and icon", "appearance", buildBrandingSection);
-settingsSection("Sidebar", "appearance", buildSidebarSection);
-settingsSection("Remotes", "account", buildConnectedBackends);
-settingsSection("Change password", "account", (body) => {
+function buildPasswordSection(body: HTMLElement): void {
+  body.dataset.themeProtected = "change-password";
   body.innerHTML = `
     <form autocomplete="off">
       <div class="group">
@@ -277,10 +345,14 @@ settingsSection("Change password", "account", (body) => {
     }
     btn.disabled = true;
     try {
-      const r = await homeJpost("/api/password", {
-        current: val("current"),
-        new: val("new"),
-      });
+      const r = await homeJpost(
+        "/api/password",
+        {
+          current: val("current"),
+          new: val("new"),
+        },
+        { renewsSession: true },
+      );
       if (r.ok) {
         clearSkillsCache();
         form.reset();
@@ -298,24 +370,17 @@ settingsSection("Change password", "account", (body) => {
       btn.disabled = false;
     }
   });
-});
+}
 
-settingsSection("Claude", "auth", buildClaudeSection);
-settingsSection("OpenAI", "auth", buildOpenAISection);
-if (SHOW_MUSE_SUBSCRIPTION)
-  settingsSection("Muse", "auth", buildMuseSubscriptionSection);
-settingsSection("OpenRouter", "auth", buildOpenRouterSection);
-settingsSection("Custom model keys", "auth", buildCustomKeysSection);
-
-settingsSection("Deleted agents' history", "account", (body) => {
+function buildDeletedHistorySection(body: HTMLElement): void {
   const { api, jpost } = settingsClient();
   body.innerHTML = `<form>
     <div class="group"><label class="item">Keep deleted agents' history
       <span class="control"><input id="deleted-agent-history" type="number"
         aria-label="Keep deleted agents' history (days)" min="1" max="36500"
-        step="1" required> days</span></label></div>
+        step="1" required disabled> days</span></label></div>
     <div class="actions"><p class="msg"></p>
-      <button type="submit" class="primary">Save</button></div></form>`;
+      <button type="submit" class="primary" disabled>Save</button></div></form>`;
   const form = body.querySelector("form")!;
   const input = body.querySelector("input")!;
   const button = body.querySelector("button")!;
@@ -331,7 +396,10 @@ settingsSection("Deleted agents' history", "account", (body) => {
     })
     .catch(() => {
       msg.textContent = "Couldn't load deleted agents' history settings.";
-    });
+    })
+    // Invariant: the stored value loads before the operator can type, so it
+    // never replaces their edit.
+    .finally(() => (input.disabled = button.disabled = false));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     button.disabled = true;
@@ -352,11 +420,7 @@ settingsSection("Deleted agents' history", "account", (body) => {
       button.disabled = false;
     }
   });
-});
-
-settingsSection("Prompt cache", "models", buildPromptCacheSection);
-settingsSection("Maximum context window", "models", buildMaximumContextSection);
-settingsSection("Model menu", "models", buildModelMenuSection);
+}
 
 // ---- section: MCP servers ----
 // Checked before Save so a paste slip shows under the box; the server still
@@ -370,14 +434,12 @@ function mcpJsonError(text: string): string | null {
   }
 }
 
-settingsSection("Keyboard shortcuts", "keyboard", buildShortcutsSection);
-settingsSection("Agent status", "status", buildStatusLegend);
-settingsSection("MCP servers", "agents", (body) => {
+function buildMcpSection(body: HTMLElement): void {
   const { api } = settingsClient();
   body.innerHTML = `
     <form>
       <textarea class="tokenjson" rows="10" autocomplete="off"
-        spellcheck="false" aria-label="MCP servers JSON"></textarea>
+        spellcheck="false" aria-label="MCP servers JSON" disabled></textarea>
       <p class="msg err json-err" role="alert" hidden></p>
       <div class="actions"><p class="msg"></p>
         <button type="submit" class="primary" disabled>Save</button></div>
@@ -400,20 +462,22 @@ settingsSection("MCP servers", "agents", (body) => {
     msg.className = "msg " + cls;
     msg.textContent = text;
   };
+  show("", "Loading…");
   api("/api/settings/mcp-servers")
     .then(async (r) => {
       if (r.status === 400) {
         show("err", `${await errDetail(r, "")}. Saving replaces the file.`);
         loaded = true;
-        button.disabled = false;
+        input.disabled = button.disabled = false;
         return;
       }
       if (!r.ok) throw new Error(await errDetail(r, ""));
       input.value = ((await r.json()) as { text: string }).text;
-      // Invariant: Save replaces the whole file, so it waits for the stored
-      // servers.
+      show("", "");
+      // Invariant: Save replaces the whole file, and the stored servers would
+      // replace typed text, so editing and Save wait for them.
       loaded = true;
-      button.disabled = false;
+      input.disabled = button.disabled = false;
     })
     .catch((error: Error) =>
       show("err", error.message || "Couldn't load the MCP servers."),
@@ -425,7 +489,9 @@ settingsSection("MCP servers", "agents", (body) => {
     const invalid = mcpJsonError(input.value);
     showJsonErr(invalid ?? "");
     if (invalid) return;
-    button.disabled = true;
+    // Invariant: the saved text replaces the box, so it stays read-only, not
+    // disabled (which would drop its focus), until the save settles.
+    input.readOnly = button.disabled = true;
     try {
       const r = await api("/api/settings/mcp-servers", {
         method: "PUT",
@@ -442,14 +508,13 @@ settingsSection("MCP servers", "agents", (body) => {
     } catch {
       show("err", "Network error. Try again.");
     } finally {
+      input.readOnly = false;
       button.disabled = !loaded;
     }
   });
-});
+}
 
-settingsSection("Notifications", "account", buildNotificationsSection);
-settingsSection("Updates", "account", buildUpdatesSection);
-settingsSection("Session", "account", (body) => {
+function buildSessionSection(body: HTMLElement): void {
   body.innerHTML = `
     <div class="group"><button type="button" class="item danger">Log out</button></div>`;
   body.querySelector("button")!.onclick = async () => {
@@ -459,4 +524,4 @@ settingsSection("Session", "account", (body) => {
     } catch {}
     location.reload();
   };
-});
+}

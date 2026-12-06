@@ -1,39 +1,233 @@
 import { expect } from "bun:test";
-declare const document: any;
+import type { Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 declare const window: any;
 declare const MutationObserver: any;
 import {
   captureErrors,
-  gotoRoot,
-  mockConversation,
   postFixture,
-  waitForLayout,
+  screenshot,
   type BrowserTest,
-} from "./common";
-import { row as fixtureRow } from "./fixtures";
-import recorded from "./fixtures/durable-compaction-jump.json";
-import recordedThinking from "./fixtures/thinking-stream.json";
+} from "./harness";
+import { recordJumpHighlight } from "./thread_helpers";
+import { focusComposer, waitForLayout } from "./app_page";
+import {
+  checkedHitPoint,
+  checkedTap,
+  expectHitCorners,
+  visibleAndUncovered,
+  answerDialog,
+} from "./page_checks";
 import { renderThemeCss, themeDefaults, themePalettes } from "../../src/themes";
-
-function withThinkingCleanup(
-  test: BrowserTest,
-  agent = "durable-thinking",
-): BrowserTest {
-  const wrapped: BrowserTest = async (...args) => {
-    try {
-      await test(...args);
-    } finally {
-      await postFixture(args[1], `durable-thinking-cleanup?agent=${agent}`);
-    }
-  };
-  Object.defineProperty(wrapped, "name", { value: test.name });
-  return wrapped;
-}
+import type { TreeUpdate } from "../../src/web/tree_protocol";
 
 const shots = process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
+const sleeping = () =>
+  Bun.spawnSync(["pgrep", "-x", "-f", "sleep 31[.]25"]).stdout.toString();
+
+async function startSleepingTurn(page: Page, base: string, agent: string) {
+  await page.goto(`${base}#agent=${agent}`);
+  await page.locator("#input").fill("Sleep a while.");
+  await page.locator("#send").click();
+  await page.locator(".working.status-bar").waitFor();
+  await browserExpect.poll(sleeping).not.toBe("");
+}
 
 export const tests: BrowserTest[] = [
-  // Regression: #2317 Durable context categories disappeared after #2281/#2299. (also #2515 System and User prompts used near-identical blues.)
+  // Feature: #3331 Imported Pi history keeps recorded times and inline tool details.
+  async function test_imported_pi_history(browser, base) {
+    const { agent } = await postFixture(base, "import-recorded-pi");
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+    });
+    const errors = captureErrors(page);
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      const reply =
+        'The bash command printed "one", "two", and "three" (with a 2-second pause before "three"), and notes.txt contains the two lines "alpha" and "beta".';
+      await page.getByText(reply, { exact: true }).waitFor();
+      const view = await page.request.get(
+        `${base}api/conversations/${agent}/view?limit=100`,
+      );
+      expect(view.status()).toBe(200);
+      const { blocks } = await view.json();
+      expect(
+        blocks
+          .filter((row: any) => row.role === "assistant" && row.kind === "text")
+          .map((row: any) => row.model_time_ms),
+      ).toEqual([8068, 8068]);
+      const calls = blocks.filter((row: any) => row.kind === "tool_call");
+      expect(
+        calls.map((row: any) => ({
+          name: row.name,
+          args: row.args,
+          result: row.result,
+          artifact: row.artifact_id,
+        })),
+      ).toEqual([
+        {
+          name: "bash",
+          args: "printf 'one\\ntwo\\n'; sleep 2; echo three",
+          result: "one\ntwo\nthree\n",
+          artifact: undefined,
+        },
+        {
+          name: "read",
+          args: '{"path":"notes.txt"}',
+          result: "alpha\nbeta\n",
+          artifact: undefined,
+        },
+      ]);
+      await page
+        .getByRole("button", { name: "Expand all", exact: true })
+        .click();
+      await page.getByText("Thought for 8s", { exact: false }).waitFor();
+      for (const [input, output] of [
+        ["notes.txt", "alpha\nbeta\n"],
+        ["printf 'one\\ntwo\\n'; sleep 2; echo three", "one\ntwo\nthree\n"],
+      ]) {
+        const tool = page.locator(".turn-tool", { hasText: input });
+        expect(await tool.locator(".turn-tool-detail").innerText()).toBe(input);
+        await tool.locator(".turn-tool-head").click();
+        const detail = tool.locator('.tool-payload[aria-label="Output"] pre');
+        await detail.waitFor();
+        expect(await detail.innerText()).toBe(output);
+      }
+      expect(errors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+  async function test_hook_rewritten_call_shows_what_ran(browser, base) {
+    const { agent } = await postFixture(base, "hook-rewritten-call");
+    for (const width of [1280, 390]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+      });
+      const errors = captureErrors(page);
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page.getByText("The last two commits are listed.").waitFor();
+        await page
+          .getByRole("button", { name: "Expand all", exact: true })
+          .click();
+        const tool = page.locator(".turn-tool", { hasText: "git log -2" });
+        await tool.locator(".turn-tool-head").click();
+        const ran = tool.locator(
+          '.tool-payload[aria-label="Ran as changed by a hook"]',
+        );
+        await ran.waitFor();
+        expect(await ran.locator("pre").innerText()).toBe(
+          "git --no-pager log -2",
+        );
+        expect(
+          await tool
+            .locator('.tool-payload[aria-label="Full command"] pre')
+            .innerText(),
+        ).toBe("git log -2");
+        await screenshot(page, `hook-rewritten-call-${width}`);
+        expect(errors).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    }
+  },
+  async function test_hook_context_shows_the_text_sent(browser, base) {
+    const { agent } = await postFixture(base, "hook-context");
+    for (const width of [1280, 390]) {
+      const page = await browser.newPage({
+        viewport: { width, height: 900 },
+        hasTouch: width < 700,
+        isMobile: width < 700,
+      });
+      const errors = captureErrors(page);
+      try {
+        await page.goto(`${base}#agent=${agent}`);
+        await page.getByText("Two files changed on main.").waitFor();
+        const row = page.getByRole("button", {
+          name: "Show text added by hook branch.ts",
+        });
+        await browserExpect(row).toHaveText("Added by hook branch.ts");
+        await browserExpect(row).toHaveAttribute("aria-expanded", "false");
+        await browserExpect(page.locator(".hook-context pre")).toHaveCount(0);
+        if (width < 700)
+          await expectHitCorners(row, 44, {
+            horizontalInset: 1,
+            verticalInset: 1,
+          });
+        await screenshot(page, `hook-context-collapsed-${width}`);
+        if (width < 700) await checkedTap(row, { x: 1, y: 1 });
+        else {
+          const { x, y } = await checkedHitPoint(row, { x: 1, y: 1 });
+          await page.mouse.click(x, y);
+        }
+        const text = page.locator(".hook-context pre");
+        await browserExpect(text).toBeVisible();
+        expect(await text.innerText()).toBe(
+          'Hook "branch.ts" (local): Current branch: main\nUncommitted files: 2\n\nEnvironment set by hooks:\nGIT_BRANCH=main (branch.ts (local))',
+        );
+        await screenshot(page, `hook-context-open-${width}`);
+        expect(errors).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    }
+  },
+  async function test_imported_pi_compaction_jump(browser, base) {
+    const { agent } = await postFixture(base, "import-recorded-pi-compaction");
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+    });
+    try {
+      await page.goto(`${base}#agent=${agent}`);
+      const notice = page.locator(".thread-marker", {
+        hasText: "Context compacted at 45k tokens.",
+      });
+      await notice.waitFor();
+      await browserExpect(page.locator(".compacted-activity")).toHaveCount(0);
+      const view = await page.request.get(
+        `${base}api/conversations/${agent}/view?limit=100`,
+      );
+      expect(view.ok()).toBe(true);
+      const { blocks } = await view.json();
+      expect(blocks.filter((row: any) => row.role === "user")).toHaveLength(2);
+      expect(blocks.some((row: any) => row.role === "compaction")).toBe(false);
+      const replies = blocks.filter(
+        (row: any) =>
+          row.role === "assistant" && row.text === "Captured message",
+      );
+      expect(replies).toHaveLength(2);
+      const firstReplyAfterCut = replies[1];
+      const highlight = await recordJumpHighlight(page);
+      await notice
+        .getByRole("button", { name: "Jump to first kept message" })
+        .click();
+      expect(await highlight()).toBe(`row:${firstReplyAfterCut.id}`);
+    } finally {
+      await page.close();
+    }
+
+    const failure = await postFixture(
+      base,
+      "import-recorded-pi-compaction-failure",
+    );
+    const failedSession = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+    });
+    try {
+      await failedSession.goto(`${base}#agent=${failure.agent}`);
+      const failedNotice = failedSession.locator(".thread-marker", {
+        hasText: "Compaction failed: instant-summarizer-error:socket closed",
+      });
+      await browserExpect(failedNotice).toHaveText(
+        "Compaction failed: instant-summarizer-error:socket closed",
+      );
+      await browserExpect(failedNotice.getByRole("button")).toHaveCount(0);
+    } finally {
+      await failedSession.close();
+    }
+  },
+  // Regression: #2317 #2515 #3565 show distinct Durable context categories after #2281/#2299; Shift+C preserves desktop layout; #3615 keeps the last text line close to the controls.
   async function test_recorded_durable_context_split(browser, base) {
     const { agent, tokens } = await postFixture(base, "seed-durable-context");
     expect(tokens).toBeGreaterThan(0);
@@ -48,7 +242,103 @@ export const tests: BrowserTest[] = [
         .locator("#conv-title")
         .filter({ hasText: "Recorded Durable context" })
         .waitFor();
+      const expectCompactGap = async (page: Page) => {
+        const gaps = await page.locator("#input").evaluate((field) => {
+          const { paddingTop, lineHeight } = getComputedStyle(field);
+          const lineBottom =
+            field.getBoundingClientRect().top +
+            parseFloat(paddingTop) +
+            parseFloat(lineHeight);
+          return ["#send", "#model-trigger"].map(
+            (selector) =>
+              field.ownerDocument
+                .querySelector(selector)!
+                .getBoundingClientRect().top - lineBottom,
+          );
+        });
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(0);
+        expect(
+          Math.max(...gaps),
+          `${page.viewportSize()!.width}px: placeholder to Send and effort pill`,
+        ).toBeLessThanOrEqual(14);
+      };
+      await focusComposer(page);
+      await page.locator("#context-indicator.on").waitFor();
+      await waitForLayout(page);
+      await expectCompactGap(page);
+      const touch = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
+        hasTouch: true,
+      });
+      try {
+        await touch.goto(`${base}#agent=${agent}`);
+        await touch.locator("#context-indicator.on").waitFor();
+        await waitForLayout(touch);
+        expect(
+          await touch.evaluate(() => matchMedia("(pointer: coarse)").matches),
+        ).toBe(true);
+        await expectCompactGap(touch);
+        for (const touchPage of [page, touch]) {
+          for (const selector of [
+            "#attach",
+            "#send",
+            "#context-indicator",
+            "#model-trigger",
+          ])
+            await expectHitCorners(touchPage.locator(selector), 44, {
+              centerOnHitArea: touchPage === touch,
+            });
+        }
+        const field = touch.locator("#input");
+        const draft = "Keep this draft.";
+        await field.fill(draft);
+        for (const edge of ["left", "right"] as const) {
+          await field.blur();
+          const point = await field.evaluate((el, edge) => {
+            const rect = el.getBoundingClientRect();
+            return {
+              x: rect[edge] + (edge === "left" ? 2 : -2),
+              y: rect.bottom - 2,
+            };
+          }, edge);
+          await touch.touchscreen.tap(point.x, point.y);
+          await browserExpect(field).toBeFocused();
+          await browserExpect(field).toHaveValue(draft);
+        }
+      } finally {
+        await touch.close();
+      }
       await page.locator("#context-indicator").click();
+      const desktop = await browser.newPage({
+        viewport: { width: 1280, height: 900 },
+      });
+      try {
+        await desktop.goto(`${base}#agent=${agent}`);
+        await desktop
+          .locator("#context-indicator.on")
+          .waitFor({ state: "attached" });
+        await waitForLayout(desktop);
+        await expectCompactGap(desktop);
+        await visibleAndUncovered(desktop, "#context-indicator");
+        const composer = desktop.locator("#composer");
+        const card = await composer.boundingBox();
+        await desktop.keyboard.press("Shift+C");
+        await visibleAndUncovered(desktop, "#context-close");
+        expect(
+          await desktop
+            .locator("#context-close")
+            .evaluate(
+              (button) => button.ownerDocument.activeElement === button,
+            ),
+        ).toBeTrue();
+        await browserExpect(desktop.locator("#conv-controls")).toBeVisible();
+        expect(await composer.boundingBox()).toEqual(card);
+        await desktop.keyboard.press("Escape");
+        await visibleAndUncovered(desktop, "#context-indicator");
+        expect(await composer.boundingBox()).toEqual(card);
+      } finally {
+        await desktop.close();
+      }
       const body = page.locator("#context-body");
       await body
         .getByText("The total is provider-reported.", { exact: false })
@@ -103,8 +393,8 @@ export const tests: BrowserTest[] = [
     }
   },
 
-  // Regression: #2333 live timer updates must not prevent pending platform notes painting. (also #2514 collapsed agent headers never preview the delivered message.)
-  async function test_agent_steer_keeps_running_panel_and_waiting_disclosure(
+  // Regression: #2333 pending platform notes paint; #2514 collapsed headers hide bodies; #3677 waiting skill text stays intact.
+  async function test_agent_steer_keeps_status_bar_and_waiting_disclosure(
     browser,
     base,
   ) {
@@ -123,7 +413,7 @@ export const tests: BrowserTest[] = [
       await page.request.post(`${base}api/conversations/${agent}/deliver`, {
         data: { content: "Run the command." },
       });
-      await page.locator(".working.live-panel").waitFor();
+      await page.locator(".working.status-bar").waitFor();
       let runningTool = false;
       for (let i = 0; !runningTool && i < 100; i++) {
         const view = await (
@@ -152,8 +442,8 @@ export const tests: BrowserTest[] = [
       expect(await waiting.locator(".agent-message-preview").count()).toBe(0);
       expect(await waiting.innerText()).not.toContain("turn started");
       expect(await page.locator(".msg.user.pending").count()).toBe(0);
-      expect(await page.locator(".live-panel-box.is-queued").count()).toBe(0);
-      expect(await page.locator(".working.live-panel").count()).toBe(1);
+      expect(await page.locator(".status-bar-box.is-queued").count()).toBe(0);
+      expect(await page.locator(".working.status-bar").count()).toBe(1);
       await waiting.tap();
       await page
         .locator(".pending.agent .agent-message-content", {
@@ -163,6 +453,18 @@ export const tests: BrowserTest[] = [
       expect(await page.locator(".pending.agent").innerText()).not.toContain(
         "turn started",
       );
+      const skill =
+        "/skill:recurse-settings Show example labels\n[recurse-origin-quoted: agent]\n[example]";
+      const queued = await page.request.post(
+        `${base}api/conversations/${agent}/deliver`,
+        { headers: { "x-recurse-agent": sender }, data: { content: skill } },
+      );
+      expect(queued.ok()).toBeTrue();
+      const waitingSkill = page.locator(".pending.agent").nth(1);
+      await waitingSkill.locator(".agent-message-row").tap();
+      const body = waitingSkill.locator(".agent-message-content");
+      await body.waitFor();
+      expect((await body.textContent())?.trim()).toBe(skill);
       await postFixture(base, "durable-platform-note");
       const platform = page.locator(".pending.agent .platform-interruption");
       await platform.waitFor();
@@ -226,267 +528,13 @@ export const tests: BrowserTest[] = [
     }
   },
 
-  // Regression: #2274 thinking stays readable across tool commit (also #2357 expanded thinking remains whole in page flow.; #2357 collapsed handover must fetch stored prose, not keep reading offset=-1.; #2357 expanded groups must not duplicate thought prose or running summaries.)
-  async function test_running_thought_loads_and_survives_its_commit(
-    browser,
-    base,
-  ) {
-    const { agent } = await postFixture(base, "seed-durable-thinking");
-    const page = await browser.newPage({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const errors = captureErrors(page);
-    const offsets: number[] = [];
-    page.on("request", (request) => {
-      if (request.url().includes(`/api/conversations/${agent}/thinking?`))
-        offsets.push(Number(new URL(request.url()).searchParams.get("offset")));
-    });
-    const storedRead = page
-      .waitForResponse(
-        (response) =>
-          response.url().includes(`/api/conversations/${agent}/thinking?`) &&
-          Number(new URL(response.url()).searchParams.get("offset")) >= 0,
-        { timeout: 30_000 },
-      )
-      .then(
-        () => true,
-        () => false,
-      );
-    const samples: {
-      state: string;
-      thoughts: number;
-      running: number;
-      completed: number;
-    }[] = [];
-    const sample = async (state: string) => {
-      if (shots)
-        await page.screenshot({ path: `${shots}/dedupe-${state}.png` });
-      const text = recordedThinking.thinking.replace(/\s+/g, " ").trim();
-      const bodies = await page
-        .locator(".turn-thinking-body, .live-thinking-summary")
-        .allInnerTexts();
-      const summaries = await page
-        .locator(
-          ".activity-group-summary .turn-summary, .turn-series-toggle, .live-thinking-title",
-        )
-        .allInnerTexts();
-      samples.push({
-        state,
-        thoughts: bodies.filter(
-          (body) => body.replace(/\s+/g, " ").trim() === text,
-        ).length,
-        running: summaries.filter((line) => /\bRunning\b/.test(line)).length,
-        completed: summaries.filter((line) =>
-          /\bRan \d+ commands?\b/.test(line),
-        ).length,
-      });
-    };
-    const openGroup = async () => {
-      await page.locator(".activity-group-toggle").first().click();
-      await page.locator(".activity-group.open").first().waitFor();
-      await page.locator(".turn-series-toggle").first().waitFor();
-      for (const toggle of await page
-        .locator('.turn-series-toggle[aria-expanded="false"]')
-        .all())
-        await toggle.click();
-      for (const toggle of await page
-        .locator('.turn-thinking-toggle[aria-expanded="false"]')
-        .all())
-        await toggle.click();
-      await page.waitForFunction(
-        (text) =>
-          Array.from(
-            document.querySelectorAll(
-              '.turn-thinking-toggle[aria-expanded="true"]',
-            ),
-          ).every(
-            (toggle: any) =>
-              (
-                document.getElementById(toggle.getAttribute("aria-controls"))
-                  ?.innerText ?? ""
-              )
-                .replace(/\s+/g, " ")
-                .trim() === text,
-          ),
-        recordedThinking.thinking.replace(/\s+/g, " ").trim(),
-      );
-    };
-    await page.goto(`${base}#agent=${agent}`);
-    await page.locator("#input").fill("Replay the recorded streaming thought.");
-    await page.locator("#send").click();
-    await openGroup();
-    for (const toggle of await page
-      .locator('.live-thinking-copy[aria-expanded="false"]')
-      .all())
-      await toggle.click();
-    expect(offsets).toContain(-1);
-    const liveText = await page.request.get(
-      `${base}api/conversations/${agent}/thinking?offset=-1`,
-    );
-    expect(await liveText.json()).toEqual({
-      text: recordedThinking.thinking,
-      live: true,
-    });
-    const summary = page.locator(".live-thinking-summary");
-    expect(
-      await page
-        .locator(".turn-tool")
-        .first()
-        .getAttribute("data-message-offset"),
-    ).toBe("-1");
-    await page.locator(".activity-group-hide").first().click();
-    await page.waitForFunction(
-      (text) =>
-        document
-          .querySelector(".live-thinking-summary")
-          ?.innerText.replace(/\s+/g, " ")
-          .trim() === text,
-      recordedThinking.thinking.replace(/\s+/g, " ").trim(),
-    );
-    await sample("collapsed-live");
-    await openGroup();
-    await sample("expanded-live");
-    await page.locator(".activity-group-hide").first().click();
-    const readsBeforeCommit = offsets.length;
-    await postFixture(base, "durable-thinking-commit");
-    await page
-      .locator(".activity-group-summary .turn-summary")
-      .filter({ hasText: /\bRunning\b/ })
-      .first()
-      .waitFor();
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          (globalThis as any).requestAnimationFrame(() => resolve()),
-        ),
-    );
-    const storedReadWhileCollapsed = offsets
-      .slice(readsBeforeCommit)
-      .some((offset) => offset >= 0);
-    for (const toggle of await page
-      .locator('.live-thinking-copy[aria-expanded="false"]')
-      .all())
-      await toggle.click();
-    await summary
-      .getByText("Now running the sample command.", { exact: false })
-      .waitFor();
-    await sample("collapsed-committed");
-    if (shots)
-      await page.screenshot({ path: `${shots}/thinking-expanded.png` });
-    expect((await summary.innerText()).trim()).toBe(
-      recordedThinking.thinking.trim(),
-    );
-    expect(
-      await summary.evaluate((node) => ({
-        clipped: node.scrollHeight > node.clientHeight,
-        top: node.scrollTop,
-      })),
-    ).toEqual({ clipped: false, top: 0 });
-    await openGroup();
-    await page.waitForFunction(
-      () =>
-        Array.from(
-          document.querySelectorAll(".turn-tool[data-message-offset]"),
-        ).some((node: any) => Number(node.dataset.messageOffset) >= 0),
-      undefined,
-      { timeout: 30_000 },
-    );
-    expect(await storedRead).toBeTrue();
-    expect(offsets.some((offset) => offset >= 0)).toBeTrue();
-    const storedText = await page.request.get(
-      `${base}api/conversations/${agent}/thinking?offset=${offsets.find((offset) => offset >= 0)}`,
-    );
-    expect(await storedText.json()).toEqual({
-      text: recordedThinking.thinking,
-      live: false,
-    });
-    const thought = page.locator(".turn-thinking-toggle").first();
-    const body = page.locator(".turn-thinking-body").first();
-    await body
-      .getByText("Now running the sample command.", { exact: false })
-      .waitFor();
-    for (const toggle of await page
-      .locator('.live-thinking-copy[aria-expanded="false"]')
-      .all())
-      await toggle.click();
-    await sample("expanded-committed");
-    expect(storedReadWhileCollapsed).toBeTrue();
-    expect(samples).toEqual([
-      { state: "collapsed-live", thoughts: 1, running: 0, completed: 0 },
-      { state: "expanded-live", thoughts: 1, running: 0, completed: 0 },
-      { state: "collapsed-committed", thoughts: 1, running: 1, completed: 0 },
-      { state: "expanded-committed", thoughts: 1, running: 1, completed: 0 },
-    ]);
-    expect(await thought.getAttribute("aria-expanded")).toBe("true");
-    expect((await body.innerText()).trim()).toBe(
-      recordedThinking.thinking.replace(/\s+/g, " "),
-    );
-    expect(await summary.count()).toBe(0);
-    expect(await page.locator("#conv-status.running").count()).toBe(1);
-    await postFixture(base, "durable-release");
-    const secondThought = page.locator(".turn-thinking-toggle").nth(1);
-    await secondThought.waitFor();
-    expect(await thought.getAttribute("aria-expanded")).toBe("true");
-    expect(await secondThought.getAttribute("aria-expanded")).toBe("false");
-    await page
-      .getByText("Thinking stream finished.", { exact: true })
-      .waitFor();
-    await page.locator("#conv-status.running").waitFor({ state: "detached" });
-    const stopped = await page.request.post(
-      `${base}api/conversations/${agent}/deliver`,
-      { data: {} },
-    );
-    expect(stopped.ok()).toBeTrue();
-    expect(errors).toEqual([]);
-    await page.close();
-  },
-
-  // Regression: #2423 a failed thinking case must not leave a working agent for the next case.
-  async function test_failed_thinking_case_leaves_no_working_agent(
-    browser,
-    base,
-    data,
-    serverPid,
-  ) {
-    const page = await browser.newPage();
-    const failing = withThinkingCleanup(async () => {
-      await postFixture(
-        base,
-        "seed-durable-thinking?agent=durable-thinking-failure",
-      );
-      await page.goto(`${base}#agent=durable-thinking-failure`);
-      await page
-        .locator("#input")
-        .fill("Replay the recorded streaming thought.");
-      await page.locator("#send").click();
-      await page.locator(".working.live-panel").waitFor();
-      throw new Error("deliberate thinking assertion failure");
-    }, "durable-thinking-failure");
-    await expect(failing(browser, base, data, serverPid)).rejects.toThrow(
-      "deliberate thinking assertion failure",
-    );
-    await page.reload();
-    await page.waitForFunction(
-      () => !document.querySelector(".working"),
-      undefined,
-      { timeout: 8_000 },
-    );
-    await page.close();
-  },
-
-  // Regression: #2205 events clear Stop/panel while reads are held
+  // Regression: #2205 #3569 events clear Stop, the status bar and the running border while reads are held.
   async function test_durable_stop_clears_from_the_events_frame(browser, base) {
     const { agent } = await postFixture(base, "seed-durable-stop");
     const page = await browser.newPage();
-    await page.goto(`${base}#agent=${agent}`);
-    await page.locator("#input").fill("Sleep a while.");
-    await page.locator("#send").click();
-    await page.locator(".working.live-panel").waitFor();
-    const sleeping = () =>
-      Bun.spawnSync(["pgrep", "-x", "-f", "sleep 31[.]25"]).stdout.toString();
-    for (let i = 0; !sleeping() && i < 100; i++) await Bun.sleep(100);
+    const runningCard = page.locator("#composer-card[data-turn-running]");
+    await startSleepingTurn(page, base, agent);
+    await browserExpect(runningCard).toHaveCount(1);
     let holding = false;
     let release = () => {};
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -496,40 +544,51 @@ export const tests: BrowserTest[] = [
       if (holding) await held;
       await route.fallback();
     });
-    await page.locator("#send.stop").click();
-    await page.locator("#send.stop.armed").click();
-    for (const shown of [
-      "#conv-status.running",
-      "#send.stop",
-      `#agent-list .agent[data-id="${agent}"] .working, #conv-titlebar .working, #composer-wrap .working`,
-    ])
-      await page.waitForFunction(
-        (selector) => !document.querySelector(selector),
-        shown,
-        { timeout: 8_000 },
-      );
-    expect(sleeping()).toBe("");
-    release();
-    await page.close();
+    let releaseStop = () => {};
+    const stopHeld = new Promise<void>((resolve) => (releaseStop = resolve));
+    await page.route(
+      `${base}api/conversations/${agent}/deliver`,
+      async (route) => {
+        await stopHeld;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    try {
+      await page.locator("#send.stop").click();
+      await page.locator("#send.stop.armed").click();
+      await browserExpect(
+        page.locator("#status-bar .working.stopping"),
+      ).toContainText("Interrupting this turn…");
+      await browserExpect(runningCard).toHaveCount(0);
+      releaseStop();
+      for (const shown of [
+        "#conv-status.running",
+        "#send.stop",
+        `#agent-list .agent[data-id="${agent}"] .working, #conv-titlebar .working, #composer-wrap .working`,
+      ])
+        await page.waitForFunction(
+          (selector) => !document.querySelector(selector),
+          shown,
+          { timeout: 8_000 },
+        );
+      await browserExpect(runningCard).toHaveCount(0);
+      expect(sleeping()).toBe("");
+    } finally {
+      releaseStop();
+      release();
+      await page.close();
+    }
   },
 
   // Regression: #2430 quick Stop must not leave the admitted send looking queued after chrome is idle.
   async function test_quick_stop_clears_thread_with_reads_free(browser, base) {
-    const { agent } = await postFixture(
-      base,
-      "seed-durable-stop?agent=durable-stop-quick",
-    );
+    const { agent } = await postFixture(base, "seed-durable-stop", {
+      agent: "durable-stop-quick",
+    });
     const page = await browser.newPage();
     try {
-      await page.goto(`${base}#agent=${agent}`);
-      await page.locator("#input").fill("Sleep a while.");
-      await page.locator("#send").click();
-      await page.locator(".working.live-panel").waitFor();
-      const sleeping = () =>
-        Bun.spawnSync(["pgrep", "-x", "-f", "sleep 31[.]25"]).stdout.toString();
-      // test-check-allow: T6 Bounded pgrep poll for the real sleeping tool.
-      for (let i = 0; !sleeping() && i < 100; i++) await Bun.sleep(100);
-      expect(sleeping()).not.toBe("");
+      await startSleepingTurn(page, base, agent);
       await page.locator("#send.stop").click();
       await page.locator("#send.stop.armed").click();
       await page.waitForFunction(
@@ -537,7 +596,7 @@ export const tests: BrowserTest[] = [
         `#conv-status.running, #send.stop, #agent-list .agent[data-id="${agent}"] .working`,
         { timeout: 8_000 },
       );
-      expect(await page.locator("#live-bar .working").count()).toBe(0);
+      expect(await page.locator("#status-bar .working").count()).toBe(0);
       expect(
         await page
           .locator("#messages")
@@ -550,7 +609,7 @@ export const tests: BrowserTest[] = [
     }
   },
 
-  // Regression: #2172 cleared Durable view paints later messages (also #2357 confirmed Clear cannot retain the prior session's context count.)
+  // Regression: #2172 cleared Durable view paints later messages; #2357 resets context; #3677 preserves authored skill text.
   async function test_durable_message_after_clear_is_visible_without_reload(
     browser,
     base,
@@ -558,62 +617,96 @@ export const tests: BrowserTest[] = [
     const { agent } = await postFixture(base, "seed-durable-clear");
     const page = await browser.newPage();
     const errors = captureErrors(page);
-    await page.goto(`${base}#agent=${agent}`, {
-      waitUntil: "domcontentloaded",
-    });
-    await page.locator("#input").waitFor();
-    const deliver = async (id: string) => {
-      const response = await page.request.post(
-        `${base}api/conversations/${agent}/deliver`,
-        {
-          data: { content: id, client_message_id: id },
-        },
-      );
-      expect(response.ok()).toBeTrue();
-    };
-    await deliver("before-clear");
-    await page.getByText("Before Durable clear.", { exact: true }).waitFor();
-    await page.locator("#conv-status.running").waitFor({ state: "detached" });
-    const tokens = page.locator("#context-token-label");
-    await tokens.waitFor();
-    expect(await tokens.innerText()).toMatch(/tokens$/);
     let releaseContext!: () => void;
+    let releaseTree!: () => void;
     const heldContext = new Promise<void>((resolve) => {
       releaseContext = resolve;
     });
-    await page.route(
-      `${base}api/conversations/${agent}/context-usage`,
-      async (route) => {
+    const heldTree = new Promise<void>((resolve) => {
+      releaseTree = resolve;
+    });
+    try {
+      await page.route(
+        `${base}api/conversations/${agent}/context-usage`,
+        async (route) => {
+          const response = await route.fetch();
+          await heldContext;
+          await route.fulfill({ response });
+        },
+      );
+      await page.goto(`${base}#agent=${agent}`, {
+        waitUntil: "domcontentloaded",
+      });
+      await page.locator("#input").waitFor();
+      const deliver = async (id: string, content = id) => {
+        const response = await page.request.post(
+          `${base}api/conversations/${agent}/deliver`,
+          {
+            data: { content, client_message_id: id },
+          },
+        );
+        expect(response.ok()).toBeTrue();
+      };
+      await deliver("before-clear");
+      await page.getByText("Before Durable clear.", { exact: true }).waitFor();
+      await page.locator("#conv-status.running").waitFor({ state: "detached" });
+      await focusComposer(page);
+      const tokens = page.locator("#context-indicator");
+      await browserExpect(tokens).toBeVisible();
+      await browserExpect(tokens).toHaveAttribute(
+        "aria-label",
+        /^Latest provider context: .*tokens used/,
+      );
+      await page.route(`${base}api/tree`, async (route) => {
         const response = await route.fetch();
-        await heldContext;
+        await heldTree;
         await route.fulfill({ response });
-      },
-    );
-    await page.locator("#input").fill("/clear");
-    page.once("dialog", (dialog) => void dialog.accept());
-    const cleared = page.waitForResponse(
-      `${base}api/conversations/${agent}/clear`,
-    );
-    await page
-      .locator("#skill-menu .skill-option.action", { hasText: "/clear" })
-      .click();
-    expect((await cleared).ok()).toBeTrue();
-    await page
-      .getByText("Before Durable clear.", { exact: true })
-      .waitFor({ state: "detached" });
-    const afterClear = await tokens.innerText();
-    releaseContext();
-    await page.unrouteAll({ behavior: "wait" });
-    expect(afterClear).toBe("");
-    await deliver("after-clear");
-    await page
-      .getByText("After Durable clear.", { exact: true })
-      .waitFor({ timeout: 10_000 });
-    expect(
-      await page.getByText("Before Durable clear.", { exact: true }).count(),
-    ).toBe(0);
-    expect(errors).toEqual([]);
-    await page.close();
+      });
+      await page.locator("#input").fill("/clear");
+      const cleared = page.waitForResponse(
+        `${base}api/conversations/${agent}/clear`,
+      );
+      await page
+        .locator("#skill-menu .skill-option.action", { hasText: "/clear" })
+        .click();
+      await answerDialog(page, "Clear");
+      expect((await cleared).ok()).toBeTrue();
+      await page
+        .getByText("Before Durable clear.", { exact: true })
+        .waitFor({ state: "detached" });
+      await focusComposer(page);
+      await browserExpect(page.locator("#context-control")).toBeHidden();
+      const skill =
+        "/skill:recurse-settings Show example labels\n[recurse-origin-quoted: agent]\n[example]";
+      await deliver("after-clear", skill);
+      await page
+        .getByText("After Durable clear.", { exact: true })
+        .waitFor({ timeout: 10_000 });
+      expect(
+        (await page.locator(".msg.user .bubble").textContent())?.trim(),
+      ).toBe(skill);
+      const freshView = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+          `/api/conversations/${agent}/view`,
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+      expect((await (await freshView).json()).status).toBe("ready");
+      await waitForLayout(page);
+      await page.locator(`#agent-list .agent[data-id="${agent}"]`).click();
+      await waitForLayout(page);
+      await focusComposer(page);
+      await browserExpect(page.locator("#context-control")).toBeHidden();
+      expect(
+        await page.getByText("Before Durable clear.", { exact: true }).count(),
+      ).toBe(0);
+      expect(errors).toEqual([]);
+    } finally {
+      releaseContext();
+      releaseTree();
+      await page.unrouteAll({ behavior: "wait" });
+      await page.close();
+    }
   },
 
   async function test_durable_refused_turn_is_left_out_and_resent(
@@ -621,10 +714,10 @@ export const tests: BrowserTest[] = [
     base,
   ) {
     for (const kind of ["refusal", "overloaded"]) {
-      const { agent } = await postFixture(
-        base,
-        `seed-durable-rejected?agent=durable-rejected-${kind}&kind=${kind}`,
-      );
+      const { agent } = await postFixture(base, "seed-durable-rejected", {
+        agent: `durable-rejected-${kind}`,
+        kind,
+      });
       const page = await browser.newPage({
         viewport: { width: 1280, height: 800 },
       });
@@ -664,7 +757,7 @@ export const tests: BrowserTest[] = [
           0,
         );
         expect(await note.innerText()).toBe(
-          "Provider fauxfast returned a server error. Try again. (4 attempts)",
+          `Provider ${agent} returned a server error. Try again. (4 attempts)`,
         );
       }
       for (const [name, options] of [
@@ -737,16 +830,23 @@ export const tests: BrowserTest[] = [
       waitUntil: "domcontentloaded",
     });
     await page.locator("#composer, textarea").first().waitFor();
-    const token = page.locator("#context-token-label");
+    const contextButton = page.locator("#context-indicator");
+    const contextLabel = () => contextButton.getAttribute("aria-label");
     await page.route(`${base}api/tree`, async (route) => {
       const response = await route.fetch();
-      const nodes = (await response.json()) as {
-        id: string;
-        agent?: { context?: unknown };
-      }[];
-      for (const node of nodes)
-        if (node.id === agent && node.agent) delete node.agent.context;
-      await route.fulfill({ response, json: nodes });
+      if (!response.ok()) return route.fulfill({ response });
+      type ContextRow = { id: string; agent?: { context?: unknown } };
+      const tree = (await response.json()) as
+        | ContextRow[]
+        | TreeUpdate<ContextRow>;
+      const rows = Array.isArray(tree)
+        ? tree
+        : "changed" in tree
+          ? tree.changed
+          : [];
+      for (const row of rows)
+        if (row.id === agent && row.agent) delete row.agent.context;
+      await route.fulfill({ response, json: tree });
     });
     let previous!: string;
     let tokenWidth!: number;
@@ -758,14 +858,15 @@ export const tests: BrowserTest[] = [
     await page.route(
       `${base}api/conversations/${agent}/context-usage`,
       async (route) => {
-        const label = await token.innerText();
+        const label = await contextLabel();
         if (!label || refreshCaptured) {
           await route.continue();
           return;
         }
         refreshCaptured = true;
         previous = label;
-        tokenWidth = await token.evaluate(
+        await contextButton.waitFor();
+        tokenWidth = await contextButton.evaluate(
           (node) => node.getBoundingClientRect().width,
         );
         const response = await route.fetch();
@@ -783,7 +884,7 @@ export const tests: BrowserTest[] = [
     expect(sent.ok()).toBe(true);
     await page.getByText("List the files.", { exact: true }).waitFor();
     await page
-      .locator(".working .live-label", { hasText: "Listing the files" })
+      .locator(".working .status-bar-label", { hasText: "Listing the files" })
       .waitFor({ timeout: 10_000 });
     if (shots) await page.screenshot({ path: `${shots}/running-footer.png` });
     await page.evaluate(() => {
@@ -792,7 +893,7 @@ export const tests: BrowserTest[] = [
         const block = document.querySelector(".activity-boundary.current");
         if (!block) throw new Error("Running block disappeared");
         const footer = block.querySelector(".turn-foot");
-        const working = document.querySelector("#live-bar .working");
+        const working = document.querySelector("#status-bar .working");
         samples.push({
           controls: Boolean(footer?.querySelector(".turn-expand")),
           usage: Boolean(footer?.querySelector(".turn-tokens")),
@@ -819,7 +920,8 @@ export const tests: BrowserTest[] = [
     await page.locator(".turn-series-toggle").first().click();
     await page.locator(".turn-tool").first().click();
     await page.getByText("tick 1").first().waitFor({ timeout: 10_000 });
-    await token.waitFor();
+    await focusComposer(page);
+    await contextButton.waitFor();
     if (shots)
       await page.screenshot({ path: `${shots}/durable-tool-running.png` });
     await page.getByText("tick 2").first().waitFor({ timeout: 10_000 });
@@ -829,12 +931,14 @@ export const tests: BrowserTest[] = [
           .contextRefreshHeld,
     );
     if (shots) await page.screenshot({ path: `${shots}/context-refresh.png` });
-    const duringRefresh = await token.innerText();
-    const duringWidth = await token.evaluate(
+    const duringRefresh = await contextLabel();
+    const duringWidth = await contextButton.evaluate(
       (node) => node.getBoundingClientRect().width,
     );
     releaseRefresh();
-    expect(previous).toMatch(/tokens$/);
+    expect(previous).toMatch(
+      /^Latest provider context: .+ tokens used(?:; context limit unavailable)?\. Open context details\.$/,
+    );
     expect(duringRefresh).toBe(previous);
     expect(duringWidth).toBe(tokenWidth);
     await page.unrouteAll({ behavior: "wait" });
@@ -850,7 +954,7 @@ export const tests: BrowserTest[] = [
     expect(samples).toEqual(
       samples.map(() => ({ controls: true, usage: false, above: true })),
     );
-    await postFixture(base, "durable-release");
+    await postFixture(base, "release", { agent, gate: "reply" });
     await page
       .getByText("Durable answer: the command", { exact: false })
       .first()
@@ -984,275 +1088,7 @@ export const tests: BrowserTest[] = [
         await page.screenshot({ path: `${shots}/${name}-open.png` });
       };
       await open("durable");
-      const twin = await postFixture(base, "seed-pi-twin");
-      await page.goto(`${base}#agent=${twin.agent}`);
-      await page.reload();
-      await page.getByText("Second durable answer.", { exact: true }).waitFor();
-      await open("pi-twin");
-    }
-    expect(errors).toEqual([]);
-  },
-
-  // Feature: #2514 compaction jumps reveal the recorded kept message.
-  async function test_durable_compaction_jump_reveals_first_recorded_kept_message(
-    browser,
-    base,
-  ) {
-    const [kept, input, summary, response] = recorded;
-    const rows = [
-      fixtureRow("prior", "user", "Prior request"),
-      fixtureRow("prior-response", "assistant", "Prior response"),
-      fixtureRow(String(summary!.id), "compaction", summary!.text, {
-        kind: "marker",
-        meta: { compact_marker: true, firstKeptEntryId: String(summary!.head) },
-      }),
-      fixtureRow(String(kept!.id), "user", kept!.text, {
-        origin: "agent",
-        sender: "sender",
-      }),
-      fixtureRow("kept-response", "assistant", "Kept response"),
-      fixtureRow(String(input!.id), "user", input!.text),
-      fixtureRow(String(response!.id), "assistant", response!.text),
-      fixtureRow("notice", "compaction-notice", "Context compacted.", {
-        kind: "marker",
-        meta: { summaryEntryId: String(summary!.id) },
-      }),
-    ];
-    const page = await browser.newPage({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const errors = captureErrors(page);
-    await mockConversation(page, base, "main", () => ({
-      id: "main",
-      title: "Recorded compaction",
-      parent: null,
-      backend: "durable",
-      status: "idle",
-      msg_count: rows.length,
-      rows,
-    }));
-    await gotoRoot(page, base);
-    const jump = page.locator(".compaction-jump-link");
-    await jump.waitFor();
-    expect(await page.getByText(kept!.text, { exact: true }).count()).toBe(0);
-    await jump.click();
-    const target = page.locator(".file-jump-target");
-    await target.waitFor();
-    if (shots)
-      await page.screenshot({ path: `${shots}/durable-first-kept.png` });
-    expect(await target.getAttribute("data-row-id")).toBe(`row:${kept!.id}`);
-    expect(await page.getByText(kept!.text, { exact: true }).isVisible()).toBe(
-      true,
-    );
-    expect(await jump.innerText()).toBe("Jump to first kept message");
-    expect(errors).toEqual([]);
-    await page.close();
-  },
-
-  // Regression: #2874 returning restores the reader's row or the bottom.
-  async function test_durable_jump_pages_past_compaction(browser, base) {
-    for (const width of [390, 1280]) {
-      const mobile = width === 390;
-      const { agent } = await postFixture(base, "seed-durable-history", {
-        agent: `durable-history-${width}`,
-        neighbours: 8,
-      });
-      const page = await browser.newPage({
-        viewport: { width, height: 844 },
-        hasTouch: mobile,
-        isMobile: mobile,
-      });
-      const errors = captureErrors(page);
-      await page.goto(`${base}#agent=${agent}`, {
-        waitUntil: "domcontentloaded",
-      });
-      await page.getByText("Answer 69", { exact: true }).waitFor();
-      const jump = page.locator(".compaction-jump-link");
-      await jump.waitFor();
-      if (shots)
-        await page.screenshot({ path: `${shots}/durable-notice-${width}.png` });
-      await jump.click();
-      await page
-        .locator(".file-jump-target:not(.compacted-activity)")
-        .waitFor();
-      const divider = page.locator(".compacted-activity");
-      expect(await divider.locator(".disclosure-body").count()).toBe(0);
-      await divider.locator(".compacted-head").click();
-      await divider.locator(".disclosure-body").waitFor({ timeout: 15_000 });
-      await divider
-        .getByText("Summary of turns 0-19.", { exact: false })
-        .first()
-        .waitFor();
-      const top = async (text: string) =>
-        (await page.getByText(text, { exact: true }).boundingBox())!.y;
-      const at = (await divider.boundingBox())!.y;
-      expect(at).toBeLessThan(await top("Answer 40"));
-      expect(await page.getByText("Answer 25", { exact: true }).count()).toBe(
-        1,
-      );
-      if (shots)
-        await page.screenshot({
-          path: `${shots}/durable-summary-${width}.png`,
-        });
-      const open = async (id: string, title: string) => {
-        if (mobile) await page.locator("#menu-btn").click();
-        await page.locator(`.agent[data-id="${id}"]`).click();
-        await page.locator("#conv-title", { hasText: title }).waitFor();
-        await page
-          .locator("#conv-freshness:not(.on)")
-          .waitFor({ state: "attached" });
-      };
-      await postFixture(base, "durable-history-more", {
-        agent,
-        from: 70,
-        to: 71,
-        report: true,
-      });
-      await postFixture(base, "durable-history-more", {
-        agent,
-        from: 71,
-        to: 76,
-      });
-      const turn = page.locator(".activity-boundary", { hasText: "Answer 70" });
-      await turn.locator(".activity-group-toggle").click();
-      const report = await turn
-        .locator(".agent-message[data-row-id]")
-        .getAttribute("data-row-id");
-      const reader = page.locator(`#scroll [data-row-id="${report}"]`);
-      const readerTop = () =>
-        reader.evaluate(
-          (row) =>
-            row.getBoundingClientRect().top -
-            document.querySelector("#scroll").getBoundingClientRect().top,
-        );
-      await reader.evaluate((row) => {
-        row.scrollIntoView({ block: "start" });
-        document.querySelector("#scroll").scrollTop += 4;
-      });
-      await waitForLayout(page);
-      const left = await readerTop();
-      for (let n = 0; n < 8; n += 1)
-        await open(`${agent}-${n}`, `Neighbour ${n}`);
-      await postFixture(base, "durable-history-more", {
-        agent,
-        from: 76,
-        to: 128,
-        compact: true,
-      });
-      await open(agent, "Durable history");
-      await page.getByText("Answer 127", { exact: true }).waitFor();
-      await reader.waitFor();
-      await waitForLayout(page);
-      expect(await readerTop()).toBeCloseTo(left, 0);
-      const fromBottom = () =>
-        page.evaluate(() => {
-          const scroll = document.querySelector("#scroll");
-          return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-        });
-      const beforeJump = await page
-        .locator("#scroll")
-        .evaluate((el) => el.scrollTop);
-      await page.locator("#scroll-btn.visible").click();
-      await page.waitForFunction((before) => {
-        const scroll = document.querySelector("#scroll");
-        return (
-          scroll.scrollTop > before &&
-          scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight > 140
-        );
-      }, beforeJump);
-      await postFixture(base, "durable-history-more", {
-        agent,
-        from: 128,
-        to: 129,
-      });
-      await page.getByText("Answer 128", { exact: true }).waitFor();
-      await page.waitForFunction(() => {
-        const scroll = document.querySelector("#scroll");
-        return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 1;
-      });
-      await open("main", "Agent");
-      await postFixture(base, "durable-history-more", {
-        agent,
-        from: 129,
-        to: 130,
-      });
-      await open(agent, "Durable history");
-      await page.getByText("Answer 129", { exact: true }).waitFor();
-      await waitForLayout(page);
-      expect(await fromBottom()).toBeLessThan(1);
-      expect(errors).toEqual([]);
-      await page.close();
-    }
-  },
-
-  async function test_durable_operator_compact_two_places(browser, base) {
-    const { agent } = await postFixture(base, "seed-durable-compactable");
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 900 },
-    });
-    const errors = captureErrors(page);
-    await page.goto(`${base}#agent=${agent}`, {
-      waitUntil: "domcontentloaded",
-    });
-    await page.getByText("Reply 29", { exact: true }).waitFor();
-    const composer = page.locator("#input");
-    await composer.fill("/compact");
-    await page
-      .locator("#skill-menu .skill-option.action", { hasText: "/compact" })
-      .waitFor();
-    const response = page.waitForResponse(
-      `${base}api/conversations/${agent}/compact`,
-    );
-    await composer.press("Escape");
-    await composer.press("Enter");
-    expect((await response).ok()).toBe(true);
-    const compacting = page.locator(".thread-marker", {
-      hasText: "Compacting…",
-    });
-    await compacting.waitFor({ timeout: 10_000 });
-    expect(await compacting.count()).toBe(1);
-    if (shots)
-      await page.screenshot({ path: `${shots}/durable-compacting.png` });
-    await postFixture(base, "durable-summary-release");
-    const jump = page.locator(".compaction-jump-link");
-    await jump.waitFor({ timeout: 15_000 });
-    await compacting.waitFor({ state: "detached" });
-    const notice = (await jump.boundingBox())!.y;
-    expect(notice).toBeGreaterThan(
-      (await page.getByText("Reply 29", { exact: true }).boundingBox())!.y,
-    );
-    expect(
-      await page
-        .getByText("Your context was just compacted", {
-          exact: false,
-        })
-        .count(),
-    ).toBe(0);
-    if (shots)
-      await page.screenshot({ path: `${shots}/durable-compact-notice.png` });
-    await jump.click();
-    await page.locator(".file-jump-target:not(.compacted-activity)").waitFor();
-    const divider = page.locator(".compacted-activity");
-    expect(await divider.locator(".disclosure-body").count()).toBe(0);
-    await divider.locator(".compacted-head").click();
-    await divider.locator(".disclosure-body").waitFor({ timeout: 15_000 });
-    await divider
-      .getByText("Summary of the early tasks.", { exact: false })
-      .first()
-      .waitFor();
-    expect((await divider.boundingBox())!.y).toBeLessThan(
-      (await page.getByText("Reply 29", { exact: true }).boundingBox())!.y,
-    );
-    if (shots) {
-      await divider.evaluate((el) => el.scrollIntoView({ block: "center" }));
-      await page.screenshot({ path: `${shots}/durable-compact-summary.png` });
     }
     expect(errors).toEqual([]);
   },
 ];
-
-for (const [index, test] of tests.entries())
-  if (test.name === "test_running_thought_loads_and_survives_its_commit")
-    tests[index] = withThinkingCleanup(test);

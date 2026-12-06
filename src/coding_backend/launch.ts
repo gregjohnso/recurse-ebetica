@@ -1,5 +1,5 @@
 // Durable tool environment: paths, safety roots and Settings, not Pi processes.
-// Preparation is async. Preserve agent PATH; RECURSE_BUN names internal Bun.
+// Preparation is async. PATH is the launcher's; RECURSE_BUN names internal Bun.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Config } from "../config";
@@ -9,16 +9,15 @@ import { resolvedDirectory } from "./extensions";
 
 export interface LaunchEnvInputs {
   config: Config;
-  /** workdir_git.git_env(): a fresh scrubbed copy of the process env. */
+  /** A fresh scrubbed copy of the process environment for Git. */
   gitEnv: () => Record<string, string>;
   roots: Roots;
   preparePiAgentDir: (roots: Roots) => Promise<void>;
   checkoutRoot: string;
 }
 
-export interface BuildEnvOptions {
+interface BuildEnvOptions {
   cid?: string | null;
-  safetyOff?: boolean;
   model?: string | null;
   maximumContextWindow?: number | null;
   agentTmpdir?: string | null;
@@ -33,7 +32,6 @@ export interface BuildEnvOptions {
 const TMP_NAMES = [
   "RECURSE_AGENT_TMPDIR",
   "RECURSE_AGENT_ENV_FILE",
-  "RECURSE_AGENT_WORKDIR_FILE",
   "TMPDIR",
   "TMP",
   "TEMP",
@@ -60,7 +58,8 @@ export async function buildEnv(
   env.RECURSE_SAFETY_DIR = paths.DATA_DIR;
   env.RECURSE_SRC = inputs.checkoutRoot;
   // Invariant: RECURSE_BUN identifies the server runtime for internal helpers;
-  // keep the operator's PATH unchanged so agents use their own Bun.
+  // PATH stays the launcher's, which ./recurse starts with the checkout's
+  // pinned Bun, so agents' shells run that Bun too.
   const bun = process.execPath;
   delete env.RECURSE_TOOL_CAPTURE_DIR;
   delete env.RECURSE_TOOL_CAPTURE_FD;
@@ -73,15 +72,15 @@ export async function buildEnv(
     for (const name of ["TMPDIR", "TMP", "TEMP"])
       env[name] = o.localTmpdir ?? o.agentTmpdir;
     env.RECURSE_AGENT_ENV_FILE = join(o.agentTmpdir, "env.sh");
-    env.RECURSE_AGENT_WORKDIR_FILE = join(o.agentTmpdir, "workdir.json");
   }
-  // Invariant: Fail safe: only an explicit per-conversation choice disables
-  // review.
+  // Invariant: Fail safe: review state comes only from the Durable
+  // recurse.safety document and the saved record, never the environment.
   delete env.PI_SAFETY_OFF;
-  if (o.safetyOff) env.PI_SAFETY_OFF = "1";
   delete env.RECURSE_MODEL_POLICY;
   if (o.model != null)
-    env.RECURSE_MODEL_POLICY = config.trustedModelPolicy(o.model);
+    env.RECURSE_MODEL_POLICY = await config.safetyReview.trustedModelPolicy(
+      o.model,
+    );
   for (const [name, root] of [
     ["RECURSE_WORKSPACE_ROOT", o.workspaceRoot],
     ["RECURSE_WORKTREES_ROOT", o.worktreesRoot],
@@ -91,12 +90,11 @@ export async function buildEnv(
     if (resolved !== null) env[name] = resolved;
   }
   env.PI_BG_SHELL_STATE_DIR = paths.PI_BG_SHELL_STATE_DIR;
-  const maximumContextWindow =
+  env.RECURSE_MAX_CONTEXT_WINDOW = String(
     o.maximumContextWindow == null
       ? config.maximumContextWindow()
-      : config.validateMaximumContextWindow(o.maximumContextWindow);
-  if (maximumContextWindow === null) delete env.RECURSE_MAX_CONTEXT_WINDOW;
-  else env.RECURSE_MAX_CONTEXT_WINDOW = String(maximumContextWindow);
+      : config.validateMaximumContextWindow(o.maximumContextWindow),
+  );
   env.RECURSE_INTERRUPT_SOCKET = paths.INTERRUPT_SOCKET;
   env.PI_OFFLINE = "1";
   delete env.PI_FFF_MULTIGREP;

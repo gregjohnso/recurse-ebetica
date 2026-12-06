@@ -6,25 +6,24 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { basename, isAbsolute, join, extname } from "node:path";
+import { basename, extname, resolve } from "node:path";
 import { lstatAt, openAt, renameAt, unlinkAt } from "../../../utils/dir_fd";
 import {
   AttachmentError,
   FILE_ID_REGEX,
   RUN_ID_REGEX,
   CALL_ID_REGEX,
-  MAX_FILE_BYTES,
   MEDIA_TYPE_REGEX,
   SOURCE_PUBLICATION,
   SOURCE_UPLOAD,
   SOURCES,
   UPLOAD_LIMITS,
   PUBLICATION_LIMITS,
-  readRelatedFiles,
   VERSION,
   displayName,
   inlineRasterMediaType,
   intentDigest,
+  livePublication,
   manifestBlob,
   mediaType,
   type Manifest,
@@ -52,7 +51,7 @@ import {
 } from "./store";
 
 const defaultId = (): string => randomUUID().replaceAll("-", "");
-export interface PublishOptions {
+interface PublishOptions {
   limits?: OwnerLimits;
   now?: number;
   ids?: () => string;
@@ -308,29 +307,8 @@ export async function removeFile(
           throw new AttachmentError("invalid crop operation expiry");
         await recordCropCancellation(fd, id, manifest.crop_expires);
       }
-      const result = await removeCommittedLocked(
-        fd,
-        id,
-        manifestBlob(manifest),
-      );
+      const result = await removeCommittedLocked(fd, id, blobName(id));
       if (result === "record-failed") return false;
-      const related = readRelatedFiles(manifest.related_files);
-      if (related) {
-        const remaining = await cleanupDebris(fd, owner);
-        const kept = new Set(
-          remaining.flatMap((item) =>
-            Object.values(readRelatedFiles(item.related_files) ?? {}),
-          ),
-        );
-        for (const item of remaining)
-          if (Object.values(related).includes(String(item.id)))
-            if (!kept.has(String(item.id)))
-              await removeCommittedLocked(
-                fd,
-                String(item.id),
-                manifestBlob(item),
-              );
-      }
       if (manifest.crop_expires !== undefined) await fd.sync();
       return true;
     });
@@ -339,7 +317,7 @@ export async function removeFile(
     throw error;
   }
 }
-export async function removeCommittedLocked(
+async function removeCommittedLocked(
   fd: FileHandle,
   id: string,
   blob: string,
@@ -367,7 +345,7 @@ export async function removeCommittedLocked(
   console.warn("attachment blob persists after unlink");
   return "blob-stuck";
 }
-export interface ImportRequest {
+interface ImportRequest {
   fileId: string;
   name: string;
   size: number;
@@ -518,16 +496,11 @@ function stageRequest(source: string, name?: string | null): [string, string] {
     throw new AttachmentError("attachment parameters are invalid");
   return [displayName(name ?? basename(source)), intent];
 }
-async function openedSource(
-  source: string,
-  workdir: string,
-): Promise<{ fd: FileHandle; size: number }> {
+/** The source's first bytes when it is a regular file, for inline images. */
+async function sourcePrefix(source: string): Promise<Uint8Array> {
   let fd: FileHandle;
   try {
-    fd = await open(
-      isAbsolute(source) ? source : join(workdir, source),
-      constants.O_RDONLY | (constants.O_NONBLOCK ?? 0),
-    );
+    fd = await open(source, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     const reason =
@@ -541,17 +514,13 @@ async function openedSource(
     throw new AttachmentError(`cannot open ${source}: ${reason}`);
   }
   try {
-    const info = await fd.stat();
-    if (!info.isFile())
+    if (!(await fd.stat()).isFile())
       throw new AttachmentError("source must be a regular file");
-    if (info.size > MAX_FILE_BYTES)
-      throw new AttachmentError(
-        `file is too large (max ${MAX_FILE_BYTES / (1024 * 1024)} MB)`,
-      );
-    return { fd, size: info.size };
-  } catch (error) {
+    const prefix = new Uint8Array(16);
+    const { bytesRead } = await fd.read(prefix, 0, prefix.length, 0);
+    return prefix.subarray(0, bytesRead);
+  } finally {
     await fd.close();
-    throw error;
   }
 }
 /** Refuse a publication over the per-minute limit, counted from manifests. */
@@ -559,7 +528,6 @@ function admitPublishRate(
   manifests: Manifest[],
   limits: OwnerLimits,
   now: number,
-  reserved = 0,
 ): void {
   const limit = limits.publishesPerMinute;
   if (limit === undefined) return;
@@ -570,49 +538,15 @@ function admitPublishRate(
       Number(manifest.created_at) > now - 60
     )
       recent += 1;
-  if (recent + reserved >= limit)
+  if (recent >= limit)
     throw new AttachmentError(
       `publish limit reached: at most ${limit} files per minute per conversation; try again in a minute`,
     );
 }
-export interface RegisterOptions extends PublishOptions {
-  name?: string | null;
-  manyPerCall?: boolean;
-  sourceHandle?: FileHandle;
-  relatedFiles?: string;
-  expectedSha256?: string;
-  reserveParentSlot?: boolean;
-}
-
-/** Find the committed original before reading any current source bytes. */
-export async function registeredFile(
-  collection: string,
-  owner: string,
-  runId: string,
-  toolCallId: string,
-  source: string,
-  options: RegisterOptions = {},
-): Promise<Manifest | null> {
-  if (!RUN_ID_REGEX.test(runId || "") || !CALL_ID_REGEX.test(toolCallId || ""))
-    throw new AttachmentError(
-      "attachments require a valid active Pi tool call",
-    );
-  const [, intent] = stageRequest(source, options.name);
-  return withLockedCollection(collection, async (fd) => {
-    const manifests = await cleanupDebris(fd, owner);
-    return (
-      manifests.find(
-        (manifest) =>
-          manifest.run_id === runId &&
-          manifest.tool_call_id === toolCallId &&
-          (!options.manyPerCall || manifest.intent_sha256 === intent),
-      ) ?? null
-    );
-  });
-}
-
-// Replayed publications return the committed file. Multi-file calls match
-// source intent too, so each path/name pair is admitted once per call.
+// Records the source's absolute path; nothing is copied, so the file is
+// shown live and moving or deleting it breaks the link. Replays return the
+// committed record. Multi-file calls match source intent too, so each
+// path/name pair is admitted once per call.
 export async function registerFile(
   collection: string,
   owner: string,
@@ -620,7 +554,10 @@ export async function registerFile(
   toolCallId: string,
   source: string,
   workdir: string,
-  options: RegisterOptions = {},
+  options: PublishOptions & {
+    name?: string | null;
+    manyPerCall?: boolean;
+  } = {},
 ): Promise<Manifest> {
   if (typeof runId !== "string" || !RUN_ID_REGEX.test(runId))
     throw new AttachmentError("attachments require an active agent turn");
@@ -628,111 +565,38 @@ export async function registerFile(
     throw new AttachmentError("attachments require a valid Pi tool call");
   const { limits = PUBLICATION_LIMITS, now, ids = defaultId } = options;
   const [display, sourceIntent] = stageRequest(source, options.name);
-  const replay = await registeredFile(
-    collection,
-    owner,
-    runId,
-    toolCallId,
-    source,
-    options,
-  );
-  if (replay) return publicMetadata(replay);
-  if (
-    options.relatedFiles !== undefined &&
-    readRelatedFiles(options.relatedFiles) === null
-  )
-    throw new AttachmentError("document references are invalid");
-  if (
-    options.expectedSha256 !== undefined &&
-    !/^[0-9a-f]{64}$/.test(options.expectedSha256)
-  )
-    throw new AttachmentError("attachment checksum is invalid");
-  const sourceFd =
-    options.sourceHandle ?? (await openedSource(source, workdir)).fd;
-  try {
-    const info = await sourceFd.stat();
-    if (!info.isFile())
-      throw new AttachmentError("source must be a regular file");
-    const size = info.size;
-    if (size <= 0) throw new AttachmentError("attachment source is empty");
-    if (size > limits.maxFileBytes)
-      throw new AttachmentError(
-        `file is too large (max ${Math.floor(limits.maxFileBytes / (1024 * 1024))} MB)`,
-      );
-    return await withLockedCollection(collection, async (fd) => {
-      const manifests = await cleanupDebris(fd, owner);
-      const old = manifests.find(
-        (manifest) =>
-          manifest.run_id === runId &&
-          manifest.tool_call_id === toolCallId &&
-          (!options.manyPerCall || manifest.intent_sha256 === sourceIntent),
-      );
-      if (old) return publicMetadata(old);
-      const created = now ?? Date.now() / 1000;
-      admitPublishRate(
-        manifests,
-        limits,
-        created,
-        options.reserveParentSlot ? 1 : 0,
-      );
-      const id = ids();
-      let position = 0;
-      const chunk = new Uint8Array(Math.min(size, 1024 * 1024));
-      const staged = await writeTmpBlob(
-        fd,
-        id,
-        async () => {
-          const { bytesRead } = await sourceFd.read(
-            chunk,
-            0,
-            chunk.length,
-            position,
-          );
-          position += bytesRead;
-          return chunk.subarray(0, bytesRead);
-        },
-        size,
-        ids,
-        "source grew beyond the attachment size limit",
-      );
-      let tmp = staged.tmp;
-      try {
-        if (
-          staged.size !== size ||
-          (options.expectedSha256 !== undefined &&
-            staged.sha256 !== options.expectedSha256)
-        )
-          throw new AttachmentError(
-            "source changed while it was being attached",
-          );
-        await renameAt(fd.fd, tmp, fd.fd, blobName(id));
-        tmp = "";
-        const manifest = {
-          ...baseManifest(
-            id,
-            owner,
-            display,
-            staged.size,
-            staged.sha256,
-            staged.prefix,
-            SOURCE_PUBLICATION,
-            created,
-          ),
-          intent_sha256: sourceIntent,
-          run_id: runId,
-          tool_call_id: toolCallId,
-          published: true,
-          ...(options.relatedFiles === undefined
-            ? {}
-            : { related_files: options.relatedFiles }),
-        };
-        await writeManifestJson(fd, manifestName(id), manifest, ids);
-        return publicMetadata(manifest);
-      } finally {
-        if (tmp) await unlinkAt(fd.fd, tmp).catch(() => {});
-      }
-    });
-  } finally {
-    if (options.sourceHandle === undefined) await sourceFd.close();
-  }
+  const path = resolve(workdir, source);
+  const prefix = await sourcePrefix(path);
+  return await withLockedCollection(collection, async (fd) => {
+    const manifests = await cleanupDebris(fd, owner);
+    const old = manifests.find(
+      (manifest) =>
+        manifest.run_id === runId &&
+        manifest.tool_call_id === toolCallId &&
+        (!options.manyPerCall || manifest.intent_sha256 === sourceIntent),
+    );
+    if (old) return publicMetadata(old);
+    const created = now ?? Date.now() / 1000;
+    admitPublishRate(manifests, limits, created);
+    const id = ids();
+    const manifest: Manifest = {
+      version: VERSION,
+      id,
+      owner,
+      name: display,
+      media_type: mediaType(display),
+      inline_media_type: inlineRasterMediaType(prefix),
+      created_at: created,
+      source: SOURCE_PUBLICATION,
+      path,
+      intent_sha256: sourceIntent,
+      run_id: runId,
+      tool_call_id: toolCallId,
+      published: true,
+    };
+    if (!livePublication(manifest))
+      throw new AttachmentError(`cannot publish ${source}: unsupported path`);
+    await writeManifestJson(fd, manifestName(id), manifest, ids);
+    return publicMetadata(manifest);
+  });
 }

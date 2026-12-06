@@ -3,18 +3,25 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect } from "bun:test";
 import { waitForPaneScroll } from "./pane_layout";
-declare const document: any;
+import {
+  expect as browserExpect,
+  type Locator,
+  type Page,
+} from "playwright/test";
 
 import {
   captureErrors,
-  gotoRoot,
-  mockConversation,
+  openPage,
   postFixture,
   runBrowserTests,
   rootAgentId,
-  turn,
+  screenshot,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import { gotoRoot } from "./app_page";
+import { expectHitCorners } from "./page_checks";
+import { dispatchArtifactSelection } from "./artifact_support";
 
 const shots =
   process.env.RECURSE_SCREENSHOT_DIR ??
@@ -46,6 +53,129 @@ async function selectWithMouse(
   }
 }
 
+async function cancelTouchOnWord(
+  paragraph: Locator,
+  word: string,
+  {
+    preserveSelection = false,
+    whileSelected,
+  }: { preserveSelection?: boolean; whileSelected?: () => Promise<void> } = {},
+) {
+  const page = paragraph.page();
+  await paragraph.scrollIntoViewIfNeeded();
+  const point = await paragraph.evaluate((element, word) => {
+    const text = element.firstChild as Text;
+    const start = text.data.indexOf(word);
+    const range = document.createRange();
+    range.setStart(text, start);
+    range.setEnd(text, start + word.length);
+    const { x, y, width, height } = range.getBoundingClientRect();
+    const point = {
+      x: Math.round(x + width / 2),
+      y: Math.round(y + height / 2),
+    };
+    if (!element.contains(document.elementFromPoint(point.x, point.y)))
+      throw new Error(`Touch target is covered: ${word}`);
+    return point;
+  }, word);
+  const touch = await page.context().newCDPSession(page);
+  const gesture = await page.evaluateHandle((preserveSelection) => {
+    const listeners = new AbortController();
+    const events: { type: string; text: string }[] = [];
+    for (const type of [
+      "pointerdown",
+      "selectionchange",
+      "pointercancel",
+      "touchcancel",
+    ])
+      document.addEventListener(
+        type,
+        (event) => {
+          if (event.isTrusted)
+            events.push({ type, text: String(getSelection()) });
+        },
+        { capture: true, signal: listeners.signal },
+      );
+    const range = preserveSelection ? getSelection()!.getRangeAt(0) : null;
+    const before = range && {
+      start: range.startContainer,
+      end: range.endContainer,
+      startOffset: range.startOffset,
+      endOffset: range.endOffset,
+    };
+    return { events, listeners, before };
+  }, preserveSelection);
+  try {
+    await touch.send("Emulation.setEmitTouchEventsForMouse", {
+      enabled: true,
+      configuration: "mobile",
+    });
+    await touch.send("Input.emulateTouchFromMouseEvent", {
+      type: "mousePressed",
+      ...point,
+      button: "left",
+      clickCount: 1,
+    });
+    await page.waitForFunction(
+      ({ gesture, word, ready }) =>
+        gesture.events.some(
+          ({ type, text }) => type === ready && text === word,
+        ),
+      {
+        gesture,
+        word,
+        ready: preserveSelection ? "pointerdown" : "selectionchange",
+      },
+    );
+    await whileSelected?.();
+    await touch.send("Emulation.setEmitTouchEventsForMouse", {
+      enabled: false,
+    });
+    await page.waitForFunction(
+      ({ gesture, word }) =>
+        ["pointercancel", "touchcancel"].every((end) =>
+          gesture.events.some(
+            ({ type, text }) => type === end && text === word,
+          ),
+        ),
+      { gesture, word },
+    );
+    if (preserveSelection) {
+      expect(
+        await gesture.evaluate(({ before }) => {
+          const range = getSelection()!.getRangeAt(0);
+          return (
+            !!before &&
+            range.startContainer === before.start &&
+            range.endContainer === before.end &&
+            range.startOffset === before.startOffset &&
+            range.endOffset === before.endOffset
+          );
+        }),
+      ).toBe(true);
+    }
+  } finally {
+    await gesture.evaluate(({ listeners }) => listeners.abort());
+    await gesture.dispose();
+    await touch.detach();
+  }
+}
+
+async function expectUnchangedTouchDoesNotOffer(
+  paragraph: Locator,
+  word: string,
+  offer: Locator,
+) {
+  await cancelTouchOnWord(paragraph, word, { preserveSelection: true });
+  await paragraph.page().evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => setTimeout(resolve, 0));
+      }),
+  );
+  await browserExpect(offer).toBeHidden();
+}
+
 const thread = {
   id: "main",
   title: "Selection comments",
@@ -69,64 +199,50 @@ async function selectContent(
   content: any,
   touch: boolean,
   handles = false,
-  end = "pointerup",
 ): Promise<void> {
   if (!touch) {
     await content.selectText();
     return;
   }
-  const offerHiddenDuringSelection = await page.evaluate(
-    ([handles, end]: [boolean, string]) => {
-      const browser = globalThis as any;
-      const root = browser.document.querySelector(".msg.assistant .content");
-      if (!root) throw new Error("agent content is not rendered");
-      const range = browser.document.createRange();
-      range.selectNodeContents(root);
-      if (handles) {
-        const text = root.querySelector("p").firstChild;
-        const start = text.textContent.indexOf("highlighted");
-        range.setStart(text, start);
-        range.setEnd(text, start + "highlighted".length);
-      }
-      const selection = browser.window.getSelection();
-      selection.removeAllRanges();
-      root.dispatchEvent(
-        new browser.PointerEvent("pointerdown", {
-          bubbles: true,
-          pointerId: 17,
-          pointerType: "touch",
-          isPrimary: true,
-        }),
-      );
-      selection.addRange(range);
-      browser.document.dispatchEvent(
-        new browser.Event("selectionchange", { bubbles: true }),
-      );
-      const offerHidden = browser.document.querySelector(
-        ".selection-comment-offer",
-      ).hidden;
-      const finish = () =>
-        root.dispatchEvent(
-          new browser.PointerEvent(end, {
-            bubbles: true,
-            pointerId: 17,
-            pointerType: "touch",
-            isPrimary: true,
-          }),
-        );
-      if (end === "pointerup") {
-        finish();
-        return offerHidden;
-      }
-      return new Promise((resolve) =>
-        setTimeout(() => {
-          finish();
-          resolve(offerHidden);
-        }, 50),
-      );
-    },
-    [handles, end],
-  );
+  const offerHiddenDuringSelection = await page.evaluate((handles: boolean) => {
+    const browser = globalThis as any;
+    const root = browser.document.querySelector(".msg.assistant .content");
+    if (!root) throw new Error("agent content is not rendered");
+    const range = browser.document.createRange();
+    range.selectNodeContents(root);
+    if (handles) {
+      const text = root.querySelector("p").firstChild;
+      const start = text.textContent.indexOf("highlighted");
+      range.setStart(text, start);
+      range.setEnd(text, start + "highlighted".length);
+    }
+    const selection = browser.window.getSelection();
+    selection.removeAllRanges();
+    root.dispatchEvent(
+      new browser.PointerEvent("pointerdown", {
+        bubbles: true,
+        pointerId: 17,
+        pointerType: "touch",
+        isPrimary: true,
+      }),
+    );
+    selection.addRange(range);
+    browser.document.dispatchEvent(
+      new browser.Event("selectionchange", { bubbles: true }),
+    );
+    const offerHidden = browser.document.querySelector(
+      ".selection-comment-offer",
+    ).hidden;
+    root.dispatchEvent(
+      new browser.PointerEvent("pointerup", {
+        bubbles: true,
+        pointerId: 17,
+        pointerType: "touch",
+        isPrimary: true,
+      }),
+    );
+    return offerHidden;
+  }, handles);
   expect(offerHiddenDuringSelection).toBe(true);
 }
 
@@ -280,7 +396,7 @@ async function runSelectionComment(
           .getRangeAt(0)
           .getBoundingClientRect();
         const button = document
-          .querySelector(".selection-comment-offer")
+          .querySelector(".selection-comment-offer")!
           .getBoundingClientRect();
         return {
           selectionTop: selection.top,
@@ -309,15 +425,6 @@ async function runSelectionComment(
         end: element.selectionEnd,
       })),
     ).toEqual({ focused: true, start: quoted.length, end: quoted.length });
-    if (mobile)
-      for (const round of [1, 2]) {
-        await selectContent(page, content, true, false, "pointercancel");
-        await offer.tap();
-        expect(
-          (await composer.inputValue()).split("> The highlighted").length,
-        ).toBe(2 + round);
-      }
-    if (mobile) await composer.fill(quoted);
     await shot(
       page,
       mobile
@@ -381,6 +488,154 @@ async function testSelectionCommentReplacement(
   }
 }
 
+async function editArtifactComment(
+  page: Page,
+  paragraph: Locator,
+  mobile: boolean,
+  original: string,
+  edited: string,
+): Promise<void> {
+  const activate = (control: Locator) =>
+    mobile ? control.tap() : control.click();
+  const popover = page.locator(".report-comment-popover");
+  const input = popover.getByRole("textbox");
+  const save = popover.getByRole("button", { name: "Save", exact: true });
+  const cancel = popover.getByRole("button", { name: "Cancel", exact: true });
+  const link = paragraph.getByRole("link", { name: "Read the first section" });
+  const mark = paragraph.getByRole("button", {
+    name: "Edit comment: Read the first section before editing.",
+  });
+  const submit = page.getByRole("button", {
+    name: "Submit comments",
+    exact: true,
+  });
+  await browserExpect(paragraph.locator(".report-comment-anchor")).toHaveCount(
+    0,
+  );
+  await browserExpect(link.locator("mark.report-cmark")).toHaveText(
+    "Read the first section",
+  );
+  await activate(mark);
+  await browserExpect(popover).toBeVisible();
+  await browserExpect(input).toHaveValue(original);
+  await browserExpect(input).toBeFocused();
+  await browserExpect(mark).toBeVisible();
+  if (mobile) {
+    await expectHitCorners(save);
+    await expectHitCorners(cancel);
+  }
+  await input.fill(edited);
+  await activate(save);
+  await browserExpect(popover).toBeHidden();
+  await browserExpect(mark).toBeFocused();
+  await link.focus();
+  await page.keyboard.press("Tab");
+  await browserExpect(mark).toBeFocused();
+  await browserExpect(mark).toHaveCSS("outline-style", "solid");
+  await shot(
+    page,
+    mobile ? "artifact-highlight-phone.png" : "artifact-highlight-desktop.png",
+  );
+  await page.keyboard.press("Enter");
+  await browserExpect(input).toHaveValue(edited);
+  await input.fill("");
+  await browserExpect(
+    page.getByRole("button", { name: "Finish editing" }),
+  ).toBeDisabled();
+  await browserExpect(save).toBeDisabled();
+  await input.press("Escape");
+  await browserExpect(mark).toBeFocused();
+  await browserExpect(submit).toBeEnabled();
+  await page.keyboard.press("Space");
+  await browserExpect(input).toHaveValue(edited);
+  await input.press("Escape");
+  await browserExpect(mark).toBeFocused();
+  const entry = page.getByRole("button", { name: `Edit comment: ${edited}` });
+  await browserExpect(entry).toContainText(edited);
+  if (mobile) await expectHitCorners(entry);
+  await activate(entry);
+  await browserExpect(input).toHaveValue(edited);
+  await input.fill("Discard this change");
+  await activate(cancel);
+  await browserExpect(popover).toBeHidden();
+  await browserExpect(entry).toBeFocused();
+  await entry.press("Enter");
+  await browserExpect(input).toHaveValue(edited);
+  await input.fill("Discard this too");
+  await input.press("Escape");
+  await browserExpect(popover).toBeHidden();
+  await browserExpect(entry).toBeFocused();
+  if (!mobile) {
+    const stageOverlap = async (note: string, word: string) => {
+      await mark.scrollIntoViewIfNeeded();
+      const part = await mark.evaluate((element, word) => {
+        const text = element.firstChild as Text;
+        const offset = text.data.indexOf(word);
+        const range = document.createRange();
+        range.setStart(text, offset);
+        range.setEnd(text, offset + word.length);
+        const { left, right, top, height } = range.getBoundingClientRect();
+        return { left, right, y: top + height / 2 };
+      }, word);
+      await page.mouse.move(part.left + 1, part.y);
+      await page.mouse.down();
+      await page.mouse.move(part.right + 1, part.y, { steps: 5 });
+      await page.mouse.up();
+      await browserExpect(popover).toBeVisible();
+      await input.fill(note);
+      await popover
+        .getByRole("button", { name: "Comment", exact: true })
+        .click();
+    };
+    const wordNote = "Edit this word too";
+    const leadInNote = "Clarify the lead-in";
+    await stageOverlap(wordNote, "editing.");
+    await stageOverlap(leadInNote, "before");
+    const cards = page.locator(".report-comment");
+    await browserExpect(cards).toHaveCount(3);
+    await browserExpect(paragraph.getByRole("button")).toHaveCount(1);
+    await link.focus();
+    await page.keyboard.press("Tab");
+    await browserExpect(mark).toBeFocused();
+    await page.keyboard.press("Enter");
+    await browserExpect(input).toHaveValue(edited);
+    await input.press("Escape");
+    const removeFor = (note: string) =>
+      cards
+        .filter({ hasText: note })
+        .getByRole("button", { name: /^Remove comment on/ });
+    for (const note of [edited, wordNote, leadInNote]) {
+      const cardEditor = page.getByRole("button", {
+        name: `Edit comment: ${note}`,
+        exact: true,
+      });
+      await removeFor(note).focus();
+      await page.keyboard.press("Shift+Tab");
+      await browserExpect(cardEditor).toBeFocused();
+      await page.keyboard.press("Enter");
+      await browserExpect(input).toHaveValue(note);
+      await input.press("Escape");
+      await browserExpect(cardEditor).toBeFocused();
+    }
+    await removeFor(wordNote).click();
+    await removeFor(leadInNote).click();
+  }
+  await browserExpect(page.locator(".report-comment")).toHaveCount(1);
+  await browserExpect(page.locator(".report-sendbar-label")).toHaveText(
+    "1 comment",
+  );
+  await paragraph.scrollIntoViewIfNeeded();
+  const destination = page.getByRole("heading", {
+    name: "Section 1",
+    exact: true,
+  });
+  await browserExpect(destination).not.toBeInViewport();
+  if (mobile) await link.tap();
+  else await link.press("Enter");
+  await browserExpect(destination).toBeInViewport();
+  await browserExpect(popover).toBeHidden();
+}
+
 async function checkArtifactCommentSend(
   browser: any,
   base: string,
@@ -388,7 +643,15 @@ async function checkArtifactCommentSend(
   for (const mobile of [false, true]) {
     for (const moves of [true, false]) {
       for (const submit of ["button", "Control+Enter", "Meta+Enter"]) {
-        const item = await postFixture(base, "seed-pane-reading");
+        const edit = moves && submit === "button";
+        const markdown = edit
+          ? Array.from(
+              { length: 100 },
+              (_, i) =>
+                `## Section ${i + 1}\n\n${i === 50 ? "[Read the first section](#section-1) before editing." : `Document paragraph ${i + 1}.`}`,
+            ).join("\n\n")
+          : undefined;
+        const item = await postFixture(base, "seed-pane-reading", { markdown });
         const context = await browser.newContext({
           viewport: { width: mobile ? 412 : 1280, height: 844 },
           isMobile: mobile,
@@ -446,7 +709,8 @@ async function checkArtifactCommentSend(
           await popover.waitFor();
           const reply = `Preserved ${mobile} ${moves} ${submit}`;
           const note = `Reply only ${reply}`;
-          await popover.locator("textarea").fill(note);
+          const initial = edit ? "This note needs editing" : note;
+          await popover.locator("textarea").fill(initial);
           const secondNote = `Also preserve ${mobile} ${moves} ${submit}`;
           const beforeStage = await page
             .locator(scrollerSelector)
@@ -494,6 +758,11 @@ async function checkArtifactCommentSend(
                   : "artifact-staged-desktop.png",
               );
           }
+          if (edit) {
+            await editArtifactComment(page, paragraph, mobile, initial, note);
+            await paragraph.scrollIntoViewIfNeeded();
+            await waitForPaneScroll(page, scrollerSelector, paneSelector);
+          }
           const scroll = await page
             .locator(scrollerSelector)
             .evaluate((element: any) => element.scrollTop);
@@ -509,9 +778,17 @@ async function checkArtifactCommentSend(
               .click();
           else await page.keyboard.press(submit);
           expect((await delivered).ok()).toBe(true);
+          expect(await page.locator(paneSelector).isVisible()).toBe(true);
           await page.locator(".msg.user", { hasText: note }).waitFor();
           expect(deliveries).toHaveLength(1);
           expect(deliveries[0]).toContain(note);
+          if (edit) {
+            expect(deliveries[0]).not.toContain(initial);
+            expect(deliveries[0]).not.toContain("Discard this");
+            expect(
+              deliveries[0]!.split("\n").filter((line) => line === note),
+            ).toHaveLength(1);
+          }
           if (submit !== "button") {
             expect(deliveries[0]).toContain(secondNote);
             expect(
@@ -522,7 +799,7 @@ async function checkArtifactCommentSend(
             await page.evaluate(() => (globalThis as any).__commentPageMarker),
           ).toBe(true);
           await page.getByText(reply, { exact: true }).waitFor();
-          if (!(await paragraph.isVisible())) await link.click();
+          expect(await paragraph.isVisible()).toBe(true);
           await paragraph.waitFor();
           await waitForPaneScroll(page, scrollerSelector, paneSelector);
           expect(
@@ -538,125 +815,6 @@ async function checkArtifactCommentSend(
           ).toBe(scroll);
           expect(loads).toEqual([]);
           expect(contentRequests).toEqual([]);
-          if (mobile && submit === "button") {
-            const again = `Second round ${moves}`;
-            await page.locator(".report-doc p").nth(52).selectText();
-            await popover.waitFor();
-            const box = (await popover.boundingBox())!;
-            expect(box.x).toBeGreaterThanOrEqual(0);
-            expect(box.x + box.width).toBeLessThanOrEqual(412);
-            expect(box.y + box.height).toBeLessThanOrEqual(844);
-            await popover.locator("textarea").fill(again);
-            await popover
-              .getByRole("button", { name: "Comment", exact: true })
-              .click();
-            const second = page.waitForResponse((response: any) =>
-              response
-                .url()
-                .endsWith(`/api/conversations/${rootAgentId()}/deliver`),
-            );
-            await page
-              .getByRole("button", { name: "Submit comments", exact: true })
-              .click();
-            expect((await second).ok()).toBe(true);
-            expect(deliveries).toHaveLength(2);
-            expect(deliveries[1]).toContain(again);
-            await page.locator(".msg.user", { hasText: again }).waitFor();
-            if (!(await paragraph.isVisible()))
-              await page.evaluate((id: string) => {
-                (globalThis as any).location.hash = `#artifact=${id}`;
-              }, item.id);
-            const held = page.locator(".report-doc p").nth(54);
-            await held.scrollIntoViewIfNeeded();
-            await held.evaluate((element: any) => {
-              const browser = globalThis as any;
-              const touch = new browser.Touch({
-                identifier: 1,
-                target: element,
-                clientX: 20,
-                clientY: 20,
-              });
-              element.dispatchEvent(
-                new browser.TouchEvent("touchstart", {
-                  bubbles: true,
-                  touches: [touch],
-                  changedTouches: [touch],
-                }),
-              );
-              element.dispatchEvent(
-                new browser.PointerEvent("pointerdown", {
-                  bubbles: true,
-                  pointerId: 7,
-                  pointerType: "touch",
-                }),
-              );
-              const range = browser.document.createRange();
-              range.selectNodeContents(element);
-              const selection = browser.getSelection();
-              selection.removeAllRanges();
-              selection.addRange(range);
-            });
-            await page.evaluate(
-              () => new Promise((resolve) => setTimeout(resolve, 50)),
-            );
-            await held.evaluate((element: any) => {
-              const browser = globalThis as any;
-              element.dispatchEvent(
-                new browser.PointerEvent("pointercancel", {
-                  bubbles: true,
-                  pointerId: 7,
-                  pointerType: "touch",
-                }),
-              );
-              element.dispatchEvent(
-                new browser.TouchEvent("touchcancel", { bubbles: true }),
-              );
-            });
-            await popover.waitFor();
-            await popover
-              .getByRole("button", { name: "Cancel", exact: true })
-              .click();
-            const unended = page.locator(".report-doc p").nth(55);
-            await unended.scrollIntoViewIfNeeded();
-            await page.evaluate(
-              () =>
-                new Promise((resolve) =>
-                  requestAnimationFrame(() => requestAnimationFrame(resolve)),
-                ),
-            );
-            await unended.evaluate((element: any) => {
-              const browser = globalThis as any;
-              const touch = new browser.Touch({
-                identifier: 2,
-                target: element,
-                clientX: 20,
-                clientY: 20,
-              });
-              element.dispatchEvent(
-                new browser.TouchEvent("touchstart", {
-                  bubbles: true,
-                  touches: [touch],
-                  changedTouches: [touch],
-                }),
-              );
-              element.dispatchEvent(
-                new browser.PointerEvent("pointerdown", {
-                  bubbles: true,
-                  pointerId: 8,
-                  pointerType: "touch",
-                }),
-              );
-              const range = browser.document.createRange();
-              range.selectNodeContents(element);
-              const selection = browser.getSelection();
-              selection.removeAllRanges();
-              selection.addRange(range);
-            });
-            await popover.waitFor();
-            await popover
-              .getByRole("button", { name: "Cancel", exact: true })
-              .click();
-          }
           expect(errors).toEqual([]);
         } finally {
           await context.close();
@@ -672,10 +830,17 @@ export const tests: BrowserTest[] = [
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
     });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     try {
       await postFixture(base, "seed-pane-reading");
       const page = await context.newPage();
       await gotoRoot(page, base);
+      const keyboardQuote = "Keyboard copying includes Chat prose.";
+      await page.locator("#input").fill(`Reply only ${keyboardQuote}`);
+      await page.locator("#input").press("Enter");
+      await page
+        .locator(".msg.assistant .content", { hasText: keyboardQuote })
+        .waitFor();
       await page
         .getByRole("link", { name: "Reading document", exact: true })
         .click();
@@ -711,6 +876,27 @@ export const tests: BrowserTest[] = [
         await page.locator(".msg.assistant .content").first().selectText();
         const threadOffer = page.locator(".selection-comment-offer");
         await threadOffer.waitFor();
+        await selectWithMouse(page, paragraph, "triple");
+        await page.evaluate(() =>
+          (globalThis as any).getSelection().removeAllRanges(),
+        );
+        await page.keyboard.press("g");
+        await page.keyboard.press("h");
+        await page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.writeText("Before Chat copy"),
+        );
+        await page.keyboard.press("Control+a");
+        const selectedByKeyboard = await page.evaluate(() =>
+          String((globalThis as any).getSelection()),
+        );
+        expect(selectedByKeyboard.split("\n")).toContain(keyboardQuote);
+        await page.keyboard.press("Control+c");
+        const copiedText = await page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.readText(),
+        );
+        expect(copiedText.split("\n")).toContain(keyboardQuote);
+        await page.locator(".msg.assistant .content").first().selectText();
+        await threadOffer.waitFor();
         expect(await popover.isVisible()).toBe(true);
         await page.keyboard.press("c");
         const composer = page.locator("#input");
@@ -743,6 +929,129 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
     await checkArtifactCommentSend(browser, base);
+  },
+  // Feature: #3365 iframe releases, pointer cancellation and keyboard input cannot leave another window unselectable.
+  async function test_selection_recovers_after_interrupted_drag(browser, base) {
+    const quote = "Keyboard copying after an iframe release.";
+    const item = await postFixture(base, "seed-pane-reading", {
+      markdown: [
+        "# Gesture recovery",
+        quote,
+        "```html-embed\n<p>Sealed selection target.</p>\n```",
+      ].join("\n\n"),
+    });
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    try {
+      const page = await context.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", (error: Error) => errors.push(error.message));
+      await gotoRoot(page, base);
+      const source = "Start a selection in Chat.";
+      await page.locator("#input").fill(`Reply only ${source}`);
+      await page.locator("#input").press("Enter");
+      const reply = page.locator(".msg.assistant .content p", {
+        hasText: source,
+      });
+      await reply.waitFor();
+      await page.locator(`a[href="#artifact=${item.id}"]`).click();
+      const frame = page.locator("iframe.report-embed");
+      await page
+        .frameLocator("iframe.report-embed")
+        .getByText("Sealed selection target.", { exact: true })
+        .waitFor();
+      expect(await frame.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(
+        await frame.evaluate(
+          (element: any) => element.contentDocument === null,
+        ),
+      ).toBe(true);
+      const paragraph = page.locator(".report-doc p", { hasText: quote });
+      const startDrag = async () => {
+        await page.evaluate(() =>
+          (globalThis as any).getSelection().removeAllRanges(),
+        );
+        await reply.scrollIntoViewIfNeeded();
+        const chat = (await reply.boundingBox())!;
+        await page.mouse.move(chat.x + 1, chat.y + chat.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(chat.x + 60, chat.y + chat.height / 2, {
+          steps: 4,
+        });
+        expect(
+          await page.evaluate(() =>
+            String((globalThis as any).getSelection()).trim(),
+          ),
+        ).not.toBe("");
+      };
+      const copyFromPreview = async () => {
+        await page.locator('.pane-col[data-pane="report"] .pane-body').focus();
+        await page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.writeText(
+            "Before preview copy",
+          ),
+        );
+        await page.keyboard.press("Control+a");
+        const selected = await page.evaluate(() =>
+          String((globalThis as any).getSelection()),
+        );
+        expect(selected.split("\n")).toContain(quote);
+        await page.keyboard.press("Control+c");
+        const copied = await page.evaluate(() =>
+          (globalThis as any).navigator.clipboard.readText(),
+        );
+        expect(copied.split("\n")).toContain(quote);
+      };
+      await startDrag();
+      const preview = (await frame.boundingBox())!;
+      await page.mouse.move(
+        preview.x + preview.width / 2,
+        preview.y + preview.height / 2,
+        { steps: 12 },
+      );
+      await page.mouse.up();
+      await copyFromPreview();
+
+      await page.evaluate(() =>
+        (globalThis as any).getSelection().removeAllRanges(),
+      );
+      const touch = await context.newCDPSession(page);
+      await touch.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+      await reply.scrollIntoViewIfNeeded();
+      const chat = (await reply.boundingBox())!;
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: chat.x + 10, y: chat.y + chat.height / 2 }],
+      });
+      await page.locator("body.dock-selection-scoped").waitFor();
+      await paragraph.selectText();
+      expect(
+        await page.evaluate(() => String((globalThis as any).getSelection())),
+      ).toBe("");
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchCancel",
+        touchPoints: [],
+      });
+      await page.waitForFunction(
+        (expected: string) =>
+          String((globalThis as any).getSelection()).trim() === expected,
+        quote,
+      );
+      await touch.send("Emulation.setTouchEmulationEnabled", {
+        enabled: false,
+      });
+      await touch.detach();
+      await copyFromPreview();
+
+      await startDrag();
+      await copyFromPreview();
+      await page.mouse.up();
+      expect(errors).toEqual([]);
+    } finally {
+      await context.close();
+    }
   },
   // Regression: #2600 Chromium extends triple-click ranges past nonselectable chrome.
   async function test_selection_comments_mouse_clicks(browser, base) {
@@ -786,6 +1095,51 @@ export const tests: BrowserTest[] = [
       await context.close();
     }
   },
+  // Regression: #3641 an Artifact comment stays anchored when the dock moves its pane at phone width.
+  async function test_artifact_comment_draft_survives_resize(browser, base) {
+    const quote = "Keep this selected text";
+    const note = "This draft survives the resize.";
+    const { id } = await postFixture(base, "seed-pane-reading", {
+      markdown: `# Resize draft\n\nBefore. ${quote}. After.`,
+    });
+    const { page, errors } = await openPage(browser, {
+      viewport: { width: 1280, height: 844 },
+      touch: true,
+    });
+    await gotoRoot(page, base);
+    await page.locator('.rail-btn[data-pane="tips"]').click();
+    await page.locator(`a[href="#artifact=${id}"]`).click();
+    const report = '.pane-col[data-pane="report"]';
+    const doc = page.locator(`#dock ${report} .report-doc`, {
+      hasText: quote,
+    });
+    await doc.waitFor();
+    await dispatchArtifactSelection(page, "touch", quote, doc);
+    const popover = page.locator(".report-comment-popover");
+    const field = popover.locator("textarea");
+    await field.fill(note);
+    await field.evaluate((element: any) => element.setSelectionRange(2, 9));
+    await screenshot(page, "artifact-comment-draft-desktop");
+    await page.setViewportSize({ width: 412, height: 844 });
+    const phone = page.locator(`${report}.mobile-active`);
+    await phone.waitFor();
+    await browserExpect(popover).toBeVisible();
+    await browserExpect(field).toBeFocused();
+    await browserExpect(field).toHaveValue(note);
+    expect(
+      await field.evaluate((element: any) => [
+        element.selectionStart,
+        element.selectionEnd,
+      ]),
+    ).toEqual([2, 9]);
+    await screenshot(page, "artifact-comment-draft-phone");
+    await popover.getByRole("button", { name: "Comment", exact: true }).click();
+    await browserExpect(
+      phone.locator(".report-doc mark.report-cmark"),
+    ).toHaveText(quote);
+    await browserExpect(phone.locator(".report-comment-text")).toHaveText(note);
+    expect(errors).toEqual([]);
+  },
   async function test_selection_comments_replacement_invalidates_offer(
     browser,
     base,
@@ -797,6 +1151,101 @@ export const tests: BrowserTest[] = [
   },
   async function test_selection_comments_mobile(browser, base) {
     await runSelectionComment(browser, base, true);
+  },
+  // Regression: #3692 a cancelled touch long-press offers a Chat comment even with a focused composer.
+  async function test_chat_comments_after_cancelled_long_press(browser, base) {
+    const answer = "Highlight these words for later review.";
+    const { page, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 844 },
+      touch: true,
+    });
+    const conversation = await page.request.post(`${base}api/conversations`, {
+      data: { parent: null },
+    });
+    expect(conversation.ok()).toBe(true);
+    const { id } = await conversation.json();
+    await page.goto(`${base}#agent=${id}`, { waitUntil: "domcontentloaded" });
+    const composer = page.locator("#input");
+    await composer.fill(`Reply only ${answer}`);
+    await page.locator("#send").tap();
+    const paragraph = page.locator(".msg.assistant .content p", {
+      hasText: answer,
+    });
+    const offer = page.getByRole("button", { name: "Comment", exact: true });
+    let quoted = "";
+    for (const word of ["Highlight", "later"]) {
+      await cancelTouchOnWord(paragraph, word);
+      await browserExpect(offer).toBeVisible();
+      await expectHitCorners(offer, 44, { scroll: false });
+      if (!quoted) await shot(page, "chat-long-press-comment-412.png");
+      await offer.tap();
+      quoted += `${quoted ? "\n" : ""}> ${word}\n`;
+      await browserExpect(composer).toHaveValue(quoted);
+      await browserExpect(composer).toBeFocused();
+    }
+    await cancelTouchOnWord(paragraph, "words");
+    await browserExpect(offer).toBeVisible();
+    await expectUnchangedTouchDoesNotOffer(paragraph, "words", offer);
+    expect(errors).toEqual([]);
+  },
+  // Regression: #3692 a cancelled touch long-press offers a new Artifact comment after the first is staged.
+  async function test_artifact_comments_after_cancelled_long_press(
+    browser,
+    base,
+  ) {
+    const { id } = await postFixture(base, "seed-pane-reading", {
+      markdown: [
+        "# Selection comments",
+        "Highlight the first word.",
+        "Choose a separate passage later.",
+        "Keep the current selection.",
+        ...Array.from({ length: 30 }, (_, i) => `Reading paragraph ${i + 1}.`),
+      ].join("\n\n"),
+    });
+    const { page, errors } = await openPage(browser, {
+      viewport: { width: 412, height: 844 },
+      touch: true,
+    });
+    await gotoRoot(page, base);
+    await page.locator(`a[href="#artifact=${id}"]`).first().tap();
+    const popover = page.locator(".report-comment-popover");
+    const offer = popover.getByRole("button", { name: "Comment", exact: true });
+    for (const word of ["Highlight", "separate"]) {
+      await cancelTouchOnWord(
+        page.locator(".report-doc p", { hasText: word }),
+        word,
+      );
+      await browserExpect(offer).toBeVisible();
+      await expectHitCorners(offer, 44, { scroll: false });
+      if (word === "Highlight")
+        await shot(page, "artifact-long-press-comment-412.png");
+      await popover.getByRole("textbox").fill(`Discuss ${word}`);
+      await offer.tap();
+      await browserExpect(popover).toBeHidden();
+    }
+    await browserExpect(page.locator(".report-comment-quote")).toHaveText([
+      "Highlight",
+      "separate",
+    ]);
+    const paragraph = page.locator(".report-doc p", {
+      hasText: "Keep the current selection",
+    });
+    const pane = page.locator('.pane-col[data-pane="report"].mobile-active');
+    await cancelTouchOnWord(paragraph, "current", {
+      whileSelected: () =>
+        pane.evaluate(
+          (element) =>
+            new Promise<void>((resolve) => {
+              element.addEventListener("scroll", () => resolve(), {
+                once: true,
+              });
+              element.scrollBy(0, 8);
+            }),
+        ),
+    });
+    await browserExpect(offer).toBeHidden();
+    await expectUnchangedTouchDoesNotOffer(paragraph, "current", offer);
+    expect(errors).toEqual([]);
   },
 ];
 

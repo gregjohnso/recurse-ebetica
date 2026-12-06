@@ -1,0 +1,74 @@
+/* Shared Markdown document headings and Artifact page navigation. */
+.content.artifact-markdown {
+  & :is(h1, h2, h3, h4, h5, h6) {
+    margin: var(--space-6) 0 var(--space-5);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+  & :is(h1, h2) {
+    padding-bottom: var(--space-2);
+    border-bottom: 1px solid var(--border);
+  }
+  & h1 {
+    font-size: 2em;
+  }
+  & h2 {
+    font-size: 1.5em;
+  }
+  & h3 {
+    font-size: 1.25em;
+  }
+  & h4 {
+    font-size: 1em;
+  }
+  & h5 {
+    font-size: 0.875em;
+  }
+  & h6 {
+    font-size: 0.85em;
+    color: var(--muted);
+  }
+  & > :first-child {
+    margin-top: 0;
+  }
+  & > :last-child {
+    margin-bottom: 0;
+  }
+}
+
+.artifact-page-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+  color: var(--muted);
+}
+.artifact-page-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding-inline: var(--space-2);
+  flex: none;
+  gap: var(--space-2);
+  color: var(--accent);
+}
+.artifact-page-nav svg {
+  width: 16px;
+  height: 16px;
+}
+@media (max-width: 700px) {
+  #panes.overlay .pane-col[data-pane="report"] {
+    scroll-padding-top: calc(
+      var(--mobile-shell-height) + var(--pane-powerbar-height)
+    );
+  }
+}
+@media (pointer: coarse) {
+  .artifact-page-nav a,
+  .artifact-markdown .artifact-page-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

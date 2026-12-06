@@ -7,7 +7,7 @@ export type TreeRelationship =
   | "sibling"
   | "child";
 
-export interface ProjectedTreeEntry {
+interface ProjectedTreeEntry {
   node: TreeNode;
   depth: number;
   relationship: TreeRelationship;
@@ -15,7 +15,7 @@ export interface ProjectedTreeEntry {
   collapsed: boolean;
 }
 
-export type TreeHAction = "collapse" | "ascend";
+type TreeHAction = "collapse" | "ascend";
 export function resolveHAction(
   cursorId: string,
   anchorId: string,
@@ -27,7 +27,7 @@ export function resolveHAction(
   return "ascend";
 }
 
-export type TreeLAction = "expand" | "open";
+type TreeLAction = "expand" | "open";
 export function resolveLAction(
   cursorId: string,
   anchorId: string,
@@ -37,9 +37,9 @@ export function resolveLAction(
   return "open";
 }
 
-export interface ForestProjectionOptions {
+interface ForestProjectionOptions {
   collapsed?: ReadonlySet<string>;
-  /** Nodes the operator opened, which stay unfolded after selection moves. */
+  /** Agents explicitly opened by the operator, even after selection moves. */
   expanded?: ReadonlySet<string>;
   /** The first visual depth whose descendants fold by default. */
   autoCollapseDepth?: number;
@@ -51,9 +51,8 @@ const DEFAULT_AUTO_COLLAPSE_DEPTH = 0;
 const DEFAULT_MAX_DEPTH = 256;
 const DEFAULT_MAX_ROWS = 10_000;
 
-// Projects all nodes into a bounded forest, folding deep branches except the
-// selected lineage. Missing parents/cycle components become roots;
-// emitted/depth/row guards keep malformed snapshots finite.
+// Projects a bounded forest with automatic folding. Missing parents and cycle
+// components become roots; emitted/depth/row guards keep snapshots finite.
 export function projectAgentForest(
   nodes: readonly TreeNode[],
   selectedId = "",
@@ -69,7 +68,6 @@ export function projectAgentForest(
   }
 
   const manuallyCollapsed = options.collapsed || new Set<string>();
-  const kept = options.expanded || new Set<string>();
   const autoCollapseDepth = Math.max(
     0,
     options.autoCollapseDepth ?? DEFAULT_AUTO_COLLAPSE_DEPTH,
@@ -80,15 +78,18 @@ export function projectAgentForest(
   const emitted = new Set<string>();
   const hiddenRoots = new Set<string>();
 
-  // Invariant: Expand the selected node and every real ancestor of it; with
-  // operator-opened nodes, the only exceptions to default folding. A malformed
-  // cycle is bounded by `seen`.
-  const selectedLineage = new Set<string>();
-  let lineageId = selectedId;
-  while (lineageId && !selectedLineage.has(lineageId)) {
-    selectedLineage.add(lineageId);
-    lineageId = byId.get(lineageId)?.parent || "";
-  }
+  // Invariant: Automatic folding spares the selection and its ancestors,
+  // and ancestors of taken-over agents. Manual folds and caps still win.
+  const autoExpanded = new Set<string>();
+  const keepLineageOpen = (id: string) => {
+    while (id && !autoExpanded.has(id)) {
+      autoExpanded.add(id);
+      id = byId.get(id)?.parent || "";
+    }
+  };
+  keepLineageOpen(selectedId);
+  for (const node of nodes)
+    if (node.taken_over === true) keepLineageOpen(node.parent || "");
 
   const visit = (node: TreeNode, depth: number): void => {
     if (out.length >= maxRows || emitted.has(node.id)) return;
@@ -99,8 +100,8 @@ export function projectAgentForest(
     const autoCollapsed =
       hasChildren &&
       depth >= autoCollapseDepth &&
-      !selectedLineage.has(node.id) &&
-      !kept.has(node.id);
+      !autoExpanded.has(node.id) &&
+      !options.expanded?.has(node.id);
     const collapsed =
       hasChildren &&
       (manuallyCollapsed.has(node.id) || autoCollapsed || capped);
@@ -139,7 +140,7 @@ export function projectAgentForest(
   return out;
 }
 
-export function centeredRowScrollTop(
+function centeredRowScrollTop(
   listTop: number,
   listHeight: number,
   currentScrollTop: number,
@@ -169,11 +170,11 @@ export function nearestRowScrollTop(
   return Math.max(0, currentScrollTop + delta);
 }
 
-export interface SelectedRowRevealState {
+interface SelectedRowRevealState {
   pendingId: string | null;
 }
 
-export interface SelectedRowRevealResult {
+interface SelectedRowRevealResult {
   state: SelectedRowRevealState;
   revealId: string | null;
 }
@@ -182,7 +183,7 @@ export function requestSelectedRowReveal(id: string): SelectedRowRevealState {
   return { pendingId: id || null };
 }
 
-export function resolveSelectedRowReveal(
+function resolveSelectedRowReveal(
   state: SelectedRowRevealState,
   visibleIds: readonly string[],
 ): SelectedRowRevealResult {

@@ -5,6 +5,8 @@
 
 /** Cap for a displayed failure reason: the row names the failure. */
 const SENTENCE_MAX = 200;
+export const PICK_EFFORT_LEVEL_AGAIN =
+  "Pick an effort level again for this conversation.";
 
 /** Python's Unicode `\w`, for use inside a character class. */
 const W = String.raw`\p{L}\p{N}_`;
@@ -20,9 +22,9 @@ const ABSOLUTE_PATH_RE = re(
   "gu",
 );
 const SEE_DOCS_RE = re(String.raw`\s*See:\s*[^${S}].*$`, "su");
-// Provider API status takes precedence and survives raw JSON bodies.
+// API status wins over JSON bodies; the lookbehind keeps the scan linear.
 const API_ERROR_RE = re(
-  String.raw`([${W}.\-]+)\s+API error\s*\(([0-9]{3})\)`,
+  String.raw`(?<![${W}.\-])([${W}.\-]+)\s+API error\s*\(([0-9]{3})\)`,
   "iu",
 );
 const HTTP_STATUS_RE = re(String.raw`^\s*([0-9]{3})(?:\s|$)`);
@@ -62,6 +64,7 @@ const AUTH_MARKERS = [
   "api key is missing",
   "missing api key",
   "provider not configured",
+  "provider is not configured",
   "not logged in",
   "no credentials",
   "missing credentials",
@@ -85,7 +88,7 @@ const MODEL_MARKERS = [
   "model is not supported",
 ];
 
-export type KnownModels = ReadonlySet<string>;
+type KnownModels = ReadonlySet<string>;
 
 export interface FailureContext {
   readonly provider?: string | null;
@@ -191,6 +194,9 @@ function failureProvider(
   );
 }
 
+const CHATGPT_SIGN_IN =
+  "Sign in again in Codex CLI or sign in with ChatGPT in Settings.";
+
 /** The fixed sentence for a provider HTTP status, if one is mapped. */
 function apiStatusSentence(
   text: string,
@@ -201,6 +207,8 @@ function apiStatusSentence(
   const provider = () => failureProvider(text, apiProvider, context);
   if (status === 401 || status === 403) {
     const name = provider();
+    if (name === "openai-codex")
+      return `ChatGPT rejected the sign-in. ${CHATGPT_SIGN_IN}`;
     return name
       ? `Provider ${name} rejected the API key. Check it in Settings.`
       : "The configured API key was rejected. Check it in Settings.";
@@ -288,6 +296,8 @@ function describe(
     return "The provider's content filter blocked this reply.";
   if (hasAny(lowered, AUTH_MARKERS)) {
     const provider = failureProvider(text, null, context);
+    if (provider === "openai-codex")
+      return `ChatGPT sign-in failed. ${CHATGPT_SIGN_IN}`;
     if (hasAny(lowered, REJECTED_KEY_MARKERS)) {
       return provider
         ? `The API key for provider ${provider} was rejected. Check it in Settings.`
@@ -346,21 +356,6 @@ export function providerOutageKind(
     context,
   );
   return model !== null ? "model was not available" : null;
-}
-
-/** The live working-row text while Pi waits before a retry. */
-export function retryingStatus(attempt: unknown, maximum: unknown): string {
-  // Invariant: Python rejects the float 2.0 here; JavaScript numbers cannot
-  // tell 2.0 from 2, so integral floats count. Callers pass Pi's integer
-  // counters.
-  const valid =
-    Number.isInteger(attempt) &&
-    Number.isInteger(maximum) &&
-    (attempt as number) > 0 &&
-    (maximum as number) >= (attempt as number);
-  return valid
-    ? `Connection dropped; retrying (attempt ${attempt} of ${maximum})…`
-    : "Connection dropped; retrying…";
 }
 
 /** The transient transport failure a raw error names, if any. */
@@ -429,5 +424,10 @@ export function describeTurnFailure(
   raw: unknown,
   context: FailureContext = {},
 ): string {
-  return describe(stripErrorClass(raw), "The turn failed.", context);
+  const text = stripErrorClass(raw);
+  const sentence = describe(text, "The turn failed.", context);
+  if (!text.endsWith(PICK_EFFORT_LEVEL_AGAIN)) return sentence;
+  return `${Array.from(sentence)
+    .slice(0, SENTENCE_MAX - PICK_EFFORT_LEVEL_AGAIN.length - 1)
+    .join("")} ${PICK_EFFORT_LEVEL_AGAIN}`;
 }

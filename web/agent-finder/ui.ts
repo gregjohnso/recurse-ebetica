@@ -7,11 +7,8 @@ import { sharedTrees } from "../shared-trees.js";
 import { DRAFT, state } from "../state.js";
 import { requestKeyboardMode } from "../modal-mode.js";
 import type { TreeNode } from "../types.js";
-import {
-  findBackend,
-  parseConversationId,
-  type Backend,
-} from "../backends/backend.js";
+import { findBackend, type Backend } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { treeOf } from "../backends/tree.js";
 import {
   AGENT_MENTION_LIMIT,
@@ -27,7 +24,6 @@ import {
   type MentionNode,
 } from "../agent-finder.js";
 import {
-  composerAutocompleteIs,
   hideComposerAutocomplete,
   showComposerAutocomplete,
   updateComposerAutocomplete,
@@ -41,6 +37,9 @@ import {
   type ArchivePage,
   type ArchivedAgentRow,
 } from "./revive.js";
+
+import { placeFinder } from "../finder-placement.js";
+import { LazyResults } from "../lazy-results.js";
 
 const LIST_ID = "agent-menu";
 const shellFinderEl = document.querySelector<HTMLElement>("#agent-finder");
@@ -73,14 +72,14 @@ let composing = false;
 let menuPointerDown = false;
 let focusOrigin: HTMLElement | null = null;
 let navigate: (id: string) => boolean = () => false;
-// Revive mode: the server's best page for the query; the latest query wins.
+// Revive mode retains completed rows until a newer response replaces them.
 let archived: ArchivedAgentRow[] = [];
-let archiveSeq = 0;
+const archiveResults = new LazyResults();
 let archiveTimer = 0;
 let reviving = false;
 let onRevived: (result: RevivedAgent) => void = () => undefined;
 
-export interface RevivedAgent {
+interface RevivedAgent {
   id: string;
   title: string | null;
   notes: string[];
@@ -137,10 +136,11 @@ export function closeAgentFinder(restoreFocus = true): boolean {
   mode = null;
   finderEl.classList.remove("on", "mention", "navigate", "revive");
   clearTimeout(archiveTimer);
-  archiveSeq++;
+  archiveResults.clear();
   archived = [];
   menuEl.textContent = "";
   queryEl.hidden = true;
+  placeFinder(finderEl, false);
   statusEl.hidden = true;
   matches = [];
   active = 0;
@@ -153,41 +153,8 @@ export function closeAgentFinder(restoreFocus = true): boolean {
   return wasOpen;
 }
 
-// Compatibility name for the composer's top-layer clear path.
-export function closeAgentAutocomplete(): boolean {
-  return mode === "mention" && closeAgentFinder();
-}
-
 export function agentFinderOpen(): boolean {
   return mode !== null;
-}
-export function agentFinderMode(): AgentFinderMode | null {
-  return mode;
-}
-export function agentAutocompleteOpen(): boolean {
-  return mode === "mention" && composerAutocompleteIs(LIST_ID);
-}
-export function agentFinderOwnsKey(
-  key: string,
-  shiftKey: boolean,
-  eventComposing = false,
-): boolean {
-  return (
-    agentFinderOpen() &&
-    agentFinderKeyAction(
-      mode,
-      !!matches.length,
-      key,
-      shiftKey,
-      eventComposing || composing,
-    ) !== null
-  );
-}
-export function agentAutocompleteOwnsKey(
-  key: string,
-  shiftKey: boolean,
-): boolean {
-  return agentAutocompleteOpen() && ownsKey(key, shiftKey);
 }
 
 function publishActive(id?: string): void {
@@ -333,15 +300,11 @@ function renderResults(next: AgentMentionResult[], preferredId?: string): void {
 
 /** Fetch the best page of archived agents for the current query. */
 async function searchArchive(): Promise<void> {
-  const seq = ++archiveSeq;
-  if (!archived.length) {
-    statusEl.hidden = false;
-    statusEl.textContent = "Searching the archive…";
-  }
+  const seq = archiveResults.next();
   const page = await api(archiveSearchPath(queryEl.value))
     .then((r) => (r.ok ? (r.json() as Promise<ArchivePage>) : null))
     .catch(() => null);
-  if (seq !== archiveSeq || mode !== "revive") return;
+  if (mode !== "revive" || !archiveResults.accept(seq)) return;
   if (page === null) {
     statusEl.hidden = false;
     statusEl.textContent = "Could not read the archive";
@@ -349,7 +312,10 @@ async function searchArchive(): Promise<void> {
   }
   archived = page.agents;
   const now = Date.now() / 1000;
-  renderResults(archived.map((row) => reviveResult(row, now)));
+  renderResults(
+    archived.map((row) => reviveResult(row, now)),
+    matches[active]?.id,
+  );
 }
 
 async function revive(row: ArchivedAgentRow): Promise<void> {
@@ -388,10 +354,7 @@ function refreshResults(preserveActive = false): void {
   const query = currentQuery();
   const index = cache.index();
   if (!index && mode === "navigate") {
-    matches = [];
-    menuEl.textContent = "";
-    statusEl.hidden = false;
-    statusEl.textContent = "Loading agents…";
+    statusEl.hidden = true;
     return;
   }
   if (query == null || !index) {
@@ -409,6 +372,7 @@ function open(nextMode: AgentFinderMode): void {
   if (!finderReady) return;
   if (mode && mode !== nextMode) closeAgentFinder(false);
   mode = nextMode;
+  placeFinder(finderEl, nextMode !== "mention");
   finderEl.classList.add("on", nextMode);
   finderEl.classList.toggle("mention", nextMode === "mention");
   finderEl.classList.toggle("navigate", nextMode === "navigate");
@@ -461,7 +425,7 @@ export function openFoundAgent(id: string): boolean {
   return navigate(id);
 }
 
-export function refreshAgentAutocomplete(): void {
+function refreshAgentAutocomplete(): void {
   if (!finderReady || mode === "navigate" || mode === "revive") return;
   const token = activeAgentMentionToken(
     inputEl.value,
@@ -516,12 +480,6 @@ export function refreshAgentMentionCache(
   // would make the first trigger appear broken.
   else if (!agentFinderOpen() && document.activeElement === inputEl)
     refreshAgentAutocomplete();
-}
-
-export function clearAgentMentionCache(): void {
-  slices.clear();
-  cache.clear();
-  closeAgentFinder(false);
 }
 
 function handleFinderKey(event: KeyboardEvent): void {

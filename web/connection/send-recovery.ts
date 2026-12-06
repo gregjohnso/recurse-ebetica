@@ -3,10 +3,11 @@
 // composer.ts; this module only bounds and validates the payload before it can
 // rebuild state.
 
-import { validBackendLabel } from "../../src/backends/label.js";
-import { parseConversationId } from "../backends/backend.js";
+import { validBackendLabel } from "../../src/backends/label/index.js";
+import { isEffortLevel } from "../../src/effort_levels.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 
-export interface StoredAttachment {
+interface StoredAttachment {
   url: string;
   isImage: boolean;
   filename: string;
@@ -15,7 +16,7 @@ export interface StoredAttachment {
   uiOwnerId?: string;
 }
 
-export interface StoredSendJob {
+interface StoredSendJob {
   draft: boolean;
   convId: string | null;
   content: string;
@@ -29,11 +30,13 @@ export interface StoredSendJob {
   level?: number | null;
   attachmentDraft?: string | null;
   muted?: boolean;
+  tags?: string[];
   waitForIndex: number;
 }
 
-export interface StoredDraft {
+interface StoredDraft {
   parent: string | null;
+  tags?: string[];
   backendLabel?: string;
   creatorIndex: number;
   model?: string | null;
@@ -55,15 +58,17 @@ export interface AuthRecovery {
   jobs: StoredSendJob[];
 }
 
+const optionalTags = (value: unknown): boolean =>
+  value === undefined ||
+  (Array.isArray(value) &&
+    value.length <= 16 &&
+    value.every(
+      (name) => typeof name === "string" && /^[a-z0-9-]{1,24}$/.test(name),
+    ));
 const optionalString = (value: unknown): boolean =>
   value === undefined || value === null || typeof value === "string";
 const optionalLevel = (value: unknown): boolean =>
-  value === undefined ||
-  value === null ||
-  (typeof value === "number" &&
-    Number.isInteger(value) &&
-    value >= 1 &&
-    value <= 5);
+  value === undefined || value === null || isEffortLevel(value);
 const optionalBackendLabel = (value: unknown): boolean =>
   value === undefined ||
   (typeof value === "string" && validBackendLabel(value));
@@ -101,6 +106,7 @@ function validStoredJob(value: unknown): value is StoredSendJob {
     optionalString(job.model) &&
     optionalString(job.effort) &&
     optionalLevel(job.level) &&
+    optionalTags(job.tags) &&
     optionalAttachmentDraft(job.attachmentDraft) &&
     (job.muted === undefined || typeof job.muted === "boolean") &&
     (job.clientId === undefined ||
@@ -148,6 +154,7 @@ function validDraft(value: unknown): value is StoredDraft | null {
     optionalString(draft.model) &&
     optionalString(draft.effort) &&
     optionalLevel(draft.level) &&
+    optionalTags(draft.tags) &&
     optionalAttachmentDraft(draft.attachmentDraft) &&
     (draft.muted === undefined || typeof draft.muted === "boolean")
   );

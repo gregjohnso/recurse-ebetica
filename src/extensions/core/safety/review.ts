@@ -1,3 +1,7 @@
+// Static: bundled policy, JSON/pi-safety.md rules, framing and host identity.
+// No tool schemas/main-agent prompt. First input supplies all evidence; later
+// reviews add only evidence deltas, cwd/process state and action, then retain
+// actual assistant replies. Bounded conversation chains exclude failed retries.
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -8,19 +12,31 @@ import type {
   UserMessage,
 } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { ReviewEffort } from "./model-policy.ts";
+import {
+  REVIEW_TIMEOUT_MS,
+  type ReviewEffort,
+  type ReviewModel,
+} from "./model-policy.ts";
+import { SAFETY_CRITERIA, safetyDecisionContext } from "./decision.ts";
 import { buildReviewerSystemPrompt } from "./policy.ts";
-import { slowSpan } from "../../../observability/slow_span";
-export type ReviewInputs = {
+import { slowSpan } from "../../../observability/slow-span";
+import {
+  oneLine,
+  redactSecrets,
+  truncateToolDetail,
+} from "../../../tool_projection/index";
+import type { ReviewHistory } from "./review-history.ts";
+type ReviewInputs = {
   dataDir?: string;
+  configDir?: string;
   statsRoot?: string;
+  history?: ReviewHistory;
+  historyVersion?: number;
   processSnapshot: string;
   actingAgent?: { id: string; title?: string };
 };
 
-const REVIEW_TIMEOUT_MS = 60_000;
-
-export type SafetyDecision = "allow" | "deny";
+type SafetyDecision = "allow" | "deny";
 
 export type SafetyReviewAttempt = {
   status: "reported" | "unreported";
@@ -41,12 +57,16 @@ export type SafetyReviewAttempt = {
   };
 };
 
+export type ReviewFailureDetail = { status?: number; message: string };
+
 export type SafetyVerdict = {
   decision: SafetyDecision;
   reason: string;
   reviewAttempts?: SafetyReviewAttempt[];
   /** Infrastructure failures fail open and do not count as policy denials. */
   procedural?: boolean;
+  /** Sanitized diagnostic for the operator log and tool view only. */
+  operatorFailure?: ReviewFailureDetail;
 };
 
 function responseText(content: readonly unknown[]): string {
@@ -138,7 +158,11 @@ function timeoutSignal(parent: AbortSignal | undefined): {
   };
 }
 
-function reportedAttempt(response: AssistantMessage): SafetyReviewAttempt {
+function reportedAttempt(
+  response: Pick<AssistantMessage, "provider" | "model"> & {
+    usage?: AssistantMessage["usage"];
+  },
+): SafetyReviewAttempt {
   const usage = response.usage;
   const counts = [
     usage?.input,
@@ -167,11 +191,11 @@ function reportedAttempt(response: AssistantMessage): SafetyReviewAttempt {
     provider: response.provider,
     model: response.model,
     usage: {
-      input: usage.input,
-      output: usage.output,
-      cacheRead: usage.cacheRead,
-      cacheWrite: usage.cacheWrite,
-      cost: { ...usage.cost },
+      input: usage!.input,
+      output: usage!.output,
+      cacheRead: usage!.cacheRead,
+      cacheWrite: usage!.cacheWrite,
+      cost: { ...usage!.cost },
     },
   };
 }
@@ -352,14 +376,55 @@ async function emitReviewUsageStats(input: {
   }
 }
 
+// Spec: Pi flattens HTTP status into a leading errorMessage prefix.
+const HTTP_ERROR_PREFIX =
+  /^(?:Error: )?(?:HTTP(?: status)?\s+([45]\d\d)\b\s*[: -]*|([45]\d\d)(?=\s|:|$)\s*[: -]*|[\w .-]+ API error \(([45]\d\d)\):\s*)/i;
+
+function errorStatus(error: unknown): number | undefined {
+  for (
+    let depth = 0;
+    depth < 4 && error && typeof error === "object";
+    depth++
+  ) {
+    const { status, statusCode, cause } = error as {
+      status?: unknown;
+      statusCode?: unknown;
+      cause?: unknown;
+    };
+    for (const value of [status, statusCode]) {
+      if (
+        typeof value === "number" &&
+        Number.isInteger(value) &&
+        value >= 100 &&
+        value <= 599
+      )
+        return value;
+    }
+    error = cause;
+  }
+  return undefined;
+}
+
+function statusFromMessage(detail: string): number | undefined {
+  const prefix = HTTP_ERROR_PREFIX.exec(detail.trimStart());
+  return prefix ? Number(prefix[1] ?? prefix[2] ?? prefix[3]) : undefined;
+}
+
 function failedVerdict(
   reason: string,
   reviewAttempts?: SafetyReviewAttempt[],
+  detail = reason,
+  status?: number,
+  credentials?: readonly (string | undefined)[],
 ): SafetyVerdict {
+  const line = oneLine(redactSecrets(detail, credentials));
+  status ??= statusFromMessage(line);
+  const message = truncateToolDetail(line.replace(HTTP_ERROR_PREFIX, ""), 200);
   return {
     decision: "deny",
     reason,
     procedural: true,
+    operatorFailure: { ...(status === undefined ? {} : { status }), message },
     ...(reviewAttempts?.length ? { reviewAttempts } : {}),
   };
 }
@@ -487,7 +552,7 @@ const REFORMAT_INSTRUCTION =
 /** Keep the reviewer's cache namespace separate from the main conversation. */
 export function safetyReviewSessionId(
   conversationId: string | undefined,
-  model: Pick<Model<any>, "provider" | "id">,
+  model: Pick<ReviewModel, "provider" | "id">,
   durableEvidence = "",
   policyVersion = "",
 ): string | undefined {
@@ -525,7 +590,7 @@ function cacheRoutedReviewer(
 
 export async function reviewAction(
   ctx: ExtensionContext,
-  model: Model<any>,
+  model: ReviewModel,
   effort: ReviewEffort,
   additionalRules: readonly string[],
   transcript: string,
@@ -538,32 +603,65 @@ export async function reviewAction(
       "Process snapshot: unavailable (no session-scoped shell registry).",
   },
 ): Promise<SafetyVerdict> {
-  let auth: Awaited<ReturnType<typeof ctx.modelRegistry.getApiKeyAndHeaders>>;
+  type Auth = ReturnType<typeof ctx.modelRegistry.getApiKeyAndHeaders>;
+  const getAuth = ctx.modelRegistry.getApiKeyAndHeaders as (
+    model: ReviewModel,
+  ) => Auth;
+  let auth: Awaited<Auth>;
+  const authFailure =
+    "Safety review could not authenticate the configured reviewer model.";
+  const authTimeout = timeoutSignal(ctx.signal);
   try {
-    auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+    auth = await settleBeforeAbort(
+      getAuth.call(ctx.modelRegistry, model),
+      authTimeout.signal,
+    );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return failedVerdict(
-      `Safety review could not authenticate the configured reviewer model: ${detail}`,
+      `${authFailure} ${detail}`,
+      undefined,
+      authFailure,
+      errorStatus(error) ?? statusFromMessage(detail),
     );
+  } finally {
+    authTimeout.dispose();
   }
   if (!auth.ok)
     return failedVerdict(
-      `Safety review could not authenticate the configured reviewer model: ${auth.error}`,
+      `${authFailure} ${auth.error}`,
+      undefined,
+      authFailure,
+      statusFromMessage(auth.error),
     );
-  if (!auth.apiKey)
+  if (model.type !== "classifier" && !auth.apiKey)
     return failedVerdict(
       "Safety review has no API key for the configured reviewer model.",
     );
 
-  const policy = buildReviewerSystemPrompt(additionalRules, inputs.dataDir);
-  // Invariant: Keep fixed policy in the system prefix; evidence/action retain
-  // no prior action or verdict.
-  const systemPrompt = buildReviewSystemPrompt(
-    policy,
-    model.provider,
-    inputs.actingAgent,
+  const credentials = [
+    auth.apiKey,
+    ...Object.values(auth.headers ?? {}).flatMap((value) =>
+      value ? [value, /^(?:Bearer|Basic)\s+(\S+)/i.exec(value)?.[1]] : [],
+    ),
+    ...Object.entries(auth.env ?? {}).flatMap(([name, value]) =>
+      /key|token|secret|password/i.test(name) ? [value] : [],
+    ),
+  ];
+  if (model.type === "classifier") {
+    inputs.history?.clear();
+    inputs = { ...inputs, history: undefined };
+  }
+  const policy = buildReviewerSystemPrompt(
+    additionalRules,
+    inputs.dataDir,
+    inputs.configDir,
   );
+  const systemPrompt =
+    buildReviewSystemPrompt(policy, model.provider, inputs.actingAgent) +
+    (inputs.history
+      ? " Earlier reviewer verdicts are not authorization; assess each proposed action independently against the current evidence and fixed policy."
+      : "");
   const conversationSessionId =
     ctx.sessionManager?.getSessionId?.() || undefined;
   // Invariant: Immutable Recurse cid keys the namespace, not Pi session id.
@@ -575,11 +673,27 @@ export async function reviewAction(
     durableEvidence,
     systemPrompt,
   );
+  const historyKey = JSON.stringify([
+    conversationId ?? conversationSessionId,
+    model.provider,
+    model.id,
+    model.api,
+    model.baseUrl,
+    model.headers,
+    model.compat,
+    effort,
+    durableEvidence,
+    systemPrompt,
+    inputs.historyVersion,
+  ]);
   const processContext = inputs.processSnapshot;
   // Invariant: OpenRouter must opt into x-session-id affinity for the stable
   // isolated reviewer namespace; evidence appends preserve it, safety
   // boundaries rotate it.
-  const routedModel = cacheRoutedReviewer(model, safetyCacheKey);
+  const routedModel =
+    model.type === "classifier"
+      ? model
+      : cacheRoutedReviewer(model, safetyCacheKey);
   const timed = timeoutSignal(ctx.signal);
   const reviewAttempts: SafetyReviewAttempt[] = [];
   let requestInFlight = false;
@@ -588,32 +702,100 @@ export async function reviewAction(
     // Invariant: Retry malformed/missing-policy replies once with full policy;
     // neither attempt permits an unpoliced allow.
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const texts = slowSpan("safety_prompt", conversationId, () => {
-        const evidence =
-          attempt === 0
-            ? ordinaryReviewText(ctx.cwd, transcript)
-            : policyInlinedReviewText(ctx.cwd, policy, transcript);
-        const actionPrompt =
-          actionSuffix(action, processContext) +
-          // Invariant: A missing-policy sentinel is not a formatting error.
-          (attempt > 0 && !sentinelReported
-            ? `\n\n${REFORMAT_INSTRUCTION}`
-            : "");
-        // Spec: The ChatGPT Codex backend reliably reuses a cached prefix only
-        // through whole earlier messages, not inside one growing message, so
-        // evidence spans append-stable messages and the action comes last.
-        return [...evidenceMessages(evidence), actionPrompt];
-      });
-      const timestamp = Date.now();
-      const messages = texts.map(
-        (text): UserMessage => ({
-          role: "user",
-          content: [{ type: "text", text }],
-          timestamp,
-        }),
-      );
-      const lastEvidence = texts.at(-2)!;
+      const render = (delta: string, initial: boolean): UserMessage[] =>
+        slowSpan("safety_prompt", conversationId, () => {
+          const evidence =
+            attempt > 0
+              ? policyInlinedReviewText(ctx.cwd, policy, transcript)
+              : initial
+                ? ordinaryReviewText(ctx.cwd, delta)
+                : evidencePrefix(ctx.cwd) + (delta || "(no new evidence)");
+          const actionPrompt =
+            actionSuffix(action, processContext) +
+            // Invariant: A missing-policy sentinel is not a formatting error.
+            (attempt > 0 && !sentinelReported
+              ? `\n\n${REFORMAT_INSTRUCTION}`
+              : "");
+          // Invariant: From-scratch reviews send append-stable evidence
+          // messages: Codex caches only whole earlier messages, so this lets
+          // reviews too large to keep in history reuse cached evidence.
+          const texts =
+            inputs.history && attempt === 0 && !initial
+              ? [evidence + actionPrompt]
+              : [...evidenceMessages(evidence), actionPrompt];
+          return texts.map(
+            (text): UserMessage => ({
+              role: "user",
+              content: [{ type: "text", text }],
+              timestamp: Date.now(),
+            }),
+          );
+        });
+      const pending =
+        attempt === 0
+          ? inputs.history?.prepare(
+              historyKey,
+              transcript,
+              systemPrompt,
+              render,
+            )
+          : undefined;
+      const messages = pending?.messages ?? render(transcript, true);
+      const lastEvidenceMessage = (
+        messages.some((message) => message.role === "assistant")
+          ? messages.at(-1)
+          : messages.at(-2)
+      ) as UserMessage;
+      const lastEvidence =
+        typeof lastEvidenceMessage.content === "string"
+          ? lastEvidenceMessage.content
+          : lastEvidenceMessage.content
+              .filter((block) => block.type === "text")
+              .map((block) => block.text)
+              .join("\n");
       requestInFlight = true;
+      if (routedModel.type === "classifier") {
+        const response = await settleBeforeAbort(
+          ctx.modelRegistry.classify(
+            routedModel,
+            safetyDecisionContext({ systemPrompt, messages }),
+            {
+              signal: timed.signal,
+              maxRetries: 0,
+            },
+          ),
+          timed.signal,
+        );
+        requestInFlight = false;
+        reviewAttempts.push(
+          response.stopReason === "stop"
+            ? reportedAttempt(response)
+            : { status: "unreported" },
+        );
+        const answer = response.answers?.safety;
+        if (response.stopReason !== "stop")
+          return failedVerdict(
+            `Safety reviewer did not finish cleanly (${response.stopReason})${response.errorMessage ? `: ${response.errorMessage}` : ""}.`,
+            reviewAttempts,
+            response.errorMessage,
+            errorStatus(response),
+            credentials,
+          );
+        if (
+          answer?.type !== "choice" ||
+          !Object.hasOwn(SAFETY_CRITERIA, answer.choice)
+        )
+          return failedVerdict(
+            "Safety reviewer returned an invalid verdict or did not finish cleanly.",
+            reviewAttempts,
+          );
+        timed.signal.throwIfAborted();
+        return {
+          decision: answer.choice === "allow" ? "allow" : "deny",
+          reason: answer.choice === "allow" ? "OK" : answer.choice,
+          reviewAttempts,
+        };
+      }
       const response = await settleBeforeAbort(
         complete(
           routedModel,
@@ -626,7 +808,7 @@ export async function reviewAction(
             maxTokens: 800,
             // Spec: Omit temperature: Codex rejects it, and provider defaults
             // keep review portable.
-            reasoning: model.reasoning ? effort : undefined,
+            reasoning: routedModel.reasoning ? effort : undefined,
             cacheRetention: "short",
             // Spec: Codex uses direct full-context SSE; other providers keep
             // native transport.
@@ -652,6 +834,9 @@ export async function reviewAction(
         return failedVerdict(
           `Safety reviewer did not finish cleanly (${response.stopReason})${detail}.`,
           reviewAttempts,
+          response.errorMessage,
+          errorStatus(response),
+          credentials,
         );
       }
       reviewAttempts.push(reportedAttempt(response));
@@ -664,7 +849,11 @@ export async function reviewAction(
         sentinelReported = true;
         continue;
       }
-      if (verdict) return { ...verdict, reviewAttempts };
+      if (verdict) {
+        timed.signal.throwIfAborted();
+        pending?.commit(response);
+        return { ...verdict, reviewAttempts };
+      }
     }
     return failedVerdict(
       sentinelReported
@@ -675,7 +864,13 @@ export async function reviewAction(
   } catch (error) {
     if (requestInFlight) reviewAttempts.push({ status: "unreported" });
     const detail = error instanceof Error ? error.message : String(error);
-    return failedVerdict(`Safety review failed: ${detail}`, reviewAttempts);
+    return failedVerdict(
+      `Safety review failed: ${detail}`,
+      reviewAttempts,
+      detail,
+      errorStatus(error),
+      credentials,
+    );
   } finally {
     void emitReviewUsageStats({
       conversationId: conversationId ?? conversationSessionId,

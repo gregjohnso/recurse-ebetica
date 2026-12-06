@@ -1,12 +1,16 @@
 // Artifact comment bar and mutations. This module owns the comment
 // list/cards, the message composer, submit, and the version restore and
 // delete actions.
-import { backendFor, parseConversationId } from "../backends/backend.js";
+import { askToConfirm } from "../confirm-dialog.js";
+import { backendFor } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { artifactWorkingPath } from "../../src/artifacts/working_path.js";
 import { html, render, type TemplateResult } from "lit";
 import { live } from "lit/directives/live.js";
-import { imageCommentHint } from "../image-preview/zoom.js";
+import { imageCommentHint } from "../image-preview/index.js";
+import { findBoxFrame } from "../comments/box/index.js";
 import { repeat } from "lit/directives/repeat.js";
+import { until } from "lit/directives/until.js";
 import { panePowerbar } from "../panes/powerbar.js";
 import {
   artifactDeleteUrl,
@@ -14,12 +18,17 @@ import {
   isFullVersion,
 } from "./model.js";
 import { confirmDiscard } from "../comments.js";
-import { renderShell } from "./pane.js";
-import { showArtifact } from "./artifact-detail.js";
-import { setNotice } from "./artifact-detail.js";
+import { reviewDocument } from "../document-review.js";
 import { DRAFT, state } from "../state.js";
-import { entry, errorText, refreshList, selectedInfo } from "./list-cache.js";
 import {
+  entry,
+  errorText,
+  failureText,
+  refreshList,
+  selectedInfo,
+} from "./list-cache.js";
+import {
+  canEditPendingComment,
   cancelSelectionComment,
   cmap,
   commentKey,
@@ -28,29 +37,38 @@ import {
   comments,
   currentCommentKey,
   dropComments,
+  editPendingComment,
+  editingPendingComment,
+  notifyCommentChange,
   orderedComments,
   pendingFor,
+  reanchor,
   stageSelectionForSend,
+  syncSelectionDraft,
   unmark,
   unmarkAll,
 } from "./selection-comments.js";
-import { contentCache } from "./artifact-state.js";
+import { contentCache, displayedInfo, setNotice } from "./artifact-state.js";
 import { commentBoxCoordinates, prepareCommentCrop } from "./comment-crops.js";
 import { queueComments } from "./comment-outbox.js";
-import { newestCommittedOffset } from "../pending-queue.js";
+import { newestCommittedOffset } from "../row-thread-state/index.js";
 import { newClientMessageId } from "../composer/send.js";
 import { artifactMount } from "./artifact-state.js";
 import type {
   ArtifactEl,
   Comment,
-  CommentDoc,
   CommentPane,
+  CommentRendering,
 } from "./artifact-state.js";
+
+/** Supplied by viewer owners when they register for selection comments. */
+export const commentRendering: CommentRendering = { renderBar, renderComments };
 
 function cardT(pane: CommentPane, comment: Comment): TemplateResult {
   const onInput = (event: Event) => {
     comment.text = (event.target as HTMLTextAreaElement).value;
     renderBar(pane);
+    notifyCommentChange(pane);
   };
   const onRemove = () => {
     const key = currentCommentKey(pane);
@@ -58,25 +76,70 @@ function cardT(pane: CommentPane, comment: Comment): TemplateResult {
     comment.crop?.release();
     for (const root of commentRoots(pane)) unmark(root, comment.cid);
     renderComments(pane);
+    if (pane.dataset.pane === "report" && pane._rs.selId)
+      reanchor(pane, pane._rs.selId);
+    else syncSelectionDraft();
+    notifyCommentChange(pane);
   };
   const shortQuote =
     comment.quote.length > 80
       ? `${comment.quote.slice(0, 77)}…`
       : comment.quote;
   return html`<div class="report-comment" data-cid=${comment.cid}>
-    <blockquote class="report-comment-quote">${comment.quote}</blockquote>
-    <label class="sr-only" for=${`artifact-comment-${comment.cid}`}
-      >Comment on “${shortQuote}”</label
-    >
-    <textarea
-      id=${`artifact-comment-${comment.cid}`}
-      class="report-comment-input text-field"
-      rows="2"
-      placeholder="Leave a comment…"
-      .value=${live(comment.text)}
-      @input=${onInput}
-      ?disabled=${pane._rs.deleting}
-    ></textarea>
+    ${canEditPendingComment(pane, comment)
+      ? html`<button
+          type="button"
+          class="btn report-comment-edit"
+          aria-label=${comment.text
+            ? `Edit comment: ${comment.text}`
+            : "Edit comment"}
+          @click=${(event: Event) =>
+            editPendingComment(
+              pane,
+              comment.cid,
+              event.currentTarget as HTMLElement,
+            )}
+          ?disabled=${pane._rs.deleting}
+        >
+          <span class="report-comment-quote">${comment.quote}</span>
+          <span class="report-comment-text"
+            >${comment.text || "Edit comment"}</span
+          >
+        </button>`
+      : html`<blockquote
+            class="report-comment-quote"
+            .textContent=${comment.quote}
+          ></blockquote>
+          ${comment.box?.image && comment.crop
+            ? until(
+                comment.crop.preview().then(
+                  (url) =>
+                    url
+                      ? html`<img
+                          class="report-comment-crop"
+                          src=${url}
+                          alt="Selected area"
+                        />`
+                      : null,
+                  () =>
+                    html`<span class="report-comment-quote"
+                      >Crop preview unavailable</span
+                    >`,
+                ),
+              )
+            : null}
+          <label class="sr-only" for=${`artifact-comment-${comment.cid}`}
+            >Comment on “${shortQuote}”</label
+          >
+          <textarea
+            id=${`artifact-comment-${comment.cid}`}
+            class="report-comment-input text-field"
+            rows="2"
+            placeholder="Leave a comment…"
+            .value=${live(comment.text)}
+            @input=${onInput}
+            ?disabled=${pane._rs.deleting}
+          ></textarea>`}
     <div class="report-comment-foot">
       <button
         class="report-comment-del"
@@ -111,16 +174,9 @@ export function renderComments(pane: CommentPane): void {
     artifact._rs.followCurrent &&
     artifact._rs.selectedVersion !== artifact._rs.headVersion
   ) {
-    renderShell(artifact);
-    void showArtifact(artifact);
+    artifact.renderShell();
+    void artifact.showArtifact();
   }
-}
-export function displayedInfo(pane: CommentPane): CommentDoc | null {
-  const info = pane._rs.contentInfo;
-  return info?.id === pane._rs.selId &&
-    (info.noun === "file" || isFullVersion(info.version))
-    ? info
-    : null;
 }
 interface CommentLocation {
   start: number;
@@ -136,6 +192,7 @@ function locateComment(root: Element, range: Range): CommentLocation | null {
   const nodes: Text[] = [];
   let full = "";
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest(".files-box-hint")) continue;
     nodes.push(node as Text);
     full += node.textContent || "";
   }
@@ -183,12 +240,14 @@ function composeMessage(
       (comment) => comment.text.trim() && comment.version === displayed.version,
     );
   if (!notes.length) return "";
+  const workingPath = artifactWorkingPath(
+    displayed.owner_agent_id ?? parseConversationId(pane._rs.agentId!).cid,
+    displayed.id,
+  );
   const lines = [
-    displayed.noun === "file" && displayed.path
-      ? `Comments on file "${displayed.title}" (path: ${displayed.path}):`
-      : displayed.noun === "file"
-        ? `Comments on file "${displayed.title}" (id: ${displayed.id}):`
-        : `Comments on artifact "${displayed.title}" (id: ${displayed.id}, version: ${displayed.version}, path: ${artifactWorkingPath(displayed.owner_agent_id ?? parseConversationId(pane._rs.agentId!).cid, displayed.id)}):`,
+    displayed.noun === "file"
+      ? `Comments on file "${displayed.title}" (${displayed.path ? `path: ${displayed.path}` : `id: ${displayed.id}`}):`
+      : `Comments on artifact "${displayed.title}" (id: ${displayed.id}, version: ${displayed.version}, path: ${workingPath}${displayed.page ? `/${displayed.page}` : ""}):`,
     "",
   ];
   let boxNumber = 0;
@@ -197,8 +256,13 @@ function composeMessage(
     if (box) {
       boxNumber++;
       const crop = crops.get(note.cid);
+      const source = box.page
+        ? ` (page ${box.page})`
+        : box.image
+          ? ` (image ${box.image})`
+          : "";
       lines.push(
-        `- box ${boxNumber}${box.page ? ` (page ${box.page})` : ""}, ${commentBoxCoordinates(pane, box)}${crop ? `, attached as ${crop.filename}` : snapshot ? " (crop unavailable; coordinates only)" : ""}:`,
+        `- box ${boxNumber}${source}, ${commentBoxCoordinates(box, note.crop?.pixels)}${crop ? `, attached as ${crop.filename}` : snapshot ? " (crop unavailable; coordinates only)" : ""}:`,
         note.text.trim(),
         ...(crop ? [`![${crop.filename}](${crop.url})`] : []),
         "",
@@ -235,7 +299,8 @@ export function renderBar(pane: CommentPane): void {
   const rs = pane._rs,
     total = pendingFor(currentCommentKey(pane)),
     target = commentTarget();
-  const ready = !!composeMessage(pane);
+  const editing = editingPendingComment(pane);
+  const ready = !editing && !!composeMessage(pane);
   const sidebar = pane.querySelector(".image-comment-sidebar");
   if (!total) sidebar?.classList.remove("comments-open");
   const countLabel = total === 1 ? "1 comment" : `${total} comments`;
@@ -245,11 +310,12 @@ export function renderBar(pane: CommentPane): void {
     renderBar(pane);
   };
   const clear = () => {
-    cancelSelectionComment();
+    cancelSelectionComment(pane);
     const key = currentCommentKey(pane);
     if (key) dropComments(key);
     for (const root of commentRoots(pane)) unmarkAll(root);
     renderComments(pane);
+    notifyCommentChange(pane);
   };
   const send = async () => {
     if (!stageSelectionForSend(pane)) return;
@@ -295,7 +361,9 @@ export function renderBar(pane: CommentPane): void {
       prepared.push({
         token,
         filename,
-        crop: note.crop ?? prepareCommentCrop(pane, note.box),
+        crop:
+          note.crop ??
+          prepareCommentCrop(findBoxFrame(pane, note.box), note.box),
       });
     }
     const snapshot = composeMessage(pane, placeholders, submitted);
@@ -319,6 +387,7 @@ export function renderBar(pane: CommentPane): void {
       return;
     }
     rs.sendFailed = false;
+    reviewDocument(commentRoot(pane));
     const map = comments.get(artifactKey);
     for (const sent of submitted) {
       if (map?.get(sent.cid)?.text === sent.text) {
@@ -327,13 +396,16 @@ export function renderBar(pane: CommentPane): void {
       }
     }
     renderComments(pane);
+    notifyCommentChange(pane);
     pane.dispatchEvent(new Event("comments-submitting", { bubbles: true }));
   };
-  const sendLabel = rs.sending
-    ? "Submitting…"
-    : rs.sendFailed
-      ? "Couldn’t save comments — retry"
-      : "Submit comments";
+  const sendLabel = editing
+    ? "Finish editing"
+    : rs.sending
+      ? "Submitting…"
+      : rs.sendFailed
+        ? "Couldn’t save comments — retry"
+        : "Submit comments";
   render(
     html`<div class=${`report-sendbar ${total ? "on" : ""}`} aria-live="polite">
       <span class="report-sendbar-label">${countLabel}</span>
@@ -360,14 +432,17 @@ export function renderBar(pane: CommentPane): void {
       <button
         class="btn quiet report-sendbar-clear"
         @click=${clear}
+        aria-label="Clear comments"
         ?disabled=${!total || rs.sending || rs.deleting}
       >
-        Clear comments
+        Clear<span class="report-sendbar-long"> comments</span>
       </button>
       <button
         class="btn primary report-sendbar-send"
         aria-label=${sendLabel}
-        title=${`${sendLabel} (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"}+Enter)`}
+        title=${editing
+          ? "Save or cancel the edit before submitting"
+          : `${sendLabel} (${/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl"}+Enter)`}
         @click=${send}
         ?disabled=${!ready || !target || rs.sending || rs.deleting}
       >
@@ -377,19 +452,32 @@ export function renderBar(pane: CommentPane): void {
             : rs.sendFailed
               ? "Retry"
               : "Submit"
-          : sendLabel}
+          : sendLabel === "Submit comments"
+            ? html`Submit<span class="report-sendbar-long"> comments</span>`
+            : sendLabel}
       </button>
     </div>`,
     bar,
   );
 }
 
-export function discardCurrent(pane: CommentPane): boolean {
+/** True when nothing is pending; otherwise asks, and Discard drops, then `retry`. */
+export function discardCurrent(pane: CommentPane, retry: () => void): boolean {
   const id = currentCommentKey(pane);
-  if (!confirmDiscard(pendingFor(id))) return false;
-  cancelSelectionComment();
-  if (id) dropComments(id);
-  for (const root of commentRoots(pane)) unmarkAll(root);
+  const drop = () => {
+    cancelSelectionComment(pane);
+    if (id) dropComments(id);
+    for (const root of commentRoots(pane)) unmarkAll(root);
+    notifyCommentChange(pane);
+  };
+  if (
+    !confirmDiscard(pendingFor(id), () => {
+      drop();
+      retry();
+    })
+  )
+    return false;
+  drop();
   return true;
 }
 
@@ -407,9 +495,18 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
   )
     return;
   if (
-    !confirm(
-      `Restore version ${version.slice(0, 8)} of “${info.title}”?\n\nThis changes the published version; existing history remains available.`,
-    )
+    !(await askToConfirm({
+      title: `Restore version ${version.slice(0, 8)} of “${info.title}”?`,
+      keep: "Cancel",
+      confirm: "Restore",
+    })) ||
+    // List refreshes replace info objects while the dialog is open; compare
+    // the selection by id and version, never by object identity.
+    selectedInfo(pane)?.id !== info.id ||
+    selectedInfo(pane)?.version !== info.version ||
+    rs.selectedVersion !== version ||
+    rs.restoring ||
+    !rs.agentId
   )
     return;
   const requestedAgent = rs.agentId,
@@ -421,7 +518,7 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
     rs.agentId === requestedAgent &&
     rs.selId === requestedId;
   rs.restoring = true;
-  renderShell(pane);
+  pane.renderShell();
   setNotice(pane, "Restoring selected version…", false);
   try {
     const response = await backendFor(requestedAgent).jpost(
@@ -434,12 +531,15 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
     );
     if (!currentRequest()) return;
     if (!response.ok)
-      throw new Error(errorText("Couldn’t restore this version", response));
+      throw new Error(
+        await failureText("Couldn’t restore this version", response),
+      );
     rs.notice = "Published version restored";
     rs.noticeError = false;
     rs.versionMenuOpen = false;
     rs.versionsId = null;
     rs.versions = [];
+    rs.contentAbort?.abort();
     rs.selectedVersion = null;
     rs.followCurrent = true;
     rs.headVersion = null;
@@ -453,8 +553,8 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
     const current = selectedInfo(pane);
     rs.selectedVersion = current?.version || null;
     rs.headVersion = current?.version || null;
-    renderShell(pane);
-    void showArtifact(pane);
+    pane.renderShell();
+    void pane.showArtifact();
   } catch (err) {
     if (currentRequest())
       setNotice(
@@ -467,7 +567,7 @@ export async function restoreSelected(pane: ArtifactEl): Promise<void> {
   } finally {
     if (currentRequest()) {
       rs.restoring = false;
-      renderShell(pane);
+      pane.renderShell();
     }
   }
 }
@@ -487,12 +587,22 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     return;
   const pendingComments = pendingFor(currentCommentKey(pane));
   const commentWarning = pendingComments
-    ? `\n\nThis also discards ${pendingComments} unsent ${pendingComments === 1 ? "comment" : "comments"}.`
+    ? ` and ${pendingComments} unsent ${pendingComments === 1 ? "comment" : "comments"}`
     : "";
   if (
-    !confirm(
-      `Delete “${info.title}”?\n\nThis permanently deletes every version of this Artifact.${commentWarning}`,
-    )
+    !(await askToConfirm({
+      title: `Delete every version of “${info.title}”${commentWarning}?`,
+      keep: "Cancel",
+      confirm: "Delete",
+    })) ||
+    // List refreshes replace info objects while the dialog is open; compare
+    // the selection by id and version, never by object identity.
+    selectedInfo(pane)?.id !== info.id ||
+    selectedInfo(pane)?.version !== expectedVersion ||
+    rs.deleting ||
+    rs.sending ||
+    rs.restoring ||
+    !rs.agentId
   )
     return;
   const requestedAgent = rs.agentId,
@@ -501,11 +611,9 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
   const ownsRequest = () =>
     rs.deleteSeq === request && rs.agentId === requestedAgent;
   const currentRequest = () => ownsRequest() && rs.selId === requestedId;
-  rs.imageAbort?.abort();
-  rs.imageAbort = null;
   rs.deleting = true;
   rs.versionMenuOpen = false;
-  cancelSelectionComment();
+  cancelSelectionComment(pane);
   setNotice(pane, `Deleting “${info.title}”…`, false);
   renderComments(pane);
   try {
@@ -534,7 +642,7 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
         rs.loadingKey = null;
         rs.shownKey = null;
         rs.failedKey = null;
-        await showArtifact(pane);
+        await pane.showArtifact();
         if (!currentRequest()) return;
       }
       throw new Error(
@@ -546,7 +654,11 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     const cache = entry(requestedAgent);
     cache.list = cache.list.filter((item) => item.id !== requestedId);
     const artifactKey = commentKey(requestedAgent, requestedId);
-    if (artifactKey) dropComments(artifactKey);
+    if (artifactKey)
+      for (const key of comments.keys()) {
+        if (key === artifactKey || key.startsWith(`${artifactKey}\n`))
+          dropComments(key);
+      }
     if (!currentRequest()) {
       await refreshList(requestedAgent, true);
       return;
@@ -559,6 +671,7 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     rs.sending = false;
     rs.sendFailed = false;
     rs.selId = cache.list[0]?.id || null;
+    rs.selectedPage = null;
     const next = selectedInfo(pane);
     rs.selectedVersion = next?.version || null;
     rs.followCurrent = true;
@@ -571,13 +684,15 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
     rs.versions = [];
     rs.versionsLoading = false;
     rs.versionsError = false;
+    rs.contentAbort?.abort();
+    rs.contentAbort = null;
     pane.querySelector<HTMLElement>(".report-doc")!.innerHTML = "";
     renderComments(pane);
     await refreshList(requestedAgent, true);
     if (!ownsRequest()) return;
     rs.deleting = false;
     setNotice(pane, `Deleted “${info.title}”`, false);
-    void showArtifact(pane);
+    void pane.showArtifact();
     const picker =
       panePowerbar(pane).querySelector<HTMLSelectElement>("#artifact-picker");
     const target =
@@ -605,7 +720,7 @@ export async function deleteSelected(pane: ArtifactEl): Promise<void> {
   } finally {
     if (ownsRequest()) {
       rs.deleting = false;
-      renderShell(pane);
+      pane.renderShell();
       renderComments(pane);
     }
   }

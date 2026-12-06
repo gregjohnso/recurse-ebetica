@@ -1,15 +1,19 @@
 // Build stamps publish only after pinned installs and frontend both succeed.
-// Clean equal HEAD/pins skip builds; dirty inputs always rebuild.
+// Clean equal HEAD/pins skip builds; dirty inputs always rebuild. Without
+// git, a hash of the build inputs' contents stands in for HEAD.
 // Stamp paths refer to checkout node_modules; patch files are build inputs.
 import { spawnSync } from "node:child_process";
 import {
   accessSync,
   closeSync,
   constants as fsConstants,
+  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
+  lstatSync,
   readFileSync,
+  readlinkSync,
   readdirSync,
   renameSync,
   statSync,
@@ -17,21 +21,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, type Hash } from "node:crypto";
 
-export const PI_VERSION = "1.5.0";
-export const STAMP_NAME = ".build-stamp.json";
+export const PI_VERSION = "1.7.0";
+const STAMP_NAME = ".build-stamp.json";
 /** Checkout-relative files each build publishes; sizes catch patched drift. */
 export const ARTIFACT_PATHS = [
   "node_modules/@earendil-works/pi-coding-agent/package.json",
   "node_modules/@ff-labs/pi-fff/package.json",
   "node_modules/@ff-labs/pi-fff/src/index.ts",
 ] as const;
-export const BUILD_INPUTS = [
+// Build inputs and their generated outputs; one list for git and hashing.
+const INPUT_PATHS = [
   "web",
-  ":(exclude)web/dist",
-  ":(exclude)web/.recurse-dist-*",
-  ":(exclude)web/.recurse-dist-backup-*",
   "web/index.html",
   "package.json",
   "bun.lock",
@@ -40,26 +42,38 @@ export const BUILD_INPUTS = [
   "scripts/patches",
   "src/launch_cli.ts",
   "scripts/ensure-rtk.sh",
+  "scripts/ripgrep.sh",
 ] as const;
+const INPUT_EXCLUDES = [
+  "web/dist",
+  "web/.recurse-dist-*",
+  "web/.recurse-dist-backup-*",
+] as const;
+const BUILD_INPUTS = [
+  ...INPUT_PATHS,
+  ...INPUT_EXCLUDES.map((path) => `:(exclude)${path}`),
+];
+/** Git-ignored directories the content hash also skips. */
+const IGNORED_DIRECTORIES = new Set(["node_modules", "src/extensions/dist"]);
 
 export type SourceState = [head: string, dirty: boolean];
-export interface GitResult {
+interface GitResult {
   readonly stdout: string;
   readonly returncode: number;
 }
-export type GitRunner = (root: string, ...args: string[]) => GitResult;
-export interface ExpectedStamp {
+type GitRunner = (root: string, ...args: string[]) => GitResult;
+interface ExpectedStamp {
   head: string;
   dirty: boolean;
   pi_version: string;
   frontend: "built";
   artifacts: Record<string, number>;
 }
-export interface StampRuntime {
+interface StampRuntime {
   readonly git?: GitRunner;
   readonly sourceState?: (root: string) => SourceState | null;
 }
-export interface ExpectedOptions extends StampRuntime {
+interface ExpectedOptions extends StampRuntime {
   readonly state?: SourceState | null;
 }
 
@@ -143,6 +157,15 @@ function runGit(root: string, ...args: string[]): GitResult {
   return runProcess(git, ["-C", root, ...args], 30_000);
 }
 
+let gitWorksCache: boolean | undefined;
+// Sync twin of findGit (git_available.ts), which stays async for the server.
+function gitWorks(): boolean {
+  const git = executable("git");
+  gitWorksCache ??=
+    git !== null && runProcess(git, ["--version"], 30_000).returncode === 0;
+  return gitWorksCache;
+}
+
 function isOperationalError(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const candidate = error as { code?: unknown; name?: unknown };
@@ -161,12 +184,58 @@ function sourceStateFrom(root: string, git: GitRunner): SourceState | null {
   return [value, dirty.stdout.length > 0];
 }
 
-/** Return checkout HEAD and whether any build input is dirty. */
+function excluded(relative: string, name: string): boolean {
+  if (IGNORED_DIRECTORIES.has(name) || IGNORED_DIRECTORIES.has(relative))
+    return true;
+  return INPUT_EXCLUDES.some((pattern) =>
+    pattern.endsWith("*")
+      ? relative.startsWith(pattern.slice(0, -1))
+      : relative === pattern,
+  );
+}
+
+function hashInput(hash: Hash, root: string, relative: string): void {
+  const path = join(root, relative);
+  let info;
+  try {
+    info = lstatSync(path);
+  } catch {
+    return;
+  }
+  if (info.isSymbolicLink()) {
+    hash.update(`${relative}\0link\0${readlinkSync(path)}\0`);
+    return;
+  }
+  if (info.isFile()) {
+    hash.update(`${relative}\0${info.size}\0`);
+    hash.update(new Uint8Array(readFileSync(path)));
+    return;
+  }
+  if (!info.isDirectory()) return;
+  for (const name of readdirSync(path).sort()) {
+    const child = `${relative}/${name}`;
+    if (!excluded(child, name)) hashInput(hash, root, child);
+  }
+}
+
+/** A generation id from build input contents, for checkouts without git;
+ * null outside a checkout (no package.json). */
+function contentState(root: string): SourceState | null {
+  if (!existsSync(join(root, "package.json"))) return null;
+  const hash = createHash("sha256");
+  for (const relative of new Set(INPUT_PATHS)) hashInput(hash, root, relative);
+  return [`content:${hash.digest("hex")}`, false];
+}
+
+/** Return checkout HEAD and whether any build input is dirty. Without git or
+ * a .git, the head is a hash of the build inputs and never dirty. */
 export function sourceState(
   root: string,
   git: GitRunner = runGit,
 ): SourceState | null {
   try {
+    if (git === runGit && (!existsSync(join(root, ".git")) || !gitWorks()))
+      return contentState(root);
     return sourceStateFrom(root, git);
   } catch (error) {
     if (isOperationalError(error)) return null;
@@ -175,7 +244,7 @@ export function sourceState(
 }
 
 /** Record cheap identity for each managed file that a build publishes. */
-export function artifactState(root: string): Record<string, number> {
+function artifactState(root: string): Record<string, number> {
   const found: Record<string, number> = {};
   for (const relative of ARTIFACT_PATHS) {
     const path = appendPath(root, relative);
@@ -196,7 +265,7 @@ function currentSourceState(root: string, runtime: StampRuntime) {
 }
 
 /** Compute the payload a clean build would publish, or null if unknown. */
-export function expected(
+function expected(
   root: string,
   options: ExpectedOptions = {},
 ): ExpectedStamp | null {
@@ -214,7 +283,7 @@ export function expected(
 }
 
 /** Return the on-disk build stamp path. */
-export function stampPath(root: string): string {
+function stampPath(root: string): string {
   return appendPath(appendPath(root, ".recurse"), STAMP_NAME);
 }
 

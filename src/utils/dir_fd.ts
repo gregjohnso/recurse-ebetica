@@ -18,6 +18,7 @@ import {
   opendir,
   readdir,
   rename,
+  stat,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
@@ -50,8 +51,6 @@ const AT_REMOVEDIR = 0x80;
 const STAT_SIZE = 144;
 const DIRENT_NAMLEN = 18;
 const DIRENT_NAME = 21;
-const DIRENT_TYPE = 20;
-const DT_DIR = 4;
 const ACCESS = constants.O_WRONLY | constants.O_RDWR;
 const ERRNO_NAMES = new Map<number, string>();
 for (const [name, value] of Object.entries(os.errno))
@@ -106,10 +105,11 @@ function macOpen(fd: number, name: string, flags: number, mode = 0o666) {
 
 let BigIntStatsClass: (new (...values: bigint[]) => BigIntStats) | undefined;
 
-function macLstat(fd: number, name: string, bigint: boolean) {
+function macLstat(fd: number, name: string, bigint: boolean, follow = false) {
   const buffer = new Uint8Array(STAT_SIZE);
-  if (mac!.fstatat(fd, ptr(cName(name)), ptr(buffer), AT_SYMLINK_NOFOLLOW) < 0)
-    throw failed("lstat", name);
+  const flags = follow ? 0 : AT_SYMLINK_NOFOLLOW;
+  if (mac!.fstatat(fd, ptr(cName(name)), ptr(buffer), flags) < 0)
+    throw failed(follow ? "stat" : "lstat", name);
   const view = new DataView(buffer.buffer);
   const u64 = (at: number) => view.getBigUint64(at, true);
   const ns = (at: number) =>
@@ -155,9 +155,7 @@ function macOpenDirectory(fd: number): Pointer {
 
 // Invariant: names are read one at a time and the stream closes on return,
 // so a caller's entry budget bounds the work.
-function* macDirents(
-  directory: Pointer,
-): Generator<{ name: string; directory: boolean }> {
+function* macDirectoryNames(directory: Pointer): Generator<string> {
   try {
     const errnoAt = mac!.__error() as Pointer;
     for (;;) {
@@ -171,16 +169,11 @@ function* macDirents(
       const name = Buffer.from(
         new Uint8Array(toArrayBuffer(entry, DIRENT_NAME, length)),
       ).toString("utf8");
-      if (name !== "." && name !== "..")
-        yield { name, directory: read.u8(entry, DIRENT_TYPE) === DT_DIR };
+      if (name !== "." && name !== "..") yield name;
     }
   } finally {
     mac!.closedir(directory);
   }
-}
-
-function* macDirectoryNames(directory: Pointer): Generator<string> {
-  for (const entry of macDirents(directory)) yield entry.name;
 }
 
 function macCall(result: number, syscall: string, name: string): void {
@@ -203,6 +196,12 @@ export async function lstatAt(
   return options
     ? lstat(descriptorPath(fd, name), options)
     : lstat(descriptorPath(fd, name));
+}
+
+/** stat(2) of `name` in directory `fd`, following a final symbolic link. */
+export async function statAt(fd: number, name: string): Promise<Stats> {
+  if (mac) return macLstat(fd, name, false, true) as Stats;
+  return stat(descriptorPath(fd, name));
 }
 
 export function lstatAtSync(fd: number, name: string): Stats {
@@ -317,32 +316,6 @@ export function readdirAtSync(fd: number): string[] {
   if (mac) return [...macDirectoryNames(macOpenDirectory(fd))];
   // oxlint-disable-next-line no-restricted-properties -- known: shared filesystem primitive: main-thread trash/reap callers still reach these fallbacks
   return fs.readdirSync(descriptorPath(fd));
-}
-
-/**
- * Up to `limit` entries of `fd`, marking real directories from the listing
- * itself (no lstat); `complete` is false when more entries remain unread.
- */
-export async function typedEntriesAt(
-  fd: number,
-  limit: number,
-): Promise<{
-  entries: { name: string; directory: boolean }[];
-  complete: boolean;
-}> {
-  const entries: { name: string; directory: boolean }[] = [];
-  if (mac) {
-    for (const entry of macDirents(macOpenDirectory(fd))) {
-      if (entries.length >= limit) return { entries, complete: false };
-      entries.push(entry);
-    }
-    return { entries, complete: true };
-  }
-  for await (const entry of await opendir(descriptorPath(fd))) {
-    if (entries.length >= limit) return { entries, complete: false };
-    entries.push({ name: entry.name, directory: entry.isDirectory() });
-  }
-  return { entries, complete: true };
 }
 
 /** Open directory `fd` for iteration; names are read lazily. */

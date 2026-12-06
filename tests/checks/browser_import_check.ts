@@ -1,18 +1,11 @@
+// Keep dynamic edges in one graph so diagnostics retain their source paths.
+// Externalize forbidden imports so transitive bundler errors cannot hide the chain.
 import { builtinModules } from "node:module";
 import { relative } from "node:path";
+import { APP_ENTRYPOINTS } from "../../src/launcher/frontend_assets";
 
 const started = performance.now();
-const { scripts } = await Bun.file("package.json").json();
-const entrypoints = /^bun build (.+?) --/
-  .exec(scripts.build)?.[1]
-  ?.split(/\s+/);
-if (
-  !entrypoints?.length ||
-  entrypoints.some((entry) => !entry.startsWith("web/"))
-)
-  throw new Error(
-    "Cannot read browser entrypoints from package.json scripts.build",
-  );
+const entrypoints: string[] = [...APP_ENTRYPOINTS];
 
 const builtins = new Set(builtinModules);
 const serverPackages = [

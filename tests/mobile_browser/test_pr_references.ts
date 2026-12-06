@@ -1,19 +1,39 @@
 import { expect } from "bun:test";
+import { answerDialog } from "./page_checks";
 import type { Browser, Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
-import { postFixture, runBrowserTests, type BrowserTest } from "./common";
+import { dirname, join } from "node:path";
+import { postFixture, runBrowserTests, type BrowserTest } from "./harness";
 
 export const tests: BrowserTest[] = [
+  // Regression: #3570 Messages render while the GitHub link lookup is blocked.
   async function test_pr_references(browser, base) {
-    const { checkout, plain } = await postFixture(base, "seed-pr-references");
+    const { checkout, plain, started, release } = await postFixture(
+      base,
+      "seed-pr-references",
+    );
     for (const width of [1280, 390]) {
       const page = await browser.newPage({
         viewport: { width, height: 844 },
         isMobile: width === 390,
         hasTouch: width === 390,
       });
-      await page.goto(`${base}#agent=${checkout}`);
       const links = page.locator('.msg.assistant a[href*="/pull/"]');
+      try {
+        await page.goto(`${base}#agent=${checkout}`);
+        if (width === 1280) {
+          await browserExpect.poll(() => Bun.file(started).exists()).toBe(true);
+          await browserExpect(
+            page.locator(".msg.assistant .content", {
+              hasText: "Review #42 from pr-checkout",
+            }),
+          ).toBeVisible();
+          expect(await links.count()).toBe(0);
+        }
+      } finally {
+        await writeFile(release, "");
+      }
       await links.first().waitFor();
       expect(
         await links.evaluateAll((nodes) =>
@@ -41,11 +61,92 @@ export const tests: BrowserTest[] = [
       await page.close();
     }
   },
-  // Feature: #2929 branch PRs; #2941 created PRs; Changes opens newest PR.
+  // Regression: #3685 Cross-repository references must not link to the checkout's origin.
+  async function test_cross_repo_references(browser, base) {
+    const { checkout, plain } = await postFixture(
+      base,
+      "seed-cross-repo-references",
+    );
+    const page = await browser.newPage();
+    const reply = page.locator(".msg.assistant .content");
+    const links = reply.getByRole("link");
+    const hrefs = () =>
+      links.evaluateAll((nodes) =>
+        nodes.map((a) => [a.textContent, a.getAttribute("href")]),
+      );
+    const crossRepo = [
+      [
+        "chanzuckerberg/agentic-cli-hooks#155",
+        "https://github.com/chanzuckerberg/agentic-cli-hooks/pull/155",
+      ],
+      [
+        "chanzuckerberg/biohub-ai-infra#610",
+        "https://github.com/chanzuckerberg/biohub-ai-infra/pull/610",
+      ],
+    ];
+    const repoLink = [
+      "evolutionaryscale",
+      "https://github.com/chanzuckerberg/biohub-ai-infra",
+    ];
+    const markdown = [
+      "Full PR link",
+      "https://github.com/chanzuckerberg/agentic-cli-hooks/pull/156",
+    ];
+    await page.goto(`${base}#agent=${checkout}`);
+    await reply.getByRole("link", { name: "#12", exact: true }).waitFor();
+    expect(await hrefs()).toEqual([
+      ...crossRepo,
+      repoLink,
+      ["#12", "https://github.com/evolutionaryscale/evolutionaryscale/pull/12"],
+      ["#13", "https://github.com/evolutionaryscale/evolutionaryscale/pull/13"],
+      ["#14", "https://github.com/evolutionaryscale/evolutionaryscale/pull/14"],
+      ["#15", "https://github.com/evolutionaryscale/evolutionaryscale/pull/15"],
+      ["#16", "https://github.com/evolutionaryscale/evolutionaryscale/pull/16"],
+      ["#17", "https://github.com/evolutionaryscale/evolutionaryscale/pull/17"],
+      ["#18", "https://github.com/evolutionaryscale/evolutionaryscale/pull/18"],
+      markdown,
+    ]);
+    await page.goto(`${base}#agent=${plain}`);
+    await browserExpect.poll(hrefs).toEqual([...crossRepo, repoLink, markdown]);
+    await page.close();
+  },
+  async function test_chdir_pr_reference(browser, base) {
+    const { cid } = await postFixture(base, "seed-chdir-pr-reference");
+    expect(await postFixture(base, "durable-opened", { cid })).toEqual({
+      opened: false,
+    });
+    const page = await browser.newPage();
+    await browserExpect
+      .poll(async () => {
+        const response = await page.request.get(
+          `${base}api/conversations/${cid}?focused=1`,
+        );
+        return (await response.json()).github_repo_url;
+      })
+      .toBe("https://github.com/Owner/Chdir");
+    expect(await postFixture(base, "durable-opened", { cid })).toEqual({
+      opened: false,
+    });
+    await page.goto(`${base}#agent=${cid}`);
+    const link = page
+      .locator(".msg.assistant .content")
+      .getByRole("link", { name: "#7", exact: true });
+    await browserExpect(link).toHaveAttribute(
+      "href",
+      "https://github.com/Owner/Chdir/pull/7",
+    );
+    await page.close();
+  },
+  // Regression: #3332 #2929 #2941 PR links; PR diffs skip untracked, HEAD caps.
   async function test_pr_links(browser, base) {
     const { root, notes, links, calls, createdCalls } = await postFixture(
       base,
       "seed-pr-links",
+    );
+    await Promise.all(
+      Array.from({ length: 501 }, (_, i) =>
+        writeFile(join(dirname(notes), `untracked-${i}.txt`), "local only\n"),
+      ),
     );
     expect(links).toEqual({
       "pr-branch": [
@@ -112,7 +213,9 @@ export const tests: BrowserTest[] = [
     const pane = page.locator('.pane-col[data-pane="diff"]');
     await pane.getByRole("option", { name: /#7/ }).waitFor();
     expect(
-      (await pane.getByRole("option").allTextContents()).slice(0, 3),
+      (await pane.getByRole("option").allTextContents()).filter(
+        (text) => text === "Working directory" || text.startsWith("#"),
+      ),
     ).toEqual([
       "Working directory",
       "#7 · Link branch pull requests · open · checks pass",
@@ -130,6 +233,11 @@ export const tests: BrowserTest[] = [
       await changes
         .locator(".diff-row.add", { hasText: "created link" })
         .waitFor();
+      const localFile = changes
+        .locator(".diff-file", { hasText: "notes.txt" })
+        .locator(".diff-file-toggle");
+      if ((await localFile.getAttribute("aria-expanded")) === "false")
+        await localFile.click();
       await changes
         .locator(".diff-row.add", { hasText: "uncommitted note" })
         .waitFor();
@@ -148,12 +256,26 @@ export const tests: BrowserTest[] = [
       }
       if (phone) await view.close();
     }
+    expect(await pane.locator(".diff-untracked-note").count()).toBe(0);
+    const overlay = await page.request.get(
+      `${base}api/conversations/pr-branch/diff?base=HEAD&untracked=0`,
+    );
+    expect((await overlay.json()).untracked).toEqual([]);
+    const head = await page.request.get(
+      `${base}api/conversations/pr-branch/diff?base=HEAD`,
+    );
+    const working = await head.json();
+    expect(working.untracked).toHaveLength(500);
+    expect(working.files.map((file: { path: string }) => file.path)).toEqual([
+      "notes.txt",
+    ]);
+    expect(working.moreFiles).toBe(0);
     const note = pane.locator(".diff-row.add", { hasText: "uncommitted note" });
     await note.locator(".diff-num").click();
     await pane.locator(".diff-line-input").fill("Keep this note.");
     await writeFile(notes, "edited note\n");
     const reread = page.waitForResponse((response) =>
-      response.url().endsWith("/pr-branch/diff?base=HEAD"),
+      response.url().endsWith("/pr-branch/diff?base=HEAD&untracked=0"),
     );
     await page.evaluate(() => {
       const browser = globalThis as any;
@@ -168,8 +290,8 @@ export const tests: BrowserTest[] = [
       "Keep this note.",
     );
     expect(await note.count()).toBe(1);
-    page.once("dialog", (dialog) => dialog.accept());
     await pane.locator(".diff-sendbar-clear").click();
+    await answerDialog(page, "Discard");
     const edited = pane.locator(".diff-row.add", { hasText: "edited note" });
     await edited.locator(".diff-num").click();
     await pane.locator(".diff-line-input").waitFor();
@@ -191,7 +313,9 @@ export const tests: BrowserTest[] = [
     ])
       await pane.getByRole("option", { name }).waitFor();
     expect(refreshes).toHaveLength(1);
-    await pane.locator(".pane-powerbar .x").click();
+    await page
+      .getByRole("button", { name: "Close Changes", exact: true })
+      .click();
     await pane.waitFor({ state: "detached" });
     const reopened = [
       "/pr-branch/prs?refresh=1",

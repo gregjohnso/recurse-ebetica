@@ -1,3 +1,5 @@
+<p align="center"><img src="../web/brand/mark.svg" alt="Recurse logo" width="96"></p>
+
 # Recurse
 
 Recurse is a minimal agentic harness built on top of [Pi](https://pi.dev) and a web UI for autonomous work.
@@ -33,11 +35,13 @@ it from anywhere you can run a browser.
 
 ### 1. Install Recurse
 
-Recurse needs [Bun](https://bun.sh) 1.4.0 or newer and `git`. It does not need
-Node.js or Python.
+Recurse needs `git`, and `unzip` on Linux. The installer downloads the
+[Bun](https://bun.sh) release Recurse runs on, checked against a checksum in
+the Recurse repository, and the [ripgrep](https://github.com/BurntSushi/ripgrep)
+release message search runs, checked the same way. It does not need Node.js or Python. Agents' shells
+run that Bun too, ahead of any other `bun` on your path.
 
 ```bash
-curl -fsSL https://bun.sh/install | bash
 curl -fsSL https://github.com/ebetica/recurse/releases/latest/download/install.sh | bash
 ```
 
@@ -55,12 +59,31 @@ The folder can also be a Git URL, which Recurse clones once. Recurse keeps its
 own data for that folder beside it, and never writes into your files unless an
 agent edits them.
 
+### Protect password sign-in
+
+On password-protected instances, **Settings → Account → Two-factor sign-in**
+optionally adds codes from an authenticator app. Enter your current password,
+open the authenticator link (or enter the setup key in your app), then enter a
+code to turn it on. Save the ten recovery codes; each works once and they are
+shown only at setup. Sign-in then needs your password and an authenticator or
+unused recovery code. Turning it off needs both factors too. Turning it on or
+off signs out other browser sessions; existing remote connections keep working.
+
+If you lose both your authenticator and recovery codes, reset sign-in on the
+server: stop Recurse, remove `auth.json` from its `CHAT_DATA_DIR`, and restart
+with the original `CHAT_AUTH_SALT` and `CHAT_AUTH_HASH` configuration. This
+restores the original password and clears two-factor sign-in. Without those
+configured password credentials, removing that file restores passwordless
+access; do not expose the server publicly in that state. This is the server's
+sign-in file, not the model-provider credentials in Pi's directory. See the
+[credential module](../src/auth/session.ts).
+
 ### 3. Choose a model
 
 A model generates an agent's replies. Open **Settings** and sign in to Claude
 or ChatGPT with your subscription, or add an API key.
 
-Each agent runs at an effort level from 1 to 5. A level is a model and how much
+Each agent runs at an effort level from 1 to 6. A level is a model and how much
 it reasons. Settings shows what each level means and lets you change it. New
 agents start at level 3.
 
@@ -153,7 +176,7 @@ planner with three implementers, or one agent per item in a list is something
 an agent writes and runs, and something you can write as a skill and hand to
 it. See [Examples](examples.md).
 
-Each agent runs at an effort level from 1 to 5; subagents inherit their
+Each agent runs at an effort level from 1 to 6; subagents inherit their
 parent's level unless told otherwise. Messages from other agents arrive the
 same way yours do, read at the agent's next step, and each one says who sent
 it.
@@ -208,15 +231,16 @@ memories, and see the titles before every reply.
 ### Skills
 
 A skill is a folder containing a `SKILL.md` with a name and description in YAML
-frontmatter, followed by instructions. Agents see each skill's name,
-description and path, and read the instructions when a task matches.
+frontmatter, followed by instructions. Recurse advertises skills automatically;
+the agent reads their instructions when a task matches. Use `/skill:name` to
+request one explicitly.
 
-Put shared skills in `~/.agents/skills/` and project skills in `.agents/skills/`.
-Project skills load from the agent's working folder and each parent folder up
-to the Git root, or the filesystem root outside a repository; a nearer
-folder wins when two skills share a name. Pi's agent-directory `skills/`, the
-working folder's `.pi/skills/` and Recurse's settings skill also load. Changes
-appear on the next model request.
+Put shared skills in `~/.agents/skills/`, or project skills in `.agents/skills/`.
+Project discovery walks from the agent's working folder up to the nearest Git
+root, or the filesystem root outside a repository. Pi's own agent-directory
+`skills/` and working-folder `.pi/skills/` also load, along with Recurse's bundled
+settings skill. Changes appear on the next model request without a restart.
+Only names, descriptions and paths enter the initial prompt, not skill bodies.
 
 ### Environment
 
@@ -234,8 +258,8 @@ work. The effort level and safety review are in the conversation header. Open
 any message to see the exact request that went to the model, including the
 system prompt: nothing is sent that you cannot read.
 
-`/rename <title>` renames the open conversation, like Pi's `/name`; it is the
-same as renaming it in the sidebar and never reaches the model.
+`/rename <title>` renames the open conversation, just like the sidebar rename,
+without sending a message to the model.
 
 ### Side conversations
 
@@ -247,6 +271,10 @@ to send that back, and the agent receives it as a message.
 
 Use it to ask "what did you just do?" or "would approach B be simpler?" without
 interrupting the agent or spending its context.
+
+On a phone, a side conversation opens as a bordered card over the lower part
+of the screen, with the main conversation still visible above it. Tap the main
+conversation to close the card.
 
 ### Artifacts and files
 
@@ -263,26 +291,6 @@ the agent creates it. Comments you leave on an Artifact go to the agent as a mes
 **Changes** shows the diff of the agent's folder, or of its worktree. Comment
 on lines, then send the comments to the agent as one message. It is the review
 step of the plan-implement-merge loop in [Worktrees](#worktrees).
-
-### Explorer
-
-On a computer, the icon bar on the right edge holds **Chat** and a button for
-each panel; **Settings** and **Delete** sit at the bottom of the agent list.
-`H` hides the agent list, and the menu button brings it back. The chat and panels are tabbed windows: drag a tab
-onto another window to share it, or onto a window's edge to split it. A
-window opens as a new tab in the right-most window, or beside the chat when
-the chat is the only window. A panel's button shows its tab, or closes it when it is
-already showing. If you
-close the chat, **Chat** or `i` reopens it with your draft intact. Each agent
-keeps its own arrangement, remembered in this browser across reloads.
-
-The **Explorer** panel (the first panel button in the left bar, or `E`) shows the
-open agent's working folder. Folders open as you expand them; files Git ignores
-are dimmed, and `M`/`U` mark changed and untracked files. Click a file to
-open it in a new tab (on a phone, below the tree), or right-click to copy its path or insert it into
-your message. The Explorer never follows symbolic links and never shows the
-contents of credential files such as `.env` or `*.pem`. On a phone, open it
-from the **More actions** menu.
 
 ### Compact, clear, revive
 

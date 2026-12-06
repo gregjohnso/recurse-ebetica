@@ -1,13 +1,12 @@
-// Pure immutable-version, URL and sandbox helpers for Artifact panes.
-// HTML has an opaque origin: scripts cannot reach the app session, and CSP
-// blocks network, navigation and embedding. Untrusted error relays are text.
+// Immutable-version and URL helpers for Artifact panes.
+// Untrusted error relays are displayed as text.
 
-import { backendFor, parseConversationId } from "../backends/backend.js";
-import { ARTIFACT_KEY_RELAY } from "../../src/artifacts/key_relay.js";
+import { backendFor } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import { artifactWorkingPath } from "../../src/artifacts/working_path.js";
 
-export type ArtifactStatus = "draft" | "ready" | "error";
-export type ArtifactFormat =
+type ArtifactStatus = "draft" | "ready" | "error";
+type ArtifactFormat =
   | "markdown"
   | "html"
   | "text"
@@ -37,29 +36,6 @@ export interface ArtifactVersion {
   status: ArtifactStatus;
 }
 
-// Iframe event targets cross realms; parent-window instanceof is unsafe.
-export const COMMENT_ELEMENT_SELECTOR =
-  ".artifact-file-card, img, figure, article, section, [role], h1, h2, h3, h4, h5, h6";
-
-type CommentTargetLike = {
-  nodeType?: unknown;
-  parentElement?: CommentTargetLike | null;
-  parentNode?: CommentTargetLike | null;
-  closest?: (selectors: string) => CommentTargetLike | null;
-};
-
-export function closestCommentElement<T = CommentTargetLike>(
-  target: unknown,
-  selectors = COMMENT_ELEMENT_SELECTOR,
-): T | null {
-  let value = target as CommentTargetLike | null;
-  if (value?.nodeType === 3)
-    value = value.parentElement || value.parentNode || null;
-  if (!value || value.nodeType !== 1 || typeof value.closest !== "function")
-    return null;
-  return value.closest(selectors) as T | null;
-}
-
 const FORMATS = new Set<ArtifactFormat>([
   "markdown",
   "html",
@@ -84,7 +60,7 @@ function isoTime(value: unknown): string {
   return Number.isFinite(time) ? new Date(time).toISOString() : "";
 }
 
-export function normalizeArtifactInfo(value: unknown): ArtifactInfo | null {
+function normalizeArtifactInfo(value: unknown): ArtifactInfo | null {
   const obj = record(value);
   if (
     !obj ||
@@ -174,6 +150,31 @@ export function normalizeArtifactVersions(payload: unknown): ArtifactVersion[] {
   );
 }
 
+export const isMarkdownPath = (path: string): boolean =>
+  /\.(md|markdown)$/i.test(path);
+
+export function artifactRelativePath(
+  entry: string,
+  path: string,
+): string | null {
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(path.split(/[?#]/)[0]!);
+  } catch {
+    return null;
+  }
+  if (!pathname || pathname.startsWith("/") || pathname.includes("\\"))
+    return null;
+  const parts = entry.split("/").slice(0, -1);
+  for (const part of pathname.split("/")) {
+    if (part === "..") {
+      if (!parts.length) return null;
+      parts.pop();
+    } else if (part && part !== ".") parts.push(part);
+  }
+  return parts.join("/") || null;
+}
+
 function artifactPath(id: string, suffix = ""): string {
   return `/api/artifacts/${encodeURIComponent(id)}${suffix}`;
 }
@@ -192,9 +193,13 @@ function query(
   return `?${params.toString()}`;
 }
 
-export const artifactListUrl = (agentId: string): string =>
+export const artifactListUrl = (
+  agentId: string,
+  selected?: string | null,
+): string =>
   backendFor(agentId).url(
-    `/api/artifacts?agent=${encodeURIComponent(parseConversationId(agentId).cid)}`,
+    `/api/artifacts?agent=${encodeURIComponent(parseConversationId(agentId).cid)}` +
+      (selected ? `&selected=${encodeURIComponent(selected)}` : ""),
   );
 export const artifactFileUrl = (
   agentId: string,
@@ -214,20 +219,13 @@ export const artifactPageUrl = (
   version?: string | null,
 ): string =>
   backendFor(agentId).url(artifactPath(id, "/page") + query(agentId, version));
+export const artifactAppStatePath = (agentId: string, id: string): string =>
+  artifactPath(id, "/app-state") + query(agentId);
 export const artifactVersionsUrl = (agentId: string, id: string): string =>
   backendFor(agentId).url(artifactPath(id, "/versions") + query(agentId));
 export const artifactRestoreUrl = (id: string): string =>
   artifactPath(id, "/restore");
 export const artifactDeleteUrl = (id: string): string => artifactPath(id);
-
-export function selectedVersion(
-  info: ArtifactInfo,
-  requested: string | null,
-): string | null {
-  return requested && SHA_RE.test(requested)
-    ? requested.toLowerCase()
-    : info.version;
-}
 
 export function isFullVersion(
   value: string | null | undefined,
@@ -239,7 +237,7 @@ export function isSafeRasterFilename(filename: string): boolean {
   return /\.(?:png|jpe?g|gif|webp|avif)$/i.test(filename);
 }
 
-export interface ArtifactImagePreviewTarget {
+interface ArtifactImagePreviewTarget {
   url: string;
   alt: string;
 }
@@ -272,53 +270,6 @@ export function externalHttpHostname(value: string | null): string | null {
   } catch {
     return null;
   }
-}
-
-// Opaque-origin sandbox CSP blocks network, navigation and embedding.
-export const URL_ATTRIBUTES = new Set([
-  "action",
-  "archive",
-  "attributionsrc",
-  "background",
-  "cite",
-  "classid",
-  "codebase",
-  "data",
-  "dynsrc",
-  "formaction",
-  "href",
-  "imagesrcset",
-  "longdesc",
-  "lowsrc",
-  "manifest",
-  "ping",
-  "poster",
-  "profile",
-  "src",
-  "srcdoc",
-  "srcset",
-  "usemap",
-  "xlink:href",
-]);
-
-export const STATIC_EMBED_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-  "img-src 'none'; media-src 'none'; connect-src 'none'; font-src 'none'; " +
-  "frame-src 'none'; child-src 'none'; object-src 'none'; worker-src 'none'; " +
-  "base-uri 'none'; form-action 'none'; navigate-to 'none'";
-
-export function htmlPreviewSrcdoc(source: string): string {
-  // Invariant: This CSP is the first parsed element; a document cannot weaken
-  // it.
-  return (
-    `<meta http-equiv="Content-Security-Policy" content="${STATIC_EMBED_CSP}">` +
-    `<meta name="color-scheme" content="dark light">` +
-    `<style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}` +
-    `body{box-sizing:border-box;padding:8px;font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}` + // font-check: allow Artifact document text, not UI; space-check: allow no theme tokens in the iframe
-    `pre,table{display:block;max-width:100%;overflow:auto}</style>` +
-    ARTIFACT_KEY_RELAY +
-    source
-  );
 }
 
 export function versionLabel(

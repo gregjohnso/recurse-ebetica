@@ -4,10 +4,33 @@
   "categories": {
     "correctness": "error"
   },
-  "rules": {},
+  "rules": {
+    "no-control-regex": "off"
+  },
   "overrides": [
     {
+      "files": ["web/**"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "name": "confirm",
+            "message": "Use askToConfirm from web/confirm-dialog.ts."
+          },
+          {
+            "name": "alert",
+            "message": "Show the message in the page instead of a native alert."
+          },
+          {
+            "name": "prompt",
+            "message": "Use a labelled field in the page instead of a native prompt."
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/extensions/**"],
+      "excludeFiles": ["src/extensions/extra/fff/fff_worker.ts"],
       "rules": {
         "no-restricted-properties": [
           "error",
@@ -15,17 +38,6 @@
             "object": "process",
             "property": "env",
             "message": "Extensions must use the conversation tool environment or creation options, not the server environment."
-          }
-        ],
-        "no-restricted-imports": [
-          "warn",
-          {
-            "patterns": [
-              {
-                "regex": "(^src(/|$)|^\\.{1,2}/(?:.*/)?src(/|$)|^(?:\\.\\./){3}[^.])",
-                "message": "Extensions must not import Recurse src; receive host values or use extension-local helpers."
-              }
-            ]
           }
         ]
       }

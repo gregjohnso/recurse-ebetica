@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
+  constants,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -8,6 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
@@ -23,7 +25,8 @@ import {
   SHELL_TASK,
   stopConversationShells,
 } from "../../../../src/extensions/core/shells/shells.ts";
-import { procStartTime } from "../../../../src/extensions/core/shells/persist.ts";
+import { procStartTime } from "../../../../src/extensions/core/shells/process-groups.ts";
+import { REMINDERS } from "../../../../src/reminder_text.ts";
 import {
   openShellHarness,
   stopGroup,
@@ -127,13 +130,171 @@ async function waitToolActive(harness: Harness, conversation: Conversation) {
   }, "wait tool to become active");
 }
 
+async function finishedOutput(conversation: Conversation, result: string) {
+  const id = /backgrounded as shell `([^`]+)`/.exec(result)?.[1];
+  if (!id) return result;
+  return until(
+    async () =>
+      (await userTexts(conversation)).find((text) =>
+        text.startsWith(`Shell \`${id}\``),
+      ),
+    `shell ${id} to finish`,
+  );
+}
+
 const pgidOf = (result: string) => Number(/pgid (\d+)/.exec(result)![1]);
 const shellTasks = async (harness: Harness) =>
   (await harness.inspect(context)).tasks.filter(
     (task) => task.record.kind === SHELL_TASK,
   );
 
-// Regression: #3037 Record commits must retain immediate shell completions.
+// Regression: #3800 a foreground command can be backgrounded when it outlives the foreground wait under load. #3155 fd240efab68ccd905d3753f72a7f9ae6da912e6f; bun test --preload "$RECURSE_AGENT_TMPDIR/heredoc-before-preload.ts" tests/extensions/core/shells/durable.test.ts -t 'shell hygiene preserves'; error: expect(received).toEndWith(expected).
+test("shell hygiene preserves heredocs and quoted bytes through the fake provider", async () => {
+  const exact =
+    "python3 - <<'EOF'\nx = 1\n y = 2\nEOF\nbun run x 2>&1 | tail -20";
+  const launched = join(root, "hygiene-launched-command");
+  const startup = join(root, "hygiene-bash-startup");
+  writeFileSync(
+    startup,
+    'printf \'%s\' "$BASH_EXECUTION_STRING" > "$HYGIENE_LAUNCHED"',
+  );
+  const { harness, conversation, shells } = await openShellHarness(
+    new MemoryStorage(),
+    {
+      cwd: root,
+      config: config(),
+      env: {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: root,
+        BASH_ENV: startup,
+        HYGIENE_LAUNCHED: launched,
+      },
+    },
+  );
+  const payload = "begin  \t data  \n   end";
+  const quoted = `'${payload}'`;
+  const cases: Array<[string, string, string]> = [
+    [
+      `\t timeout 5 printf  '%s' ${quoted}  `,
+      `\t printf  '%s' ${quoted}  `,
+      payload,
+    ],
+    [`timeout 5 printf '%s' ${quoted}`, `printf '%s' ${quoted}`, payload],
+    [
+      `printf '%s' ${quoted}|tail -20 # keep  comment`,
+      `printf '%s' ${quoted} # keep  comment`,
+      payload,
+    ],
+    [`printf '%s' ${quoted} |& cat`, `printf '%s' ${quoted} | cat`, payload],
+    [`printf '%s' ${quoted} 2>&1`, `printf '%s' ${quoted} `, payload],
+    [`printf '%s' ${quoted} 1>&2`, `printf '%s' ${quoted} `, payload],
+    [`printf '%s' ${quoted} >&1`, `printf '%s' ${quoted} `, payload],
+    [`printf '%s' ${quoted} >&2`, `printf '%s' ${quoted} `, payload],
+    [`timeout 5 printf '%s' "${payload}"`, `printf '%s' "${payload}"`, payload],
+    [
+      String.raw`timeout 5 printf '%s' $'begin\'  2>&1  |& end'`,
+      String.raw`printf '%s' $'begin\'  2>&1  |& end'`,
+      "begin'  2>&1  |& end",
+    ],
+    [
+      'timeout 5 printf "%s" "$(printf \'%s\' "begin  2>&1  end")"',
+      'timeout 5 printf "%s" "$(printf \'%s\' "begin  2>&1  end")"',
+      "begin  2>&1  end",
+    ],
+    [
+      String.raw`timeout 5 printf '%s' "$(printf '%s' $'begin\'  2>&1  end')"`,
+      String.raw`timeout 5 printf '%s' "$(printf '%s' $'begin\'  2>&1  end')"`,
+      "begin'  2>&1  end",
+    ],
+    [
+      `printf '%s' "$(case x in x) printf '%s' "begin  2>&1  end";; esac)"`,
+      `printf '%s' "$(case x in x) printf '%s' "begin  2>&1  end";; esac)"`,
+      "begin  2>&1  end",
+    ],
+    [
+      `printf '%s' "$(printf x # )\nprintf '%s' "begin  |&  end")"`,
+      `printf '%s' "$(printf x # )\nprintf '%s' "begin  |&  end")"`,
+      "xbegin  |&  end",
+    ],
+    [
+      `timeout 5 printf '%s' "\`printf '%s' 'begin  2>&1  end'\`" 2>&1`,
+      `timeout 5 printf '%s' "\`printf '%s' 'begin  2>&1  end'\`" 2>&1`,
+      "begin  2>&1  end",
+    ],
+    [
+      "timeout 5 printf '%s' \"${UNSET:-begin  2>&1  end}\" 2>&1",
+      "timeout 5 printf '%s' \"${UNSET:-begin  2>&1  end}\" 2>&1",
+      "begin  2>&1  end",
+    ],
+    [
+      `timeout 5 cat <(printf '%s' ${quoted}) 2>&1`,
+      `timeout 5 cat <(printf '%s' ${quoted}) 2>&1`,
+      payload,
+    ],
+    [
+      `timeout 5 printf '%s' ${quoted} > >(cat) 2>&1`,
+      `timeout 5 printf '%s' ${quoted} > >(cat) 2>&1`,
+      payload,
+    ],
+    [
+      "cat <<'EOF' 2>&1\nbegin  \t data  \n  2>&1 |& end\nEOF",
+      "cat <<'EOF' 2>&1\nbegin  \t data  \n  2>&1 |& end\nEOF",
+      "begin  \t data  \n  2>&1 |& end",
+    ],
+    [
+      "cat <<-EOF 2>&1\n\tbegin  data  \n\tend\n\tEOF",
+      "cat <<-EOF 2>&1\n\tbegin  data  \n\tend\n\tEOF",
+      "begin  data  \nend",
+    ],
+    [`cat <<<${quoted} 2>&1`, `cat <<<${quoted} 2>&1`, payload],
+    [
+      "printf '%s' begin\\\n'  data  end' 2>&1",
+      "printf '%s' begin\\\n'  data  end' 2>&1",
+      "begin  data  end",
+    ],
+  ];
+  try {
+    expect(
+      await finishedOutput(
+        conversation,
+        await run(conversation, { command: exact }, "preserve-exact"),
+      ),
+    ).toContain("IndentationError");
+    expect(readFileSync(launched, "utf8")).toEndWith(`\n${exact}`);
+    for (const [index, [command, expected, output]] of cases.entries()) {
+      expect(
+        await finishedOutput(
+          conversation,
+          await run(conversation, { command }, `preserve-${index}`),
+        ),
+      ).toContain(output);
+      expect(readFileSync(launched, "utf8")).toEndWith(`\n${expected}`);
+    }
+    for (const operator of ["&>", ">&", "&>>"]) {
+      const file = join(
+        root,
+        `rewrite-${operator.length}-${operator.indexOf("&")}`,
+      );
+      const command = `printf '%s' ${quoted} ${operator} ${JSON.stringify(file)}`;
+      await finishedOutput(
+        conversation,
+        await run(conversation, { command }, `redirect-${operator}`),
+      );
+      expect(readFileSync(launched, "utf8")).toEndWith(
+        `\n${command.replace(
+          ` ${operator} `,
+          ` ${operator.includes(">>") ? ">>" : ">"} `,
+        )}`,
+      );
+      expect(readFileSync(file, "utf8")).toBe(payload);
+    }
+  } finally {
+    await harness.close(context);
+    await shells.shutdown();
+  }
+});
+
+// Regression: #3800 backgrounded markers still count against the live-shell cap until they exit. #3037 Record commits must retain immediate shell completions.
 test("a background completion wakes the idle conversation exactly once", async () => {
   const { harness, conversation, shells } = await openShellHarness(
     new MemoryStorage(),
@@ -151,6 +312,10 @@ test("a background completion wakes the idle conversation exactly once", async (
     if (background) drained.push({ id: background[1]!, marker });
     else expect(output).toBe(marker);
   }
+  await until(
+    async () => (await shellTasks(harness)).length === 0,
+    "backgrounded markers to finish",
+  );
   const started = await run(
     conversation,
     { command: "sleep 0.5; echo finished", background: true },
@@ -224,13 +389,70 @@ test("a background completion wakes the idle conversation exactly once", async (
   await shells.shutdown();
 });
 
+// Regression: #3463 a queued command placed with a later notice still runs.
+test("a queued command runs when a shell notice is placed after it", async () => {
+  const go = join(root, "queued-command-go");
+  expect(await Bun.spawn(["mkfifo", go]).exited).toBe(0);
+  const gate = await open(go, constants.O_RDWR | constants.O_NONBLOCK);
+  const { harness, conversation, shells, holding, release } =
+    await openShellHarness(new MemoryStorage(), {
+      cwd: root,
+      config: { ...config(), foregroundWaitMs: 10_000 },
+    });
+  try {
+    await run(
+      conversation,
+      { command: `read -r _ < ${JSON.stringify(go)}`, background: true },
+      "bg",
+    );
+    await conversation.submit(
+      { type: "input", content: "HOLD", requestId: "hold" },
+      context,
+    );
+    await holding;
+    const queued = await conversation.submit(
+      {
+        type: "input",
+        content: `RUN ${JSON.stringify({ command: "printf queued" })}`,
+        requestId: "queued",
+      },
+      context,
+    );
+    await gate.write("\n");
+    await until(
+      async () => (await shellTasks(harness)).length === 0,
+      "the shell notice to queue",
+    );
+    release();
+    expect((await queued.wait(context)).status).toBe("done");
+    await harness.waitForIdle(context);
+    const tail = (await conversation.context(context)).messages.slice(-5);
+    expect(tail.map((message) => message.role)).toEqual([
+      "user",
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+    ]);
+    expect(tail[3]!.content).toEqual([{ type: "text", text: "queued" }]);
+  } finally {
+    release();
+    await harness.close(context);
+    await shells.shutdown();
+    await gate.close();
+  }
+});
+
 // Regression: #2520 wait for real monitor batches before releasing the producer.
 test("a monitor delivers output lines, then its completion", async () => {
   const second = join(root, "monitor-second");
   const finish = join(root, "monitor-finish");
   const { harness, conversation, shells } = await openShellHarness(
     new MemoryStorage(),
-    { cwd: root, config: { ...config(), monitorFlushMs: 1 } },
+    {
+      cwd: root,
+      config: { ...config(), monitorFlushMs: 1, ownershipHeartbeatMs: 1 },
+    },
   );
   try {
     const started = await run(
@@ -863,3 +1085,90 @@ for (const [owner, delayed] of [
     expect(third.lines.at(-1)!.lostNotices).toBe(1);
   }, 60_000);
 }
+
+// Feature: #3154 spaced shell reminders
+test("shell reminders repeat only after 30k tokens or when they name a new shell", async () => {
+  const { harness, conversation, shells } = await openShellHarness(
+    new MemoryStorage(),
+    { cwd: root, config: config() },
+  );
+  const dir = mkdtempSync(join(root, "spacing-"));
+  const monitor = await run(
+    conversation,
+    {
+      command: `for s in A B C; do while [ ! -e ${dir}/go-$s ]; do sleep 0.05; done; for i in 1 2 3; do echo line-$s-$i; done; done; sleep 30`,
+      monitor: true,
+    },
+    "monitor",
+  );
+  const batch = async (step: string) => {
+    writeFileSync(join(dir, `go-${step}`), "");
+    const text = await until(
+      async () =>
+        (await userTexts(conversation)).find((text) =>
+          text.includes(`line-${step}-3`),
+        ),
+      `monitor batch ${step}`,
+    );
+    await harness.waitForIdle(context);
+    return text.includes(REMINDERS["chatty-monitor"].text);
+  };
+  expect(await batch("A")).toBe(true);
+  expect(await batch("B")).toBe(false);
+  const advised: boolean[] = [];
+  const cd = async (command: string, requestId: string) =>
+    advised.push(
+      (
+        await run(conversation, { command: `cd . && ${command}` }, requestId)
+      ).includes(REMINDERS.cd.text),
+    );
+  for (const i of [1, 2, 3, 4]) await cd("echo small", `small-${i}`);
+  for (const i of [1, 2, 3])
+    await cd("printf '%025d\\n' $(seq 2000)", `big-${i}`);
+  await cd("echo small", "small-5");
+  expect(advised).toEqual([
+    false,
+    false,
+    true,
+    false,
+    false,
+    false,
+    false,
+    true,
+  ]);
+  expect(await batch("C")).toBe(true);
+  await run(
+    conversation,
+    { command: `kill -- -${pgidOf(monitor)}` },
+    "stop-monitor",
+  );
+  await until(
+    async () => (await shellTasks(harness)).length === 0,
+    "the monitor's shell task to finish",
+  );
+  await harness.waitForIdle(context);
+  const status = "Background shells still running";
+  const launch = (command: string, requestId: string) =>
+    run(conversation, { command, background: true }, requestId);
+  const idOf = (text: string) => /shell `([^`]+)`/.exec(text)![1]!;
+  const first = idOf(await launch("sleep 30", "bg-a"));
+  expect(await launch("sleep 30", "bg-b")).toContain(`- ${first} (running`);
+  const quick = await launch("sleep 0.3; echo quick", "bg-c");
+  expect(quick).toContain(status);
+  const quickId = idOf(quick);
+  const notice = await until(
+    async () =>
+      (await userTexts(conversation)).find((text) =>
+        text.includes(`Shell \`${quickId}\``),
+      ),
+    "the quick shell's completion notice",
+  );
+  expect(notice).toContain("quick");
+  expect(notice).not.toContain(status);
+  await harness.waitForIdle(context);
+  expect(await launch("sleep 30", "bg-d")).not.toContain(status);
+  expect(await launch("sleep 30", "bg-e")).toContain(status);
+  await stopConversationShells(harness, conversation.id, context);
+  await harness.close(context);
+  await shells.shutdown();
+});

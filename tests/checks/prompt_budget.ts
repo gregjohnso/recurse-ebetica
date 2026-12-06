@@ -1,7 +1,7 @@
-// Render a fresh fake-provider request in the Recurse checkout; require fewer
-// than 15,000 system-prompt characters. Fix the recorded ladder/model names,
-// memory/tree inputs and metadata paths. Load context, skills, CLI help and
-// tool descriptions through the current production renderers.
+// Capture a fresh fake-provider request with fixed model, ladder, memory and tree.
+// Require project_context (wrapper included) below 10,000 characters and the rest below 8,000.
+// Load real context, skills and CLI help with the production renderers.
+// Canonicalize only known checkout/runtime fixture roots after capture.
 import { mkdtemp, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -27,18 +27,25 @@ import { retire, sweep } from "../../src/utils/trash";
 import { testDeps, until } from "../backend/fixtures/durable_host/host";
 import fixture from "../backend/fixtures/extras/prompt.json";
 
-export interface PromptBudget {
+interface PromptBudget {
   total: number;
   sections: Record<string, string>;
   codemodeDescription: string;
 }
 
-/** Capture the real Durable request with only dynamic fixture inputs fixed. */
-export async function renderPromptBudget(): Promise<PromptBudget> {
-  const repo = resolve(import.meta.dir, "../..");
+/** Capture a real Durable request with canonical fixture metadata paths. */
+export async function renderPromptBudget(
+  repo = resolve(import.meta.dir, "../.."),
+): Promise<PromptBudget> {
+  const sourceRepo = resolve(import.meta.dir, "../..");
   const root = await mkdtemp(join(tmpdir(), "recurse-prompt-budget-"));
   const trash = await mkdtemp(join(tmpdir(), "recurse-prompt-budget-trash-"));
   const data = join(root, "data");
+  const canonical = (text: string) =>
+    text
+      .replaceAll(root, "/fixture/runtime")
+      .replaceAll(repo, "/fixture/recurse")
+      .replaceAll(sourceRepo, "/fixture/recurse");
   const config = createConfig({
     cwd: repo,
     toolsDir: join(repo, "tools"),
@@ -52,8 +59,8 @@ export async function renderPromptBudget(): Promise<PromptBudget> {
   });
   let host: DurableHost | undefined;
   try {
-    await config.setPiModelList(fixture.models);
-    await config.setEffortLevels(fixture.ladder);
+    await config.models.setPiModelList(fixture.models);
+    await config.levels.setEffortLevels(fixture.ladder);
     const tools = await AgentTools.create({
       config,
       skills: new SkillContext(() => makeSkillRegistry(config)),
@@ -79,10 +86,12 @@ export async function renderPromptBudget(): Promise<PromptBudget> {
       boundSessionFile: async () => null,
       now: () => 0,
     });
+    const [model, effort] = config.levels.resolveEffortLevel(3);
     const row = {
       id: "budget",
       backend: "durable",
-      model: "faux/faux-1",
+      model,
+      effort,
       level: 3,
       workdir: repo,
     };
@@ -104,12 +113,7 @@ export async function renderPromptBudget(): Promise<PromptBudget> {
           { convs: [], live: {} },
           cwd,
           await prompts.captureMemoryPrompt(row),
-          await loadPromptResources(
-            repo,
-            join(root, "pi-agent"),
-            [],
-            join(root, "home"),
-          ),
+          await loadPromptResources(repo, join(root, "pi-agent"), []),
         ),
     });
     faux.setResponses([fauxAssistantMessage("Prompt captured.")]);
@@ -126,18 +130,19 @@ export async function renderPromptBudget(): Promise<PromptBudget> {
     const messages = captured.context.messages.filter(
       (message) => message.role === "system",
     );
-    const sections = Object.assign(
-      {},
-      ...messages.map((message) => message.sections ?? {}),
-    );
+    const sections: Record<string, string> = {};
+    for (const message of messages)
+      for (const [name, value] of Object.entries(message.sections ?? {}))
+        if (value !== null) sections[name] = canonical(value);
     const codemode = messages
       .flatMap((message) => message.toolsAdded ?? [])
       .find((tool) => tool.name === "codemode");
     return {
-      total: messages.map(getSystemMessageText).filter(Boolean).join("\n\n")
-        .length,
+      total: canonical(
+        messages.map(getSystemMessageText).filter(Boolean).join("\n\n"),
+      ).length,
       sections,
-      codemodeDescription: codemode?.description ?? "",
+      codemodeDescription: canonical(codemode?.description ?? ""),
     };
   } finally {
     await host?.close();
@@ -148,7 +153,15 @@ export async function renderPromptBudget(): Promise<PromptBudget> {
   }
 }
 
-/** Enforce the size limit and reject Pi's obsolete native-tool pointer. */
+function promptBudgets(report: PromptBudget) {
+  const project = report.sections.project_context?.length ?? 0;
+  return [
+    ["AGENTS.md (project_context)", project, 10_000],
+    ["Recurse system prompt", report.total - project, 8_000],
+  ] as const;
+}
+
+/** Enforce both size limits and reject Pi's obsolete native-tool pointer. */
 export function checkPromptBudget(report: PromptBudget): void {
   const description = report.codemodeDescription
     .replaceAll("`", "")
@@ -161,16 +174,18 @@ export function checkPromptBudget(report: PromptBudget): void {
     throw new Error(
       "codemode must describe script calls without referring to a codemode system-prompt section",
     );
-  if (report.total >= 15_000)
-    throw new Error(
-      `system prompt: ${report.total} characters (must be fewer than 15000)`,
-    );
+  for (const [part, size, limit] of promptBudgets(report))
+    if (size >= limit)
+      throw new Error(
+        `${part}: ${size} characters (must be fewer than ${limit})`,
+      );
 }
 
 if (import.meta.main) {
   const report = await renderPromptBudget();
   for (const [name, value] of Object.entries(report.sections))
     console.log(`${name}: ${value.length}`);
-  console.log(`system prompt: ${report.total} / 15000 characters`);
+  for (const [part, size, limit] of promptBudgets(report))
+    console.log(`${part}: ${size} / ${limit} characters`);
   checkPromptBudget(report);
 }

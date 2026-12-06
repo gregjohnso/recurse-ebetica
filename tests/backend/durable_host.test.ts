@@ -22,15 +22,11 @@ import {
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
-import { DurableHost } from "../../src/agents/durable/host.ts";
-import {
-  customProviderSync,
-  durableModels,
-} from "../../src/agents/durable/models.ts";
+import { DurableHost } from "../../src/agents/durable/host";
 import { DurableViews } from "../../src/agents/durable/durable_rows.ts";
 import { ReportDoc } from "../../src/agents/durable/report.ts";
 import { deliverStop, withDurableStop } from "../../src/web/tree.ts";
-import { HttpError } from "../../src/web/router.ts";
+import { HttpError } from "../../src/web/router/index.ts";
 import {
   INFO,
   RuntimeLogger,
@@ -47,119 +43,6 @@ import {
 
 const root = mkdtempSync(join(tmpdir(), "durable-host-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
-
-const FAR = Date.now() + 365 * 24 * 3600 * 1000;
-
-describe("durableModels", () => {
-  const saved = { ...process.env };
-  afterEach(() => {
-    for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
-      if (saved[key] === undefined) delete process.env[key];
-      else process.env[key] = saved[key];
-  });
-
-  test("ignores stray provider keys in the server environment", async () => {
-    const dir = mkdtempSync(join(root, "agent-"));
-    writeFileSync(join(dir, "auth.json"), "{}");
-    process.env.ANTHROPIC_API_KEY = "sk-ant-stray";
-    process.env.OPENAI_API_KEY = "sk-stray";
-    const models = durableModels(dir);
-    expect(await models.getAuth("anthropic")).toBeUndefined();
-    expect(await models.getAuth("openai")).toBeUndefined();
-    expect(await models.getAuth("openai-codex")).toBeUndefined();
-  });
-
-  test("each provider resolves only its own stored credential", async () => {
-    const dir = mkdtempSync(join(root, "agent-"));
-    writeFileSync(
-      join(dir, "auth.json"),
-      JSON.stringify({
-        anthropic: { type: "api_key", key: "sk-ant-stored" },
-        openai: { type: "api_key", key: "sk-openai-stored" },
-        "openai-codex": {
-          type: "oauth",
-          access: "codex-access",
-          refresh: "codex-refresh",
-          expires: FAR,
-          accountId: "acct",
-        },
-      }),
-    );
-    process.env.ANTHROPIC_API_KEY = "sk-ant-stray";
-    process.env.OPENAI_API_KEY = "sk-stray";
-    const models = durableModels(dir);
-    expect((await models.getAuth("anthropic"))?.auth.apiKey).toBe(
-      "sk-ant-stored",
-    );
-    expect((await models.getAuth("openai"))?.auth.apiKey).toBe(
-      "sk-openai-stored",
-    );
-    expect((await models.getAuth("openai-codex"))?.auth.apiKey).toBe(
-      "codex-access",
-    );
-    const authPath = join(dir, "auth.json");
-    const stored = JSON.parse(await Bun.file(authPath).text());
-    stored.openai.key = "sk-openai-updated";
-    await Bun.write(authPath, JSON.stringify(stored));
-    expect((await models.getAuth("openai"))?.auth.apiKey).toBe(
-      "sk-openai-updated",
-    );
-    await Promise.all([models.logout("anthropic"), models.logout("openai")]);
-    expect(await models.getAuth("anthropic")).toBeUndefined();
-    expect(await models.getAuth("openai")).toBeUndefined();
-    expect(JSON.parse(await Bun.file(authPath).text())).toEqual({
-      "openai-codex": stored["openai-codex"],
-    });
-  });
-
-  test("an Anthropic subscription resolves as OAuth, not an env key", async () => {
-    const dir = mkdtempSync(join(root, "agent-"));
-    writeFileSync(
-      join(dir, "auth.json"),
-      JSON.stringify({
-        anthropic: {
-          type: "oauth",
-          access: "ant-access",
-          refresh: "ant-refresh",
-          expires: FAR,
-        },
-      }),
-    );
-    process.env.ANTHROPIC_API_KEY = "sk-ant-stray";
-    const auth = await durableModels(dir).getAuth("anthropic");
-    expect(auth?.source).toBe("OAuth");
-    expect(JSON.stringify(auth)).not.toContain("sk-ant-stray");
-  });
-
-  test("a custom provider uses its stored key, else its env_key; removing it restores a built-in it replaced", async () => {
-    const dir = mkdtempSync(join(root, "agent-"));
-    writeFileSync(
-      join(dir, "auth.json"),
-      JSON.stringify({ stored: { type: "api_key", key: "stored-key" } }),
-    );
-    process.env.OPENAI_API_KEY = "sk-stray";
-    const models = durableModels(dir);
-    const spec = (models: string[]) => ({
-      base_url: "http://127.0.0.1:9/v1",
-      env_key: "CUSTOM_KEY",
-      wire_api: "responses" as const,
-      models: models.map((id) => ({ id })),
-    });
-    const sync = customProviderSync(models, (provider) =>
-      provider === "stored" ? "env-stored" : `env-${provider}`,
-    );
-    sync({ stored: spec(["a"]), fromenv: spec(["b"]), openai: spec(["c"]) });
-    expect((await models.getAuth("stored"))?.auth.apiKey).toBe("stored-key");
-    expect((await models.getAuth("fromenv"))?.auth.apiKey).toBe("env-fromenv");
-    expect(models.getModel("fromenv", "b")?.api).toBe("openai-responses");
-    expect(models.getModel("openai", "gpt-5")).toBeUndefined();
-    sync({ stored: spec(["a"]) });
-    expect(models.getModel("fromenv", "b")).toBeUndefined();
-    expect(models.getModel("openai", "c")).toBeUndefined();
-    expect(models.getModel("openai", "gpt-5")).toBeDefined();
-    expect(await models.getAuth("openai")).toBeUndefined();
-  });
-});
 
 type Rec = Record<string, unknown>;
 
@@ -429,87 +312,10 @@ describe("DurableHost", () => {
     );
     try {
       await expect(host.send("c1", "hi", "r1")).rejects.toThrow(
-        "Model meta/muse-spark-1.3-contributor is unavailable. Pick another model in the model menu.",
+        "Model meta/muse-spark-1.3-contributor is unavailable. Pick an effort level again in the model picker. If needed, update the ladder in Settings first.",
       );
     } finally {
       await host.close();
-    }
-  });
-
-  test("a Settings custom provider runs turns against its endpoint with its env_key; an edit applies to the next send", async () => {
-    const seen: { path: string; auth: string | null; model: unknown }[] = [];
-    const chunk = (delta: object, finish: string | null = null) =>
-      `data: ${JSON.stringify({ id: "s", object: "chat.completion.chunk", created: 0, model: "small", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      async fetch(request) {
-        const body = (await request.json()) as { model?: unknown };
-        seen.push({
-          path: new URL(request.url).pathname,
-          auth: request.headers.get("authorization"),
-          model: body.model,
-        });
-        return new Response(
-          chunk({ role: "assistant", content: "custom reply" }) +
-            chunk({}, "stop") +
-            "data: [DONE]\n\n",
-          { headers: { "Content-Type": "text/event-stream" } },
-        );
-      },
-    });
-    const settings = (path: string) => ({
-      "local-llm": {
-        base_url: `http://127.0.0.1:${server.port}${path}`,
-        env_key: "LOCAL_LLM_KEY",
-        wire_api: "completions",
-        models: [{ id: "small", context_window: 100000 }],
-      },
-    });
-    let providers = settings("/v1");
-    const dataDir = mkdtempSync(join(root, "data-"));
-    const records = { c1: record("c1", root) };
-    const asked: string[] = [];
-    const host = new DurableHost({
-      ...testDeps(
-        dataDir,
-        (cid) => records[cid as "c1"] ?? null,
-        () => Object.keys(records),
-        "local-llm/small",
-      ),
-      customProviders: () => providers,
-      customProviderEnvValue: (provider) => {
-        asked.push(provider);
-        return provider === "local-llm" ? "env-key-1" : undefined;
-      },
-    });
-    try {
-      await host.send("c1", "hello", "r1");
-      await until(async () => (await rows(host, "c1")).length === 2);
-      expect(await rows(host, "c1")).toEqual([
-        ["user", "hello"],
-        ["assistant", "custom reply"],
-      ]);
-      providers = settings("/v2");
-      await until(idle(host));
-      await host.send("c1", "again", "r2");
-      await until(async () => (await rows(host, "c1")).length === 4);
-      expect(seen).toEqual([
-        {
-          path: "/v1/chat/completions",
-          auth: "Bearer env-key-1",
-          model: "small",
-        },
-        {
-          path: "/v2/chat/completions",
-          auth: "Bearer env-key-1",
-          model: "small",
-        },
-      ]);
-      expect(new Set(asked)).toEqual(new Set(["local-llm"]));
-    } finally {
-      await host.close();
-      server.stop(true);
     }
   });
 
@@ -1165,35 +971,55 @@ describe("DurableHost", () => {
     }
   });
 
-  test("the safety state is the recurse.safety document, not the record", async () => {
+  test("review is skipped only while the document and the record carry the same OFF revision", async () => {
     const { models } = fauxModels();
-    const records = { c1: { ...record("c1", root), safety_off: true } };
+    const records = {
+      c1: { ...record("c1", root), safety_off: true, safety_rev: 5 },
+    };
     const changed: string[] = [];
-    const host = hostFor(records, models, "faux/faux-1", (cid) =>
-      changed.push(cid),
-    );
+    let notify = () => {};
+    const host = hostFor(records, models, "faux/faux-1", (cid) => {
+      changed.push(cid);
+      notify();
+    });
+    const changes = async (done: () => boolean) => {
+      while (!done()) await new Promise<void>((resolve) => (notify = resolve));
+    };
     try {
-      const { conversation } = await host.open("c1");
-      expect(host.metadata("c1")).toMatchObject({
-        safety_off: false,
-        safety_off_active: false,
-      });
+      const { harness, conversation } = await host.open("c1");
+      expect(host.metadata("c1").safety_off_active).toBe(false);
       const safety = new URL(
         "../../src/extensions/core/safety/durable.ts",
         import.meta.url,
       ).href;
-      const { setSafetyReviewOff } = (await import(safety)) as {
+      const { setSafetyReviewOff, safetyReviewOff } = (await import(
+        safety
+      )) as {
+        safetyReviewOff: (
+          h: unknown,
+          c: unknown,
+          ctx: unknown,
+        ) => Promise<boolean>;
         setSafetyReviewOff: (
           c: unknown,
           off: boolean,
           ctx: unknown,
-        ) => Promise<void>;
+          rev?: number,
+        ) => Promise<boolean>;
       };
-      await setSafetyReviewOff(conversation, true, context);
-      await until(async () => host.metadata("c1").safety_off);
-      expect(host.metadata("c1").safety_off_active).toBe(true);
-      expect(host.safetyReviewOff("c1")).toBe(true);
-      expect(changed).toEqual(["c1", "c1"]);
+      const opened = changed.length;
+      await setSafetyReviewOff(conversation, true, context, 4);
+      await changes(() => changed.length > opened);
+      expect(await safetyReviewOff(harness, conversation, context)).toBe(true);
+      expect(host.metadata("c1").safety_off_active).toBe(false);
+      expect(host.safetyOffAllowed("c1", 4)).toBe(false);
+      const seen = changed.length;
+      await setSafetyReviewOff(conversation, true, context, 5);
+      await changes(() => host.metadata("c1").safety_off_active);
+      expect(host.safetyOffAllowed("c1", 5)).toBe(true);
+      records.c1.safety_rev = 6;
+      expect(host.metadata("c1").safety_off_active).toBe(false);
+      expect(changed.slice(seen)).toEqual(["c1"]);
     } finally {
       await host.close();
     }
@@ -1332,7 +1158,7 @@ describe("DurableHost", () => {
 const PIXEL_PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
-test("a server killed mid-generation resumes and finishes the turn on restart", async () => {
+test("startup leaves idle sessions closed while a killed mid-generation turn resumes", async () => {
   const dataDir = mkdtempSync(join(root, "kill-"));
   const child = Bun.spawn(
     [
@@ -1355,10 +1181,21 @@ test("a server killed mid-generation resumes and finishes the turn on restart", 
   } finally {
     child.kill("SIGKILL");
   }
-  const { faux, host } = fauxHost(dataDir);
+  const { faux, host, records, work } = fauxHost(dataDir);
+  for (const cid of ["idle1", "idle2", "idle3", "unused"])
+    records[cid] = { id: cid, backend: "durable", workdir: work };
+  const opened: string[] = [];
+  host.deps.log = (event, fields) => {
+    if (event === "durable_open") opened.push(String(fields.cid));
+  };
   faux.setResponses([fauxAssistantMessage("resumed answer")]);
   try {
     await host.openLive();
+    console.log(
+      `startup recovery opened ${opened.length} sessions: ${opened.join(", ")}`,
+    );
+    expect(opened).toEqual(["c1"]);
+    expect([...host.opened.keys()]).toEqual(["c1"]);
     await until(async () => {
       const view = await host.view("c1", { limit: 50 });
       return view.turn_status === "idle" && (view.blocks as Rec[]).length >= 2;
@@ -1368,6 +1205,23 @@ test("a server killed mid-generation resumes and finishes the turn on restart", 
       ["assistant", "resumed answer"],
     ]);
     expect(faux.state.callCount).toBe(1);
+    const activity = join(host.storagePath("c1"), "..", "activity");
+    await until(() => !existsSync(activity));
+    const next = held(fauxAssistantMessage("lazy answer"));
+    faux.setResponses([next.step]);
+    await host.send("idle1", "wake lazily", "op:operator::lazy");
+    await next.started;
+    const idleActivity = join(host.storagePath("idle1"), "..", "activity");
+    await until(() => existsSync(idleActivity));
+    next.release();
+    await until(() => host.runningCount() === 0 && !existsSync(idleActivity));
+    expect(await rows(host, "idle1")).toEqual([
+      ["user", "hello idle1"],
+      ["assistant", "settled idle1"],
+      ["user", "wake lazily"],
+      ["assistant", "lazy answer"],
+    ]);
+    expect(opened).toEqual(["c1", "idle1"]);
   } finally {
     await host.close();
   }

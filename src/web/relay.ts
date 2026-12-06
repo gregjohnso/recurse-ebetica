@@ -3,6 +3,7 @@
 // Only named local agents read outcomes; bounded waits detach on disconnect.
 // Revoked connections stop polls; sleeping instances queue sends to homes.
 import type { ConnectedBackends } from "../backends/connected";
+import { slowSpan } from "../observability/slow-span";
 import type { HomeCallbacks } from "../backends/home_callbacks";
 import { requireLocalAgent } from "./backends";
 import {
@@ -20,9 +21,35 @@ import {
 } from "../backends/remote_client";
 import { SERVICE_MESSAGE_MAX_CHARS } from "../auth/service";
 import { CLIENT_KEY_RE } from "../agents/supervisor/delivery";
-import { jsonDictBody } from "./login";
+import { jsonDictBody } from "./request";
+import { maskedError } from "../tool_projection";
+import { modelStep } from "../utils";
 import type { RelayQueue } from "./relay_queue";
 import { HttpError, jsonResponse, type Exchange, type Router } from "./router";
+
+/** A relayed window from a remote that may predate read-time masking. */
+function maskWindowErrors(window: unknown): unknown {
+  const rows = (window as { rows?: unknown } | null)?.rows;
+  if (!Array.isArray(rows)) return window;
+  return {
+    ...(window as Record<string, unknown>),
+    rows: rows.map((row) => {
+      const entry = Array.isArray(row)
+        ? (row[1] as Record<string, unknown> | null)
+        : null;
+      const message = entry?.message;
+      return message && typeof message === "object"
+        ? [
+            row[0],
+            {
+              ...entry,
+              message: maskedError(message as Record<string, unknown>),
+            },
+          ]
+        : row;
+    }),
+  };
+}
 
 export function registerRelayRoutes(
   router: Router,
@@ -33,7 +60,7 @@ export function registerRelayRoutes(
   callbacks?: HomeCallbacks,
   queue?: RelayQueue,
   checkUrl?: string,
-): void {
+): RelayInbox {
   const inbox = new RelayInbox(
     callbacks,
     queue,
@@ -81,29 +108,40 @@ export function registerRelayRoutes(
                     controller.signal,
                     wait,
                   );
-                  if (response.status !== 200) throw new Error("poll failed");
-                  const rows = (response.data as { requests?: unknown } | null)
-                    ?.requests;
-                  if (!Array.isArray(rows) || rows.length > 100)
-                    throw new Error("invalid poll");
+                  const rows = slowSpan(
+                    "relay_poll_response",
+                    undefined,
+                    () => {
+                      if (response.status !== 200)
+                        throw new Error("poll failed");
+                      const rows = (
+                        response.data as { requests?: unknown } | null
+                      )?.requests;
+                      if (!Array.isArray(rows) || rows.length > 100)
+                        throw new Error("invalid poll");
+                      return rows;
+                    },
+                  );
                   for (const raw of rows) {
                     const row = raw as RelayRequest;
-                    if (
-                      !row ||
-                      typeof row.id !== "string" ||
-                      typeof row.agent !== "string" ||
-                      typeof row.sender !== "string" ||
-                      !CLIENT_KEY_RE.test(row.id) ||
-                      !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(row.agent) ||
-                      !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(row.sender) ||
-                      !advertised.includes(row.label) ||
-                      typeof row.content !== "string" ||
-                      Array.from(row.content).length >
-                        SERVICE_MESSAGE_MAX_CHARS ||
-                      (row.title !== null && typeof row.title !== "string") ||
-                      typeof row.interrupt !== "boolean"
-                    )
-                      throw new Error("invalid relay request");
+                    slowSpan("relay_poll_validate", undefined, () => {
+                      if (
+                        !row ||
+                        typeof row.id !== "string" ||
+                        typeof row.agent !== "string" ||
+                        typeof row.sender !== "string" ||
+                        !CLIENT_KEY_RE.test(row.id) ||
+                        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(row.agent) ||
+                        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(row.sender) ||
+                        !advertised.includes(row.label) ||
+                        typeof row.content !== "string" ||
+                        Array.from(row.content).length >
+                          SERVICE_MESSAGE_MAX_CHARS ||
+                        (row.title !== null && typeof row.title !== "string") ||
+                        typeof row.interrupt !== "boolean"
+                      )
+                        throw new Error("invalid relay request");
+                    });
                     const outcome: Outcome = {
                       state: "pending",
                       reason: null,
@@ -151,6 +189,13 @@ export function registerRelayRoutes(
                       outcome.state = "unconfirmed";
                       outcome.reason = "delivery could not be confirmed";
                     }
+                    if (outcome.state === "delivered")
+                      modelStep(
+                        "RemoteRelay",
+                        "Accept",
+                        backends.relayTrace(label),
+                        { params: { m: row.id } },
+                      );
                     await backends.relay(
                       label,
                       `/api/relay/requests/${row.id}/result`,
@@ -245,7 +290,7 @@ export function registerRelayRoutes(
           502,
           `${label} transcript unavailable (${response.status})`,
         );
-      return jsonResponse(response.data);
+      return jsonResponse(maskWindowErrors(response.data));
     },
     {
       query: {
@@ -338,14 +383,20 @@ export function registerRelayRoutes(
   async function sendRemote(
     label: string,
     agent: string,
-    payload: unknown,
+    payload: { client_message_id: string; [field: string]: unknown },
     outcome: Outcome,
     signal: AbortSignal,
   ) {
     let deadline = Infinity;
     let possiblySent = false;
     let rechecked = false;
+    const trace = backends.relayTrace(label);
+    const params = { m: payload.client_message_id };
+    let submitted = false;
+    let status = 0;
+    const retry = () => modelStep("RemoteRelay", "Retry", trace, { params });
     const recheck = async () => {
+      retry();
       rechecked = true;
       await backends.checkRelay(label, signal, true);
       deadline = performance.now() + 30_000;
@@ -354,6 +405,8 @@ export function registerRelayRoutes(
       try {
         await backends.checkRelay(label, signal, false);
         deadline = performance.now() + 30_000;
+        modelStep("RemoteRelay", "Submit", trace, { params });
+        submitted = true;
       } catch (error) {
         outcome.reason =
           error instanceof Error
@@ -363,6 +416,8 @@ export function registerRelayRoutes(
       }
       while (!signal.aborted && performance.now() < deadline) {
         try {
+          status = 0;
+          modelStep("RemoteRelay", "Send", trace, { params });
           const response = await backends.relay(
             label,
             `/api/conversations/${agent}/deliver`,
@@ -370,10 +425,12 @@ export function registerRelayRoutes(
             Math.min(10_000, deadline - performance.now()),
             signal,
           );
+          status = response.status;
           if (response.status >= 200 && response.status < 300) {
             const mid = (response.data as { message_id?: unknown } | null)
               ?.message_id;
             if (typeof mid === "string") {
+              modelStep("RemoteRelay", "Ack", trace, { params });
               outcome.state = "delivered";
               outcome.message_id = mid;
               return;
@@ -394,7 +451,7 @@ export function registerRelayRoutes(
             response.status < 500
           ) {
             outcome.state = "unconfirmed";
-            outcome.reason = "connection dropped during delivery";
+            outcome.reason = `${label} refused the retry (${response.status})`;
             return;
           } else if (response.status === 401) {
             outcome.reason = `${label}'s key was revoked: reconnect in Settings`;
@@ -440,6 +497,7 @@ export function registerRelayRoutes(
             }
           } else possiblySent = true;
         }
+        retry();
         if (!signal.aborted)
           await Bun.sleep(
             Math.min(500, Math.max(0, deadline - performance.now())),
@@ -451,6 +509,10 @@ export function registerRelayRoutes(
         : `${label} is not ready`;
     } finally {
       if (outcome.state === "pending") outcome.state = "failed";
+      if (submitted && outcome.state !== "delivered")
+        modelStep("RemoteRelay", "Fail", trace, {
+          params: { ...params, refused: [404, 409, 426].includes(status) },
+        });
     }
   }
   router.get(
@@ -487,4 +549,5 @@ export function registerRelayRoutes(
       longRunning: true,
     },
   );
+  return inbox;
 }

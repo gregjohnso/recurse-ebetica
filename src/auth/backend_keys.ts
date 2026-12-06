@@ -29,15 +29,6 @@ export class BackendKeys {
   private readonly pending = new Set<string>();
   /** Client address of each key's latest request since this start. */
   private readonly clients = new Map<string, string>();
-  private passwords: Promise<unknown> = Promise.resolve();
-
-  /** Keep old-password minting from completing after password revocation. */
-  withPasswordLock<T>(work: () => Promise<T>): Promise<T> {
-    const task = this.passwords.then(work);
-    this.passwords = task.catch(() => {});
-    return task;
-  }
-
   constructor(dataDir: string) {
     this.path = join(dataDir, "backend-keys.json");
   }
@@ -202,6 +193,10 @@ function backendV1Allowed(method: string, path: string): boolean {
 /** Narrow operator keys to agent routes when provenance is present. */
 export function backendAgentAllowed(method: string, path: string): boolean {
   if (
+    /^\/api\/conversations\/[^/]+\/(?:path-image\/?|tree(?:\/.*)?)$/.test(path)
+  )
+    return false;
+  if (
     method === "POST" &&
     /^\/api\/conversations\/[^/]+\/(safety|pin|promote)\/?$/.test(path)
   )
@@ -225,7 +220,7 @@ export function backendAgentAllowed(method: string, path: string): boolean {
  */
 export function remoteSettingsRoute(path: string): boolean {
   return (
-    /^\/api\/pi\/(auth|codex-auth|muse-auth|openrouter-auth|custom-provider-auth)(\/|$)/.test(
+    /^\/api\/pi\/(auth|codex-auth|muse-auth|openrouter-auth|gemini-auth|custom-provider-auth)(\/|$)/.test(
       path,
     ) ||
     /^\/api\/settings\/(model-list|model-list-update|maximum-context-window|default-efforts|effort-levels|mcp-servers(\/(status|check|sign-out))?)$/.test(

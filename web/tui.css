@@ -1,0 +1,618 @@
+/* Jobwatch TUI skin (html[data-tui]): refined iTerm2 + Monaco terminal UI.
+   Pure-black canvas, calm hairline dividers, crisp Unicode glyphs (no SVGs),
+   focused sky-300 #7dd3fc box frames, and jobwatch emerald/amber/rose states. */
+html[data-tui] {
+  --corner-shape: round;
+}
+html[data-tui] * {
+  transition-duration: 0ms !important;
+}
+html[data-tui] body {
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  font-feature-settings: "liga" 0;
+}
+
+/* ---------- sidebar: clean tabular terminal list ---------- */
+html[data-tui] #sidebar {
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  margin: 0;
+}
+html[data-tui] #sidebar::before {
+  content: "recurse";
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  background: color-mix(in srgb, var(--accent-deep) 82%, var(--bg));
+  color: var(--on-media);
+  font-size: 0.8125rem;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border);
+}
+html[data-tui] #agent-list {
+  padding: var(--space-2) 0;
+  scrollbar-color: var(--scrollbar) var(--bg);
+}
+html[data-tui] .tree-section-header {
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.71875rem;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  padding: var(--space-2) var(--space-4) var(--space-1);
+  margin: var(--space-1) 0 0;
+  border: 0;
+  border-radius: 0;
+}
+html[data-tui] .tree-section:first-child .tree-section-header {
+  margin-top: 0;
+}
+html[data-tui] .agent {
+  min-height: 26px;
+  padding: var(--space-1) var(--space-4);
+  margin: 0;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+}
+@media (hover: hover) {
+  html[data-tui] .agent:hover {
+    background: var(--panel);
+  }
+}
+html[data-tui] .agent .agent-state {
+  width: auto;
+  min-width: 16px;
+  height: auto;
+  font-size: 0.8125rem;
+  line-height: 1.2;
+}
+html[data-tui] .agent .agent-state .state-mark {
+  display: none;
+}
+html[data-tui] .agent .agent-state::before {
+  content: "▸";
+  color: var(--muted);
+}
+html[data-tui] .agent.selected .agent-state::before,
+html[data-tui] .agent.cursor .agent-state::before {
+  content: "▾";
+  color: var(--accent);
+}
+html[data-tui] .agent .agent-state.running::before {
+  content: "R";
+  color: var(--running);
+  background: color-mix(in srgb, var(--running) 18%, var(--bg));
+  padding: 0 var(--space-1);
+  font-weight: 700;
+}
+html[data-tui] .agent .agent-state.working::before {
+  content: "r";
+  color: var(--running);
+  font-weight: 700;
+}
+html[data-tui] .agent .agent-state.needs-input::before {
+  content: "!";
+  color: var(--warn);
+  font-weight: 700;
+}
+html[data-tui] .agent .agent-state.waiting::before,
+html[data-tui] .agent .agent-state.queued::before {
+  content: "W";
+  color: var(--warn);
+  font-weight: 700;
+}
+html[data-tui] .agent .agent-state.taken-over::before {
+  content: "T";
+  color: var(--warn);
+  font-weight: 700;
+}
+html[data-tui] .agent .agent-state.error::before,
+html[data-tui] .agent .agent-state.interrupted::before,
+html[data-tui] .agent .agent-state.interrupting::before {
+  content: "F";
+  color: var(--danger);
+  font-weight: 700;
+}
+html[data-tui] .agent .title {
+  font-size: 0.8125rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--text);
+}
+html[data-tui] .agent .time {
+  font-size: 0.71875rem;
+  color: var(--muted);
+}
+html[data-tui] .agent .kids {
+  background: transparent;
+  border: 0;
+  color: var(--accent);
+  padding: 0 var(--space-1);
+  height: auto;
+  font-size: 0.71875rem;
+}
+@media (hover: hover) {
+  html[data-tui] .agent:not(.selected):hover {
+    background: var(--row-hover);
+  }
+}
+html[data-tui] .agent.selected {
+  background: var(--row-selected-inactive);
+}
+html[data-tui] :where(#agent-list:focus-within) .agent.selected {
+  background: var(--row-selected);
+  border-left-color: var(--accent);
+}
+html[data-tui] :where(#agent-list:focus-within) .agent.cursor {
+  border-color: var(--row-cursor);
+}
+html[data-tui] :where(#agent-list:focus-within) .agent.selected .title,
+html[data-tui] :where(#agent-list:focus-within) .agent.cursor .title {
+  color: var(--accent);
+}
+html[data-tui] :where(#agent-list:focus-within) .agent.selected .time,
+html[data-tui] :where(#agent-list:focus-within) .agent.cursor .time {
+  color: var(--text);
+}
+html[data-tui] #agent-list-foot {
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  padding: var(--space-2) var(--space-4);
+  gap: var(--space-4);
+}
+html[data-tui] #new-side svg,
+html[data-tui] #settings-btn svg,
+html[data-tui] #settings-btn span {
+  display: none;
+}
+html[data-tui] #new-side,
+html[data-tui] #settings-btn {
+  width: auto;
+  height: auto;
+  flex: none;
+  white-space: nowrap;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78125rem;
+}
+html[data-tui] #new-side::before {
+  content: "+ new";
+}
+html[data-tui] #settings-btn::before {
+  content: "· settings";
+}
+html[data-tui] #new-side:hover,
+html[data-tui] #settings-btn:hover {
+  background: var(--panel);
+  color: var(--accent);
+}
+
+/* ---------- dock tabs & slim aligned header strip ---------- */
+html[data-tui] #dock .dv-groupview {
+  background: var(--bg);
+  box-shadow: none;
+  border-radius: 0;
+}
+html[data-tui] #dock .dv-tabs-and-actions-container {
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  padding: 0;
+  gap: 0;
+  min-height: 28px;
+}
+html[data-tui] #dock .dv-tab {
+  border-radius: 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  margin: 0;
+  padding: var(--space-1) var(--space-4);
+  min-height: 28px;
+}
+html[data-tui] #dock .dv-tab svg {
+  display: none;
+}
+html[data-tui] #dock .dv-default-tab-action::before {
+  content: "×";
+  font-size: 0.8125rem;
+}
+html[data-tui] #dock .dv-tab.dv-active-tab {
+  background: color-mix(in srgb, var(--accent-deep) 24%, var(--bg));
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+  font-weight: 400;
+}
+html[data-tui] #topbar {
+  background: var(--bg);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-1) var(--space-5);
+  min-height: 28px;
+}
+html[data-tui] #topbar :is(#conv-title, #up-top) {
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+html[data-tui] #topbar :is(#conv-cwd, #key-mode) {
+  color: var(--muted);
+  font-size: 0.78125rem;
+  font-weight: 400;
+}
+html[data-tui] #up-top svg {
+  display: none;
+}
+html[data-tui] #up-top::before {
+  content: "←";
+  color: var(--accent);
+}
+html[data-tui] #topbar #key-mode {
+  background: transparent;
+  border: 0;
+  padding: 0 var(--space-2);
+}
+html[data-tui] #topbar::after,
+html[data-tui] #composer-wrap::before {
+  display: none;
+}
+
+/* ---------- transcript: readable terminal column & crisp inset boxes ---------- */
+html[data-tui] #messages {
+  padding: var(--space-5) var(--space-6);
+  gap: var(--space-4);
+  max-width: 820px;
+}
+html[data-tui] .prompt-details,
+html[data-tui] .prompt-banner-row {
+  border-radius: 0;
+  border: 0;
+  background: transparent;
+  padding: var(--space-1) 0;
+}
+html[data-tui] .prompt-details > summary {
+  font-size: 0.78125rem;
+  font-weight: 400;
+  color: var(--muted);
+  padding: var(--space-1) 0;
+}
+html[data-tui] .prompt-details > summary:hover {
+  color: var(--accent);
+}
+html[data-tui] .msg.user {
+  align-self: stretch;
+  max-width: 100%;
+}
+html[data-tui] .msg.user .bubble {
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--bg);
+  color: var(--on-media);
+  padding: var(--space-3) var(--space-4);
+}
+html[data-tui] .msg.user .bubble::before {
+  content: "❯ ";
+  color: var(--accent);
+  font-weight: 700;
+}
+html[data-tui] .content,
+html[data-tui] .content p,
+html[data-tui] .content li,
+html[data-tui] .content h1,
+html[data-tui] .content h2,
+html[data-tui] .content h3,
+html[data-tui] .content h4 {
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+html[data-tui] .content h1,
+html[data-tui] .content h2,
+html[data-tui] .content h3,
+html[data-tui] .content h4 {
+  color: var(--accent);
+  font-weight: 700;
+  margin: var(--space-4) 0 var(--space-2);
+}
+html[data-tui] .content strong,
+html[data-tui] .content b {
+  color: var(--on-media);
+  font-weight: 700;
+}
+html[data-tui] .content a {
+  color: var(--accent);
+  text-decoration: none;
+}
+html[data-tui] .content a:hover {
+  text-decoration: underline;
+}
+html[data-tui] .content code {
+  border: 0;
+  border-radius: 0;
+  background: color-mix(in srgb, var(--code-text) 10%, var(--bg));
+  color: var(--code-text);
+  font-size: 0.8125rem;
+  padding: 0 var(--space-2);
+}
+html[data-tui] .content pre code {
+  background: none;
+  color: inherit;
+  padding: 0;
+}
+html[data-tui] .content pre,
+html[data-tui] .disclosure-body {
+  border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--border));
+  background: var(--bg);
+  padding: var(--space-3) var(--space-4);
+}
+html[data-tui] .turn-foot-actions svg {
+  display: none;
+}
+html[data-tui] .turn-tokens::before {
+  content: "···";
+  color: var(--muted);
+  font-size: 0.78125rem;
+}
+html[data-tui] .turn-expand::before {
+  content: "+";
+  color: var(--muted);
+  font-size: 0.78125rem;
+}
+html[data-tui] .turn-tokens:hover::before,
+html[data-tui] .turn-expand:hover::before {
+  color: var(--accent);
+}
+
+/* ---------- composer: focused sky-300 box & refined inline controls ---------- */
+html[data-tui] #composer-wrap {
+  padding: var(--space-2) var(--space-5) var(--space-4);
+}
+html[data-tui] #composer-shell {
+  max-width: 820px;
+}
+html[data-tui]:not([data-embed]) #composer {
+  background: var(--input-bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: var(--radius-lg);
+  padding: var(--space-2) var(--space-4);
+  gap: var(--space-3);
+}
+html[data-tui]:not([data-embed]) #composer:focus-within {
+  border-color: var(--accent);
+}
+html[data-tui] #attach svg,
+html[data-tui] #send svg,
+html[data-tui] #model-trigger svg,
+html[data-tui] #safety-btn .track {
+  display: none;
+}
+html[data-tui] #attach,
+html[data-tui] #send {
+  width: auto;
+  min-width: 0;
+  height: auto;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+html[data-tui] #attach::before {
+  content: "+";
+}
+html[data-tui] #send::before {
+  content: "↵";
+}
+html[data-tui] #attach:hover {
+  color: var(--accent);
+}
+html[data-tui] #send:not(:disabled) {
+  color: var(--accent);
+  font-weight: 700;
+}
+html[data-tui] #send:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent-deep) 30%, var(--bg));
+  color: var(--on-media);
+}
+html[data-tui] #send.stop::before {
+  content: "■";
+  color: var(--danger);
+}
+html[data-tui] #safety-btn {
+  gap: var(--space-2);
+  font-size: 0.78125rem;
+  color: var(--muted);
+}
+html[data-tui] #safety-btn::before {
+  content: "ON";
+  color: var(--running);
+  background: color-mix(in srgb, var(--running) 16%, var(--bg));
+  padding: 0 var(--space-2);
+  font-weight: 700;
+}
+html[data-tui] #safety-btn[aria-checked="false"]::before {
+  content: "OFF";
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 16%, var(--bg));
+}
+html[data-tui] #context-control,
+html[data-tui] #context-mini {
+  border-radius: 0;
+}
+html[data-tui] #model-trigger,
+html[data-tui] #context-indicator {
+  font-size: 0.78125rem;
+  color: var(--muted);
+}
+html[data-tui] #model-trigger:hover,
+html[data-tui] #context-indicator:hover {
+  color: var(--accent);
+}
+html[data-tui] #model-trigger::after {
+  content: " ▾";
+  color: var(--muted);
+}
+
+/* ---------- right rail: quiet lowercase terminal strip ---------- */
+html[data-tui] #pane-rail {
+  width: 52px;
+  background: var(--bg);
+  border-left: 1px solid var(--border);
+  padding: var(--space-2) 0;
+  gap: var(--space-1);
+}
+html[data-tui] #pane-rail button svg {
+  display: none;
+}
+html[data-tui] #pane-rail .rail-btn,
+html[data-tui] #pane-rail > button {
+  width: 100%;
+  height: 26px;
+  border: 0;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.71875rem;
+  padding: 0;
+}
+html[data-tui] #pane-rail .rail-btn:hover,
+html[data-tui] #pane-rail > button:hover {
+  background: var(--panel);
+  color: var(--text);
+}
+html[data-tui] #pane-rail .rail-btn.active {
+  background: color-mix(in srgb, var(--row-selected) 55%, var(--bg));
+  border-left-color: var(--accent);
+  color: var(--accent);
+}
+html[data-tui] #takeover-btn::before {
+  content: "lock";
+}
+html[data-tui] #takeover-btn[aria-pressed="true"]::before {
+  content: "held";
+  color: var(--warn);
+}
+html[data-tui] #share-link-btn::before {
+  content: "link";
+}
+html[data-tui] #chat-btn::before {
+  content: "chat";
+}
+html[data-tui] .rail-btn[data-pane="explorer"]::before {
+  content: "tree";
+}
+html[data-tui] .rail-btn[data-pane="diff"]::before {
+  content: "diff";
+}
+html[data-tui] .rail-btn[data-pane="files"]::before {
+  content: "file";
+}
+html[data-tui] .rail-btn[data-pane="report"]::before {
+  content: "art";
+}
+html[data-tui] .rail-btn[data-pane="side"]::before {
+  content: "side";
+}
+html[data-tui] #trash-btn::before {
+  content: "del";
+  color: var(--danger);
+}
+html[data-tui] .pane-head svg,
+html[data-tui] .pane-powerbar svg {
+  display: none;
+}
+html[data-tui] .pane-head .fs::before {
+  content: "⤢";
+}
+html[data-tui] .pane-head .x::before {
+  content: "×";
+}
+html[data-tui] .pane-more::before,
+html[data-tui] .diff-menu-btn::before {
+  content: "···";
+}
+html[data-tui] .badge,
+html[data-tui] .chip,
+html[data-tui] .btn,
+html[data-tui] button.diff-base-btn {
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-tui] .badge {
+  border: 0;
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 0.71875rem;
+  font-weight: 400;
+  padding: 0 var(--space-2);
+}
+html[data-tui] ::-webkit-scrollbar-thumb {
+  background: var(--scrollbar);
+  border-radius: 0;
+  border: 0;
+}
+
+@media (max-width: 700px) {
+  html[data-tui] #topbar {
+    height: calc(48px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) var(--space-3) 0;
+    z-index: calc(var(--z-drawer) + 4);
+  }
+  html[data-tui] #sidebar {
+    padding-left: env(safe-area-inset-left);
+    padding-bottom: env(safe-area-inset-bottom);
+    border-right: 0;
+  }
+  html[data-tui] #sidebar::before {
+    display: none;
+  }
+  html[data-tui] #sidebar #brand {
+    background: color-mix(in srgb, var(--accent-deep) 82%, var(--bg));
+    color: var(--on-media);
+    border-bottom: 1px solid var(--border);
+  }
+  html[data-tui] #brand #new-list svg {
+    display: none;
+  }
+  html[data-tui] #brand #new-list::before {
+    content: "+";
+    color: var(--on-media);
+    font-size: 0.9375rem;
+  }
+  html[data-tui] #brand #settings-btn {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    color: var(--on-media);
+  }
+  html[data-tui] #brand #settings-btn::before {
+    content: "⚙";
+    font-size: 0.9375rem;
+  }
+  html[data-tui] #agent-list .agent {
+    border: 1px solid transparent;
+  }
+  html[data-tui]
+    #agent-list
+    .agent:is(.selected, .cursor):not(
+      .dismiss-armed,
+      .armed,
+      .drop-ok,
+      .drop-bad,
+      .drag-source
+    ) {
+    background: color-mix(in srgb, var(--row-selected) 68%, var(--bg));
+    border-color: var(--row-cursor);
+  }
+}

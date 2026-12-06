@@ -1,11 +1,32 @@
 /**
- * Python: module docs <=8 lines; declaration docs <=2; # Invariant:/Spec:.
- * CLI: --help lists modes. tests/check.sh enforces all languages.
+ * Check JS/TS comment policy and ratchet missing source headers.
+ * CLI: --help lists modes; tests/check.sh enforces both rules.
  */
-import { lstatSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import ts from "typescript";
-import { resolveConfig } from "prettier";
 import { leadingModuleHelp } from "../../src/skill_context";
+import {
+  HEADER_BYTES,
+  isHeaderSource,
+  isLicenseComment,
+  sourceHeader,
+} from "../../tools/code_map_headers.ts";
+import { hasCommentOpener, scanTsComments } from "./ts_comments.ts";
+
+const HEADER_BASELINE = "tests/checks/source_header_baseline.json";
+const HEADER_ROOT = /^(?:src|web|tools|scripts)\//;
+const checksHeader = (file: string) =>
+  HEADER_ROOT.test(file) && isHeaderSource(file);
+const checksComments = (file: string) =>
+  /\.[cm]?[jt]sx?$/i.test(file) && !file.split("/").includes("fixtures");
+const TEST_FUNCTION =
+  /(?:async function test_\w+\s*\(|(?:export )?const \w+\s*:\s*BrowserTest\s*=\s*async\s*\()/y;
 
 export type Violation = {
   /** Repository-relative source path. */
@@ -18,32 +39,22 @@ export type Violation = {
   reason: string;
 };
 
-export function checkComments(
-  file: string,
-  text: string,
-  width = 80,
-): Violation[] {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-  const ranges = new Map<number, ts.CommentRange>();
+export function checkComments(file: string, text: string): Violation[] {
+  if (!hasCommentOpener(text)) return [];
+  const source = ts.createSourceFile(
+    file,
+    text,
+    {
+      languageVersion: ts.ScriptTarget.Latest,
+      jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+    },
+    true,
+  );
   const nodes: ts.Node[] = [];
-  const collect = (node: ts.Node) => {
+  const { top, ranges } = scanTsComments(source, (node) => {
     nodes.push(node);
-    for (const pos of [node.pos, node.end]) {
-      for (const range of [
-        ...(ts.getLeadingCommentRanges(text, pos) ?? []),
-        ...(ts.getTrailingCommentRanges(text, pos) ?? []),
-      ])
-        ranges.set(range.pos, range);
-    }
-    for (const child of node.getChildren(source)) collect(child);
-  };
-  collect(source);
-  const literals = nodes.filter((node) => ts.isJsxText(node));
-  let comments = [...ranges.values()]
-    .filter(
-      (c) => !literals.some((node) => c.pos >= node.pos && c.pos < node.end),
-    )
-    .sort((a, b) => a.pos - b.pos);
+  });
+  if (ranges.length === 0) return [];
   const violations: Violation[] = [];
   const line = (pos: number) =>
     source.getLineAndCharacterOfPosition(pos).line + 1;
@@ -56,7 +67,6 @@ export function checkComments(
       .replace(/\*\/$/, "")
       .replace(/^\s*(?:\*|\/\/) ?/gm, "")
       .trim();
-  const top = text.startsWith("#!") ? text.indexOf("\n") + 1 : 0;
   const firstCode = source.statements[0]?.getStart(source) ?? text.length;
   const directive = (c: ts.CommentRange) =>
     /^(?:@ts-(?:expect-error|ignore|nocheck)\b|prettier-ignore\b|(?:color|font|svg)-check: allow\b|(?:oxlint|eslint)-disable(?:-next-line|-line)?\b)/.test(
@@ -85,36 +95,50 @@ export function checkComments(
     ) &&
     leadingModuleHelp(text) !== null;
   const helpComment = toolHelpSource
-    ? comments.find((c) => raw(c).startsWith("/**"))
+    ? ranges.find((c) => raw(c).startsWith("/**"))
     : undefined;
+  let testStarts: number[] | undefined;
+  const testFollows = (c: ts.CommentRange) => {
+    testStarts ??= nodes
+      .filter(
+        (node) =>
+          (ts.isCallExpression(node) &&
+            /^(?:test|it)(?:\.|$)/.test(node.expression.getText(source))) ||
+          ((TEST_FUNCTION.lastIndex = node.getStart(source)),
+          TEST_FUNCTION.test(text) && TEST_FUNCTION.lastIndex <= node.end),
+      )
+      .map((node) => node.getStart(source))
+      .sort((a, b) => a - b);
+    const start = testStarts.find((start) => start > c.end);
+    return (
+      start !== undefined &&
+      /^\r?\n(?:[ \t]*\/\/ test-check-allow: [^\r\n]*\r?\n)*[ \t]*$/.test(
+        text.slice(c.end, start),
+      )
+    );
+  };
   const testExemption = (c: ts.CommentRange) =>
     file.split("/").includes("tests") &&
     c.kind === ts.SyntaxKind.SingleLineCommentTrivia &&
     (/^\/\/ test-check-allow: (?:T[1-46-9]|T10) \S[^\r\n]*$/.test(raw(c)) ||
       (/^\/\/ (?:Regression|Feature): #\d+ \S[^\r\n]*$/.test(raw(c)) &&
-        nodes.some(
-          (node) =>
-            ((ts.isCallExpression(node) &&
-              /^(?:test|it)(?:\.|$)/.test(node.expression.getText(source))) ||
-              /^(?:async function test_\w+\s*\(|(?:export )?const \w+\s*:\s*BrowserTest\s*=\s*async\s*\()/.test(
-                node.getText(source),
-              )) &&
-            /^\r?\n(?:[ \t]*\/\/ test-check-allow: [^\r\n]*\r?\n)*[ \t]*$/.test(
-              text.slice(c.end, node.getStart(source)),
-            ),
-        )));
-  const exempt = (c: ts.CommentRange) =>
+        testFollows(c)));
+  const exemptions = new Map<string, boolean>();
+  const exempt = (c: ts.CommentRange) => {
+    const key = `${c.pos}:${c.end}`;
+    let result = exemptions.get(key);
+    if (result === undefined) exemptions.set(key, (result = computeExempt(c)));
+    return result;
+  };
+  const computeExempt = (c: ts.CommentRange) =>
     testExemption(c) ||
     c.pos === helpComment?.pos ||
     directive(c) ||
-    (c.pos < firstCode &&
-      /(?:@license\b|SPDX-License-Identifier:|(?:^|\n)\s*Copyright\b|^(?:MIT License|Apache License|GNU (?:General|Lesser) Public License|Licensed under\b|Permission is hereby granted\b))/i.test(
-        content(c),
-      ));
+    (c.pos < firstCode && isLicenseComment(content(c)));
   const ownLine = (c: ts.CommentRange) =>
     text.slice(text.lastIndexOf("\n", c.pos - 1) + 1, c.pos).trim() === "";
   const groups: ts.CommentRange[] = [];
-  for (const c of comments) {
+  for (const c of ranges) {
     const last = groups.at(-1);
     if (
       last &&
@@ -130,19 +154,40 @@ export function checkComments(
       last.end = c.end;
     else groups.push({ ...c });
   }
-  comments = groups;
+  const comments = groups;
   const isTest =
     file.split("/").includes("tests") && !/^tests\/(?:checks|dev)\//.test(file);
+  const kept = comments.filter((c) => !exempt(c));
+  if (kept.length === 0) return [];
   const attached = new Map<number, number>();
-  const bodies = nodes.flatMap((node) =>
-    ts.isBlock(node)
-      ? [node]
-      : ts.isFunctionLike(node) && "body" in node && node.body
-        ? [node.body as ts.Node]
-        : [],
-  );
+  const bodyRanges: { start: number; end: number }[] = [];
+  for (const node of nodes) {
+    if (node.end <= (bodyRanges.at(-1)?.end ?? 0)) continue;
+    if (
+      ts.isBlock(node) ||
+      (node.parent &&
+        ts.isFunctionLike(node.parent) &&
+        "body" in node.parent &&
+        node.parent.body === node)
+    )
+      bodyRanges.push({ start: node.getStart(source), end: node.end });
+  }
   const inBody = (c: ts.CommentRange) =>
-    bodies.some((body) => c.pos >= body.getStart(source) && c.end <= body.end);
+    bodyRanges.some(({ start, end }) => c.pos >= start && c.end <= end);
+  const firstAtLeast = (
+    list: ts.CommentRange[],
+    value: number,
+    key: (c: ts.CommentRange) => number,
+  ) => {
+    let low = 0;
+    let high = list.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (key(list[mid]!) < value) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
   const singleLineDocTarget = (node: ts.Node) =>
     (ts.isVariableStatement(node) &&
       (ts.isSourceFile(node.parent) || ts.isModuleBlock(node.parent))) ||
@@ -170,22 +215,22 @@ export function checkComments(
         : undefined;
     if (limit === undefined) continue;
     const start = node.getStart(source);
-    const preceding = comments.filter((c) => c.end <= start && !exempt(c));
-    const c = preceding.at(-1);
+    const c = kept[firstAtLeast(kept, start + 1, (c) => c.end) - 1];
     const gap = c ? text.slice(c.end, start) : "";
     const direct = c && /^\s*$/.test(gap) && line(start) === line(c.end) + 1;
     const leading = direct && c && ownLine(c);
     if (leading) attached.set(c.pos, limit);
     if (!singleLineDocTarget(node)) continue;
-    const trailing = comments.find(
-      (comment) =>
-        comment.kind === ts.SyntaxKind.SingleLineCommentTrivia &&
-        comment.pos >= node.end &&
-        line(comment.pos) === line(node.end) &&
-        /^[ \t]*,?[ \t]*$/.test(text.slice(node.end, comment.pos)) &&
-        !exempt(comment) &&
-        !inBody(comment),
-    );
+    const next = comments[firstAtLeast(comments, node.end, (c) => c.pos)];
+    const trailing =
+      next &&
+      next.kind === ts.SyntaxKind.SingleLineCommentTrivia &&
+      line(next.pos) === line(node.end) &&
+      /^[ \t]*,?[ \t]*$/.test(text.slice(node.end, next.pos)) &&
+      !exempt(next) &&
+      !inBody(next)
+        ? next
+        : undefined;
     if (trailing) {
       attached.set(trailing.pos, 1);
       if (leading)
@@ -207,13 +252,12 @@ export function checkComments(
       const isHeader =
         !doc && !header && text.slice(headerStart, c.pos).trim() === "";
       if (isHeader) header = true;
-      const allowed =
-        doc || isHeader || (body && /^(?:Invariant:|Spec:)/.test(content(c)));
+      const allowed = doc || isHeader || body;
       if (!allowed)
         add(
           c.pos,
           "unexpected-comment",
-          "comment is not an allowed doc, header, invariant or spec",
+          "comment is not a doc, header or body comment",
         );
       const limit = doc ?? 4;
       if (allowed && line(c.end) - line(c.pos) + 1 > limit)
@@ -223,20 +267,13 @@ export function checkComments(
           `comment exceeds ${limit} line${limit === 1 ? "" : "s"}`,
         );
     }
-    let pos = c.pos;
-    for (const part of raw(c).replace(/\r$/, "").split(/\r?\n/)) {
-      const column = source.getLineAndCharacterOfPosition(pos).character;
-      if (column + part.length > width)
-        add(pos, "comment-width", `comment line exceeds print width ${width}`);
-      pos += part.length + (text[pos + part.length] === "\r" ? 2 : 1);
-    }
   }
   return violations.sort(
     (a, b) => a.line - b.line || a.rule.localeCompare(b.rule),
   );
 }
 
-export function report(violations: Violation[], summary = false): string {
+function report(violations: Violation[], summary = false): string {
   const lines = violations
     .slice(0, summary ? 50 : undefined)
     .map((v) => `${v.file}:${v.line} ${v.rule} ${v.reason}`);
@@ -259,16 +296,18 @@ export function report(violations: Violation[], summary = false): string {
 
 if (import.meta.main) {
   if (process.argv.includes("--help")) {
-    console.log(`Usage: bun tests/checks/comment_check.ts [--strict | --strict-python] [--summary]
-Check tracked JS/TS and Python files; Python fixtures are included.
-Python permits one module docstring of at most 8 physical lines and function/class
-docstrings of at most 2. Eight lines allow a purpose and a few safety rules.
-Python # comments must state Invariant: or Spec:; tool/license pragmas are exempt.
-Comment lines use the file's Prettier print width (default 80), including indent.
---strict         Fail on any JS/TS or Python finding (tests/check.sh ts).
---strict-python  Fail only on Python findings.
+    console.log(`Usage: bun tests/checks/comment_check.ts [--strict] [--summary]
+Check tracked JS/TS files outside fixtures. Ordinary body comments need no
+label. Body comments, file headers and declaration docs may span up to four
+lines; data declaration docs must fit on one line. In tests only tags, tool
+directives and licenses are allowed.
+Source files in src/, web/, tools/ and scripts/ need a leading module comment.
+On a clean run, commit any shrink to the missing-header baseline.
+--strict         Fail on any finding (used by the static gate).
 --summary        Print at most 50 findings, retaining full counts.
-Without strict flags, findings only warn. Requires python3 for Python files.`);
+Without --strict, findings only warn.
+JS/TS results are cached in the checkout's git directory, keyed by this
+checker's source and each file's path and content.`);
     process.exit(0);
   }
   const tracked = Bun.spawnSync([
@@ -284,37 +323,90 @@ Without strict flags, findings only warn. Requires python3 for Python files.`);
     ":(glob,exclude)**/*.lock",
   ]);
   if (tracked.exitCode !== 0) throw new Error(tracked.stderr.toString());
-  const violations: Violation[] = [];
-  const python = [];
-  for (const file of tracked.stdout.toString().split("\0").filter(Boolean)) {
-    if (lstatSync(file).isSymbolicLink()) continue;
-    const isPython = file.endsWith(".py");
-    if (
-      !isPython &&
-      (!/\.[cm]?[jt]sx?$/i.test(file) || file.split("/").includes("fixtures"))
-    )
-      continue;
-    const width = (await resolveConfig(file))?.printWidth ?? 80;
-    const text = readFileSync(file, "utf8");
-    if (isPython) python.push({ file, text, width });
-    else violations.push(...checkComments(file, text, width));
-  }
-  if (python.length) {
-    const result = Bun.spawnSync(
-      [
-        "python3",
-        new URL("./python_comment_check.py", import.meta.url).pathname,
-      ],
-      { stdin: Buffer.from(JSON.stringify(python)) },
+  const files = tracked.stdout
+    .toString()
+    .split("\0")
+    .filter(
+      (file) =>
+        (checksComments(file) || checksHeader(file)) &&
+        !lstatSync(file).isSymbolicLink(),
     );
-    if (result.exitCode !== 0) throw new Error(result.stderr.toString());
-    violations.push(...(JSON.parse(result.stdout.toString()) as Violation[]));
+  const cachePath = Bun.spawnSync([
+    "git",
+    "rev-parse",
+    "--git-path",
+    "recurse-comment-check.json",
+  ])
+    .stdout.toString()
+    .trim();
+  const version = Bun.hash(
+    [
+      readFileSync(import.meta.path, "utf8"),
+      readFileSync(new URL("./ts_comments.ts", import.meta.url), "utf8"),
+      readFileSync(
+        new URL("../../tools/code_map_headers.ts", import.meta.url),
+        "utf8",
+      ),
+      readFileSync(
+        new URL("../../src/skill_context.ts", import.meta.url),
+        "utf8",
+      ),
+      ts.version,
+    ].join("\0"),
+  ).toString(36);
+  let cached: Record<string, Violation[]> = {};
+  try {
+    cached = JSON.parse(readFileSync(cachePath, "utf8"));
+  } catch {}
+  const results: Record<string, Violation[]> = {};
+  const violations: Violation[] = [];
+  const baselined = new Set<string>(
+    existsSync(HEADER_BASELINE)
+      ? JSON.parse(readFileSync(HEADER_BASELINE, "utf8"))
+      : [],
+  );
+  const missing: string[] = [];
+  for (const file of files) {
+    const bytes = readFileSync(file);
+    if (
+      checksHeader(file) &&
+      !sourceHeader(file, bytes.toString("utf8", 0, HEADER_BYTES))
+    ) {
+      missing.push(file);
+      if (!baselined.has(file))
+        violations.push({
+          file,
+          line: 1,
+          rule: "missing-header",
+          reason: "add a leading comment describing this file's job",
+        });
+    }
+    if (!checksComments(file)) continue;
+    const text = bytes.toString("utf8");
+    const key = `${version}:${Bun.hash(`${file}\0${text}`).toString(36)}`;
+    const hit = cached[key];
+    results[key] =
+      Array.isArray(hit) &&
+      hit.every(
+        (v) =>
+          v?.file === file &&
+          Number.isInteger(v.line) &&
+          typeof v.rule === "string" &&
+          typeof v.reason === "string",
+      )
+        ? hit
+        : checkComments(file, text);
+    violations.push(...results[key]);
+  }
+  try {
+    writeFileSync(`${cachePath}.${process.pid}`, JSON.stringify(results));
+    renameSync(`${cachePath}.${process.pid}`, cachePath);
+  } catch {}
+  if (!violations.length && missing.length < baselined.size) {
+    writeFileSync(HEADER_BASELINE, `${JSON.stringify(missing, null, 2)}\n`);
+    console.log(`Shrank ${HEADER_BASELINE}; commit the updated baseline.`);
   }
   console.log(report(violations, process.argv.includes("--summary")));
-  if (
-    (process.argv.includes("--strict") && violations.length) ||
-    (process.argv.includes("--strict-python") &&
-      violations.some((violation) => violation.file.endsWith(".py")))
-  )
+  if (process.argv.includes("--strict") && violations.length)
     process.exitCode = 1;
 }

@@ -1,31 +1,41 @@
 // Artifacts-pane content preview. This module owns turning a fetched artifact
 // revision into inert DOM: the URL-stripping static policy, Markdown with
-// math/mermaid/images, sandboxed HTML embeds, and image reveal.
+// math/mermaid/images, sandboxed HTML embeds and their saved-state bridge.
 import {
   artifactFileUrl,
   artifactImagePreviewTarget,
   artifactPageUrl,
+  artifactRelativePath,
+  isMarkdownPath,
 } from "./model.js";
-import { nextArtifactFrameDescriptionId } from "./embed.js";
+import {
+  ARTIFACT_APP_ALLOW,
+  ARTIFACT_APP_SANDBOX,
+} from "../../src/artifacts/index.js";
+import { nextArtifactFrameDescriptionId } from "../document-media/index.js";
 import {
   imagePlaceholder,
   revealArtifactImage,
   renderDocumentMarkdown,
 } from "../document-markdown.js";
+import { watchReview, type DocumentChanges } from "../document-review.js";
+import { registerInlineBoxFrame } from "../comments/box/index.js";
 import { setNotice } from "./artifact-detail.js";
+import { openArtifactFile } from "./file-links.js";
+import { artifactLinkUrl } from "../deep-link.js";
 import { invalidatePaneCache } from "../panes.js";
 import { watchPageErrors } from "./page-errors.js";
+import { attachAppState, reloadAppFrame } from "./app-state-bridge.js";
 import { cancelSelectionComment } from "./selection-comments.js";
 import type { ArtifactInfo } from "./model.js";
-import type { ArtifactEl } from "./artifact-state.js";
+import { artifactMount, type ArtifactEl } from "./artifact-state.js";
 
 window.addEventListener("recurse:theme-changed", () => {
   invalidatePaneCache("report");
-  // Spec: Theme changes reload pages, resetting app input/scroll/counters.
   for (const frame of document.querySelectorAll<HTMLIFrameElement>(
     "iframe.artifact-embed-page[src]",
   ))
-    frame.src = frame.src;
+    reloadAppFrame(frame);
 });
 
 function refreshUrl(pane: ArtifactEl, url: string): string {
@@ -45,6 +55,11 @@ function receiveArtifactHeight(event: MessageEvent): void {
       continue;
     }
     if (event.source !== frame.contentWindow) continue;
+    if (event.data?.recurseArtifactFill === true) {
+      frame.style.height = "";
+      frame.classList.add("artifact-embed-fill");
+      return;
+    }
     const height: unknown = event.data?.recurseArtifactHeight;
     // Invariant: Opaque-origin artifact code is untrusted, including its size
     // reports.
@@ -64,23 +79,38 @@ function appendLiveEmbed(
   body: HTMLElement,
   info: ArtifactInfo,
   pane: ArtifactEl,
+  signal: AbortSignal,
 ): void {
   // Invariant: The live preview is the app page the server built at publish:
   // its sandboxing CSP plus this iframe's sandbox give scripts an opaque origin
-  // and no session reach, so the page runs as built.
+  // and no session reach, so the page runs as built. Everything else (network,
+  // popups, fullscreen, forms) is open: published apps are trusted.
   const frame = document.createElement("iframe");
   const description = document.createElement("p");
   description.className = "sr-only";
   description.id = nextArtifactFrameDescriptionId();
-  description.textContent = `Live offline preview for ${info.title}. Download original is available above.`;
+  description.textContent = `Live preview for ${info.title}. Download original is available above.`;
   frame.className = "report-embed artifact-embed artifact-embed-page";
-  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("sandbox", ARTIFACT_APP_SANDBOX);
+  frame.allow = ARTIFACT_APP_ALLOW;
   frame.title = `${info.title} live preview`;
   frame.setAttribute("aria-describedby", description.id);
-  frame.src = refreshUrl(
-    pane,
-    artifactPageUrl(pane._rs.agentId || "", info.id, pane._rs.selectedVersion),
-  );
+  const agent = pane._rs.agentId!;
+  const version = pane._rs.selectedVersion;
+  frame.src =
+    refreshUrl(pane, artifactPageUrl(agent, info.id, version)) +
+    attachAppState(
+      frame,
+      agent,
+      info.id,
+      signal,
+      () =>
+        artifactMount.current === pane &&
+        !pane._rs.awaitingHistory &&
+        pane._rs.agentId === agent &&
+        pane._rs.selId === info.id &&
+        pane._rs.selectedVersion === version,
+    );
   const errors = document.createElement("div");
   errors.className = "artifact-errors";
   errors.setAttribute("aria-live", "polite");
@@ -108,29 +138,71 @@ export async function renderContent(
   pane: ArtifactEl,
   info: ArtifactInfo,
   content: string | null,
+  changes: { changes: DocumentChanges; previous: string } | null = null,
 ): Promise<boolean> {
-  cancelSelectionComment();
-  pane._rs.imageAbort?.abort();
+  cancelSelectionComment(pane);
+  pane._rs.contentAbort?.abort();
   const controller = new AbortController();
-  pane._rs.imageAbort = controller;
+  pane._rs.contentAbort = controller;
   const body = pane.querySelector<HTMLElement>(".report-doc")!;
   body.innerHTML = "";
+  pane._rs.changes = changes?.changes ?? null;
+  watchReview(body, pane._rs.changes);
   if (info.format === "markdown") {
+    const agent = pane._rs.agentId!,
+      version = pane._rs.selectedVersion;
+    const entry = info.entry || info.filename;
+    const documentPath = pane._rs.selectedPage || entry;
     renderDocumentMarkdown(body, content || "", {
       title: info.title,
       signal: controller.signal,
-      resolveRelative: (path, image) => {
-        const url = artifactFileUrl(
-          pane._rs.agentId!,
-          info.id,
-          path,
-          pane._rs.selectedVersion,
+      agentId: pane._rs.agentId!,
+      documentPath,
+      artifactId: info.id,
+      onImageFrame: registerInlineBoxFrame,
+      previous: changes?.previous,
+      openRelative: (path, fragment) => {
+        const sibling = artifactRelativePath(documentPath, path);
+        return (
+          !!version &&
+          !!sibling &&
+          openArtifactFile(
+            {
+              agent,
+              artifact: info.id,
+              version,
+              owner: info.owner_agent_id,
+              path: sibling,
+            },
+            fragment,
+          )
         );
+      },
+      resolveRelative: (path, image, fragment) => {
+        const sibling = artifactRelativePath(documentPath, path);
+        if (!sibling) return null;
+        if (!image && isMarkdownPath(sibling)) {
+          let section: string | null = null;
+          try {
+            if (fragment) section = decodeURIComponent(fragment.slice(1));
+          } catch {}
+          return new URL(
+            artifactLinkUrl(
+              location.href,
+              agent,
+              info.id,
+              sibling === entry ? null : sibling,
+              section,
+              pane._rs.followCurrent ? null : version,
+            ),
+          ).hash;
+        }
+        const url = artifactFileUrl(agent, info.id, sibling, version);
         return image ? refreshUrl(pane, url) : url;
       },
     });
   } else if (info.format === "html") {
-    appendLiveEmbed(body, info, pane);
+    appendLiveEmbed(body, info, pane, controller.signal);
   } else if (info.format === "text" || info.format === "code") {
     const pre = document.createElement("pre");
     pre.className = "artifact-plain";

@@ -1,22 +1,25 @@
-// Settings provider auth uses Pi's auth.json lock/merge via pi_auth.worker.mjs.
-// This module reads launch selections and persists pending login PKCE state.
+// Settings auth uses Pi's lock/merge; owns launch selections and pending PKCE.
 // Credentials cross pipes/target env only, never argv/logs/extra files/errors.
-// Private writes start at 0600; token POST refuses redirects.
+// Writes start at 0600; token POST refuses redirects. External read-only
+// sign-ins supply status only, never worker auth paths.
 import { chmod, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { PI_PACKAGE_ROOT } from "../build_dir";
+import { ReadOnlyAuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
+import { slowSpan } from "../observability/slow-span";
 import type { ProcessHandle, ProcessLifecycle } from "../process_lifecycle";
-import { parsePythonJson, pyCompactJson } from "../utils/py_compact_json";
+import { parsePythonJson, pyCompactJson } from "../utils/python-json";
 import type { ProviderCredentialStore } from "./provider_store";
+import { readBoundedSettingsAuth } from "./codex_cli";
 
-export const AUTH_FILE_NAME = "auth.json";
+const AUTH_FILE_NAME = "auth.json";
 export const HTTP_TIMEOUT_MS = 30_000;
 // Browser User-Agent avoids token endpoints' Cloudflare bot refusal.
 export const USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
   "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
-export const WORKER_PATH = join(import.meta.dir, "..", "pi_auth.worker.mjs");
+const WORKER_PATH = join(import.meta.dir, "..", "pi_auth.worker.mjs");
 const AUTH_REFRESH_SKEW_MS = 5 * 60 * 1000;
 const AUTH_RESOLVE_TIMEOUT_MS = 75_000;
 const WORKER_ENV_STRIP = [
@@ -27,6 +30,7 @@ const WORKER_ENV_STRIP = [
   "ANTHROPIC_API_KEY",
   "OPENAI_API_KEY",
   "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
 ];
 
 type Json = Record<string, unknown>;
@@ -48,7 +52,7 @@ export class HttpStatusError extends Error {
   }
 }
 
-export interface OAuthStoreOptions {
+interface OAuthStoreOptions {
   /** coding_backend pi_agent_dir(): prepared, not necessarily created. */
   piAgentDir: () => Promise<string>;
   /** The server's ambient environment. */
@@ -63,7 +67,7 @@ export interface OAuthStoreOptions {
   pid?: number;
 }
 
-export interface NativeRequestOptions {
+interface NativeRequestOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   /** Largest accepted response line; the default suits credential replies. */
@@ -129,7 +133,9 @@ export class OAuthStore implements ProviderCredentialStore {
   async storedApiKey(provider: string): Promise<[boolean, string | null]> {
     let data: unknown;
     try {
-      data = await readJsonText(join(await this.agentDir(), AUTH_FILE_NAME));
+      data = this.options.ambient.RECURSE_READ_ONLY_SIGN_INS
+        ? await this.readAuth()
+        : await readJsonText(join(await this.agentDir(), AUTH_FILE_NAME));
     } catch (error) {
       if (errno(error) === "ENOENT") return [false, null];
       return [true, null];
@@ -145,6 +151,32 @@ export class OAuthStore implements ProviderCredentialStore {
     )
       return [true, credential.key];
     return [true, null];
+  }
+
+  /** Stored provider sign-ins, without refreshing or returning credentials. */
+  async storedModelProviders() {
+    const signIns = new Map<string, "api_key" | "oauth">();
+    const auth = await this.readAuth().catch(() => ({}));
+    for (const [provider, credential] of Object.entries(auth)) {
+      if (!isRecord(credential)) continue;
+      if (
+        credential.type === "api_key" &&
+        typeof credential.key === "string" &&
+        credential.key.trim() &&
+        !credential.key.trimStart().startsWith("!")
+      )
+        signIns.set(provider, "api_key");
+      if (
+        credential.type === "oauth" &&
+        typeof credential.access === "string" &&
+        credential.access &&
+        typeof credential.refresh === "string" &&
+        credential.refresh &&
+        typeof credential.expires === "number"
+      )
+        signIns.set(provider, "oauth");
+    }
+    return signIns;
   }
 
   packageRoot(): string {
@@ -244,7 +276,9 @@ export class OAuthStore implements ProviderCredentialStore {
         throw new Error("Pi authentication worker protocol failed");
       let result: unknown;
       try {
-        result = parsePythonJson(DECODE.decode(stdout));
+        result = slowSpan("pi_reply_decode", undefined, () =>
+          parsePythonJson(DECODE.decode(stdout)),
+        );
       } catch {
         throw new Error("Pi authentication worker protocol failed");
       }
@@ -333,13 +367,12 @@ export class OAuthStore implements ProviderCredentialStore {
   async replaceCredentials(
     provider: string,
     credential: Json,
-    opts: { remove?: string[]; onlyIfMissing?: boolean } = {},
+    opts: { onlyIfMissing?: boolean } = {},
   ): Promise<boolean> {
     const result = await this.nativeRequest({
       action: "replace",
       provider,
       credential,
-      remove: [...(opts.remove ?? [])],
       only_if_missing: opts.onlyIfMissing ?? false,
       custom_providers: this.customProviderIds(),
     });
@@ -372,6 +405,22 @@ export class OAuthStore implements ProviderCredentialStore {
   }
 
   async readAuth(): Promise<Json> {
+    const source = this.options.ambient.RECURSE_READ_ONLY_SIGN_INS;
+    if (source) {
+      try {
+        const store = new ReadOnlyAuthStorage(source);
+        return Object.fromEntries(
+          await Promise.all(
+            (await store.list()).map(async ({ providerId }) => [
+              providerId,
+              await store.read(providerId),
+            ]),
+          ),
+        );
+      } catch {
+        throw new Error("Cannot read the read-only sign-ins");
+      }
+    }
     try {
       const data = await readJsonText(
         join(await this.agentDir(), AUTH_FILE_NAME),
@@ -380,6 +429,13 @@ export class OAuthStore implements ProviderCredentialStore {
     } catch {
       return {};
     }
+  }
+
+  /** Bound sign-in status reads; only a missing file means no saved choices. */
+  async readBoundedAuth(): Promise<Json | null> {
+    return readBoundedSettingsAuth(
+      join(await this.options.piAgentDir(), AUTH_FILE_NAME),
+    );
   }
 
   async writePending(name: string, payload: Json): Promise<void> {
@@ -438,7 +494,8 @@ function splitlinesCount(data: Uint8Array): number {
 }
 
 // Post OAuth form fields and parse JSON. 429 carries HttpStatusError for the
-// local-exchange fallback; other HTTP errors retain status/body.
+// local-exchange fallback; other HTTP errors keep the status and only the
+// standard OAuth error fields, because the reply body may echo credentials.
 export async function postForm(
   url: string,
   body: Record<string, string>,
@@ -458,13 +515,20 @@ export async function postForm(
   const raw = new Uint8Array(await response.arrayBuffer());
   if (response.status < 200 || response.status >= 300) {
     if (response.status === 429) throw new HttpStatusError(429);
-    let detail = "";
+    let reply: unknown = null;
     try {
-      detail = [...DECODE.decode(raw)].slice(0, 300).join("");
+      reply = JSON.parse(DECODE.decode(raw));
     } catch {
-      detail = "";
+      reply = null;
     }
-    throw new Error(`token exchange failed (${response.status}): ${detail}`);
+    const detail = ["error", "error_description"]
+      .map((key) => (reply as Json | null)?.[key])
+      .filter((value): value is string => typeof value === "string" && !!value)
+      .map((value) => [...value].slice(0, 200).join(""))
+      .join(": ");
+    throw new Error(
+      `token exchange failed (${response.status})${detail ? `: ${detail}` : ""}`,
+    );
   }
   return parsePythonJson(DECODE.decode(raw)) as Json;
 }
@@ -600,7 +664,7 @@ export function pyUrlencode(fields: Record<string, string>): string {
 const NON_PRINTABLE = /[\p{C}\p{Z}]/u;
 
 /** repr() of a Python str. */
-export function pyStrRepr(value: string): string {
+function pyStrRepr(value: string): string {
   const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
   let out = quote;
   for (const ch of value) {
@@ -645,6 +709,6 @@ function pyNumber(value: number): string {
 }
 
 /** str() of a JSON value (strings unquoted, containers as repr). */
-export function pyStr(value: unknown): string {
+function pyStr(value: unknown): string {
   return typeof value === "string" ? value : pyRepr(value);
 }

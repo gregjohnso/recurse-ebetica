@@ -8,7 +8,8 @@ import {
   postFixture,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
+} from "./harness";
+import { gotoRoot } from "./app_page";
 
 const lines = (n: number, changed: Record<number, string> = {}): string[] =>
   Array.from({ length: n }, (_, i) => changed[i + 1] ?? `line ${i + 1} body`);
@@ -106,10 +107,112 @@ async function openChanges(page: Page, base: string, mobile: boolean) {
   return { pane, seen };
 }
 
+async function test_changes_opens_small_files_and_fetches_each_patch(
+  browser: any,
+  base: string,
+) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  const page = await context.newPage();
+  const errors = captureErrors(page);
+  const calls: string[] = [];
+  const diff = {
+    available: true,
+    base: "origin/main",
+    version: "v1",
+    files: [
+      { path: "one.txt", additions: 1, deletions: 1, status: "modified" },
+      { path: "two.txt", additions: 1, deletions: 1, status: "modified" },
+    ],
+    truncated: false,
+    untracked: [],
+    currentPr: null,
+  };
+  await page.route(`${base}api/conversations/main/diff**`, (route: any) =>
+    route.fulfill({ json: diff }),
+  );
+  await page.route(
+    `${base}api/conversations/main/diff/files**`,
+    (route: any) => {
+      calls.push(route.request().url());
+      const path = new URL(route.request().url()).searchParams.get("path");
+      const patch =
+        path === "one.txt"
+          ? "diff --git a/one.txt b/one.txt\nindex 111..222 100644\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-one\n+one\n"
+          : "diff --git a/two.txt b/two.txt\nindex 333..444 100644\n--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-two\n+two\n";
+      return route.fulfill({ json: { available: true, path, patch } });
+    },
+  );
+  await gotoRoot(page, base);
+  await page.locator(".agent").first().waitFor();
+  await page
+    .locator('#pane-rail button[aria-label="Changes"]')
+    .waitFor({ timeout: 15000 });
+  await page.locator('#pane-rail button[aria-label="Changes"]').click();
+  await page.locator(".diff-file").first().waitFor();
+  expect(await page.locator(".diff-file").count()).toBe(2);
+  const first = page.locator(".diff-file").first();
+  await first.locator(".diff-file-toggle").waitFor();
+  expect(calls).toHaveLength(2);
+  expect(errors).toEqual([]);
+  await context.close();
+}
+async function test_changes_marks_a_truncated_summary(
+  browser: any,
+  base: string,
+) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  const page = await context.newPage();
+  const errors = captureErrors(page);
+  const calls: string[] = [];
+  const diff = {
+    available: true,
+    base: "origin/main",
+    version: "v1",
+    files: [
+      { path: "one.txt", additions: 1, deletions: 1, status: "modified" },
+    ],
+    moreFiles: 1,
+    truncated: true,
+    untracked: [],
+    currentPr: null,
+  };
+  await page.route(`${base}api/conversations/main/diff**`, (route: any) =>
+    route.fulfill({ json: diff }),
+  );
+  await page.route(
+    `${base}api/conversations/main/diff/files**`,
+    (route: any) => {
+      calls.push(route.request().url());
+      return route.abort();
+    },
+  );
+  await gotoRoot(page, base);
+  await page.locator(".agent").first().waitFor();
+  await page
+    .locator('#pane-rail button[aria-label="Changes"]')
+    .waitFor({ timeout: 15000 });
+  await page.locator('#pane-rail button[aria-label="Changes"]').click();
+  await page.locator(".diff-file").first().waitFor();
+  expect(calls).toEqual([]);
+  expect(await page.locator(".diff-group-count").first().textContent()).toBe(
+    "1+",
+  );
+  expect(await page.locator(".diff-trunc").count()).toBeGreaterThanOrEqual(1);
+  expect(errors).toEqual([]);
+  await context.close();
+}
+
 export const tests: BrowserTest[] = [
+  test_changes_opens_small_files_and_fetches_each_patch,
+  test_changes_marks_a_truncated_summary,
   async function test_changes_expand_desktop(browser, base) {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
+      permissions: ["clipboard-read", "clipboard-write"],
     });
     const page = await context.newPage();
     const errors = captureErrors(page);
@@ -162,6 +265,88 @@ export const tests: BrowserTest[] = [
     expect(await pane.locator(".diff-row.add").count()).toBeGreaterThanOrEqual(
       2,
     );
+    await pane.getByLabel("Changes options", { exact: true }).focus();
+    await page.keyboard.press("Enter");
+    expect(await pane.locator(".pane-powerbar-overflow[open]").count()).toBe(0);
+    await pane.locator(".diff-list").focus();
+    const cursor = pane.locator(".pane-item-cursor");
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    expect(await cursor.textContent()).toContain("src/big.txt");
+    await page.keyboard.press("h");
+    expect(
+      await big.locator(".diff-file-toggle").getAttribute("aria-expanded"),
+    ).toBe("false");
+    await page.keyboard.press("Enter");
+    expect(
+      await big.locator(".diff-file-toggle").getAttribute("aria-expanded"),
+    ).toBe("true");
+    await page.keyboard.press("j");
+    expect(await cursor.textContent()).toContain("src/small.txt");
+    await page.keyboard.press("h");
+    await page.keyboard.press("l");
+    expect(
+      await pane
+        .locator(".diff-file", { hasText: "src/small.txt" })
+        .locator(".diff-file-toggle")
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    await page.keyboard.press("k");
+    expect(await cursor.textContent()).toContain("src/big.txt");
+    await page.keyboard.press("]");
+    expect(await cursor.textContent()).toContain("src/small.txt");
+    await page.keyboard.press("[");
+    expect(await cursor.textContent()).toContain("src/big.txt");
+    await page.keyboard.press("y");
+    await pane.getByText("Path copied.", { exact: true }).waitFor();
+    expect(
+      await page.evaluate(() =>
+        (globalThis as any).navigator.clipboard.readText(),
+      ),
+    ).toBe("src/big.txt");
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    await page.keyboard.press("d");
+    await page.waitForFunction(
+      () =>
+        (globalThis as any).document.querySelector(".diff-list").scrollTop > 0,
+    );
+    const down = await pane
+      .locator(".diff-list")
+      .evaluate((list) => list.scrollTop);
+    await page.keyboard.press("u");
+    await page.waitForFunction(
+      (down) =>
+        (globalThis as any).document.querySelector(".diff-list").scrollTop <
+        down,
+      down,
+    );
+    await page.keyboard.press("Shift+G");
+    expect(await cursor.textContent()).toContain("src/small.txt");
+    await page.keyboard.press("/");
+    const filter = pane.getByRole("searchbox", { name: "Filter files" });
+    await filter.fill("small");
+    expect(await pane.locator(".diff-file:visible").count()).toBe(1);
+    await page.keyboard.type("j");
+    expect(await filter.inputValue()).toBe("smallj");
+    await pane.getByText("No matching files.", { exact: true }).waitFor();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() =>
+      (globalThis as any).document.activeElement?.matches(".agent"),
+    );
+    expect(await pane.isVisible()).toBe(true);
+    await page
+      .locator('#dock .dv-tab[data-dock-panel="diff"] .dock-tab-icon')
+      .click();
+    await page.keyboard.press("g");
+    await page.keyboard.press("g");
+    expect(await cursor.textContent()).toContain("src/small.txt");
+    const dir = process.env.RECURSE_SCREENSHOT_DIR;
+    if (dir) {
+      await mkdir(dir, { recursive: true });
+      await page.screenshot({ path: `${dir}/1280-changes-navigation.png` });
+    }
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -182,12 +367,20 @@ export const tests: BrowserTest[] = [
       .getByRole("button", { name: "Show the 1 line above", exact: true })
       .tap();
     await small.getByText("line 1 body").waitFor({ timeout: 15000 });
+    expect(
+      await pane.getByRole("searchbox", { name: "Filter files" }).isVisible(),
+    ).toBe(false);
+    const dir = process.env.RECURSE_SCREENSHOT_DIR;
+    if (dir) {
+      await mkdir(dir, { recursive: true });
+      await page.screenshot({ path: `${dir}/390-changes-navigation.png` });
+    }
     expect(errors).toEqual([]);
     await context.close();
   },
 ];
 
-export const highlightingTests: BrowserTest[] = [1280, 412].map(
+const highlightingTests: BrowserTest[] = [1280, 412].map(
   (width) =>
     // Regression: #2380 patch-only syntax state must not cross hidden file lines. (also #2457 a note in the code wraps inside the visible patch.)
     async function test_changes_hidden_python(browser, base) {
@@ -203,6 +396,7 @@ export const highlightingTests: BrowserTest[] = [1280, 412].map(
         data: { theme: "Solarized Dark" },
       });
       expect(theme.status()).toBe(200);
+      let fullContents = false;
       await page.route(`**/api/conversations/${demo}/diff*`, (route) =>
         route.fulfill({
           json: {
@@ -215,11 +409,12 @@ export const highlightingTests: BrowserTest[] = [1280, 412].map(
                 status: "modified",
               },
             ],
-            target: { kind: "pr", id: "python-pr", number: 42 },
+            target: fullContents
+              ? { kind: "worktree", id: "worktree" }
+              : { kind: "pr", id: "python-pr", number: 42 },
           },
         }),
       );
-      let fullContents = false;
       await page.route(`**/api/conversations/${demo}/diff/files*`, (route) =>
         route.fulfill({
           json: {

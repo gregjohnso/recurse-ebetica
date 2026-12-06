@@ -1,34 +1,95 @@
-/* Desktop dock (dockview). dockview's stylesheet supplies tabs, groups,
-   sashes and drop overlays; this maps its variables to our tokens so each
-   window is a card like the chat's (background, --content-radius corners,
-   ring) with --content-inset gutters of shell background between cards. A
-   card's tab strip sits inside its top edge, a darker tone than the content;
-   the visible tab is the content's colour and flows into it. */
-#panes.docked { flex-direction: column; z-index: var(--z-raised); }
-/* Card themes leave a --content-inset gutter of shell colour between windows;
-   flat themes (inset 0) keep dockview's 1px --pane-border separator. */
-#panes { --dock-gutter: var(--content-inset); }
-#dock .dv-split-view-container.dv-horizontal > .dv-view-container
+/* Desktop windows: Greg's tabs on flat, gapless windows split by 1px lines.
+   Loaded with dockview's CSS only on desktop; phones keep their pane overlay. */
+#panes.docked {
+  flex-direction: column;
+  z-index: var(--z-raised);
+  --dock-tab-radius: 8px;
+  --dock-tab-gap: 4px;
+  --dock-gutter: var(--content-inset);
+}
+#dock
+  .dv-split-view-container.dv-horizontal
+  > .dv-view-container
   > .dv-view:not(:first-child)::before {
-  width: max(0px, 1px - var(--content-inset)); }
-#dock .dv-split-view-container.dv-vertical > .dv-view-container
+  width: max(0px, 1px - var(--content-inset));
+}
+#dock
+  .dv-split-view-container.dv-vertical
+  > .dv-view-container
   > .dv-view:not(:first-child)::before {
-  height: max(0px, 1px - var(--content-inset)); }
-#panes.docked.on { margin: calc(var(--content-inset) / 2); }
-/* Each window keeps half a gutter around it, inside its slot, so sizes and
-   sashes stay dockview's own. */
-#dock .dv-view:has(> .dv-groupview) { box-sizing: border-box;
-  padding: calc(var(--dock-gutter) / 2); }
-#panes.docked > .resize-grip { display: none; }
-#dock { flex: 1; min-height: 0; min-width: 0; }
-#dock .dv-dockview { background: transparent; }
-/* A drag-selection stays inside window content: the frame, tabs and gutters
-   are never selected (Safari paints selected gutters as solid strips). */
-#dock .dv-dockview { -webkit-user-select: none; user-select: none; }
-#dock .dv-content-container { -webkit-user-select: text; user-select: text; }
-#dock.dock-scoped :is(.dv-render-overlay, .dv-content-container, #conv-cwd):not(.dock-select-scope,
-    :has(.dock-select-scope)) {
-  -webkit-user-select: none; user-select: none; }
+  height: max(0px, 1px - var(--content-inset));
+}
+body #panes.docked.on {
+  display: flex;
+  margin: calc(var(--content-inset) / 2) 0 calc(var(--content-inset) / 2)
+    calc(var(--content-inset) / 2);
+}
+#dock .dv-view:has(> .dv-groupview) {
+  box-sizing: border-box;
+  padding: calc(var(--dock-gutter) / 2);
+}
+#panes.docked > .resize-grip {
+  display: none;
+}
+#agent-finder.dock-finder,
+#pane-finder.dock-finder {
+  position: fixed;
+  top: 32dvh;
+  max-height: min(390px, calc(68dvh - var(--space-5)));
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  width: min(480px, calc(100vw - 2 * var(--space-5)));
+  transform: translateX(-50%);
+}
+@media (min-width: 701px) {
+  #sidebar :is(.tree-section-title, .tree-section-count) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  #dock .dv-tabs-and-actions-container,
+  #dock .dv-tabs-and-actions-container *,
+  #dock .dv-sash,
+  #pane-rail button,
+  #pane-rail button * {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  body.dock-selection-scoped
+    :is(.dock-panel, #sidebar):not(.dock-selection-scope),
+  body.dock-selection-scoped
+    :is(.dock-panel, #sidebar):not(.dock-selection-scope)
+    * {
+    -webkit-user-select: none !important;
+    user-select: none !important;
+  }
+  body.dock-selection-scoped
+    :is(.dock-panel, #sidebar):not(.dock-selection-scope)
+    :is(input, textarea, [contenteditable], [contenteditable] *) {
+    -webkit-user-select: text !important;
+    user-select: text !important;
+  }
+}
+#dock {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+#dock .dv-dockview {
+  background: transparent;
+}
+/* Tab drag previews follow the pointer in 40ms (none with reduced motion). */
+#dock :is(.dv-drop-target-container, .dv-drop-target) {
+  --dv-transition-duration: calc(var(--motion-fast) / 3);
+}
+/* Each divider keeps dockview's wide drag area and highlights as an accent
+   line over the 1px separator between the windows. */
+#dock .dv-sash.dv-disabled {
+  display: none;
+}
+#dock .dv-sash::after {
+  display: none;
+}
 #dock .dockview-theme-abyss-spaced {
   background-color: transparent;
   color-scheme: inherit;
@@ -36,127 +97,437 @@
   --dv-border-radius: var(--content-radius);
   --dv-spacing-padding: 0px;
   --dv-group-view-background-color: var(--bg);
-  --dock-strip: light-dark(var(--panel), color-mix(in srgb, var(--bg) 80%, var(--shadow)));
+  --dock-strip: light-dark(
+    var(--panel),
+    color-mix(in srgb, var(--bg) 80%, var(--shadow))
+  );
   --dv-tabs-and-actions-container-background-color: var(--bg);
-  --dv-tabs-and-actions-container-height: var(--row-height);
-  --dv-tabs-and-actions-container-font-size: 13px;
-  --dv-tab-font-size: 13px;
+  --dv-tabs-and-actions-container-height: calc(
+    var(--row-height) + var(--space-2)
+  );
+  --dv-tabs-and-actions-container-font-size: 0.84375rem;
+  --dv-tab-font-size: 0.84375rem;
   --dv-tab-margin: 0;
   --dv-tab-border-radius: 0px;
   --dv-scrollbar-background-color: var(--scrollbar);
-  --dock-tab: color-mix(in srgb, var(--text) 6%, transparent);
-  --dock-tab-shown: color-mix(in srgb, var(--text) 15%, transparent);
+  --dock-tab: color-mix(in srgb, var(--text) 5%, transparent);
+  --dock-tab-shown: var(--row-selected-inactive);
   --dv-activegroup-visiblepanel-tab-background-color: var(--dock-tab-shown);
   --dv-activegroup-hiddenpanel-tab-background-color: var(--dock-tab);
-  --dv-inactivegroup-visiblepanel-tab-background-color: var(--dock-tab-shown);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--dock-tab);
   --dv-inactivegroup-hiddenpanel-tab-background-color: var(--dock-tab);
-  --dv-activegroup-visiblepanel-tab-color: var(--text);
+  --dv-activegroup-visiblepanel-tab-color: var(--text-strong);
   --dv-activegroup-hiddenpanel-tab-color: var(--muted);
-  --dv-inactivegroup-visiblepanel-tab-color: color-mix(in srgb, var(--text) 65%, var(--muted));
+  --dv-inactivegroup-visiblepanel-tab-color: var(--muted);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--muted);
   --dv-tab-divider-color: transparent;
   --dv-separator-border: var(--pane-border);
   --dv-paneview-header-border-color: transparent;
-  --dv-paneview-active-outline-color: var(--accent);
-  --dv-drag-over-background-color: color-mix(in srgb, var(--accent) 12%, transparent);
-  --dv-drag-over-border-color: var(--accent-dim);
+  --dv-paneview-active-outline-color: transparent;
+  --dv-drag-over-background-color: color-mix(
+    in srgb,
+    var(--accent) 22%,
+    transparent
+  );
+  --dv-drag-over-border-color: var(--accent);
   --dv-edge-dock-indicator-color: var(--accent);
-  --dv-icon-hover-background-color: color-mix(in srgb, var(--text) 12%, transparent);
-  --dv-active-sash-color: var(--accent);
+  --dv-icon-hover-background-color: color-mix(
+    in srgb,
+    var(--text) 12%,
+    transparent
+  );
+  --dv-active-sash-color: transparent;
+  --dv-dnd-compass-color: var(--accent);
+  --dv-dnd-compass-cell-color: color-mix(
+    in srgb,
+    var(--accent) 25%,
+    transparent
+  );
+  --dv-dnd-compass-edge-cell-color: color-mix(
+    in srgb,
+    var(--accent) 12%,
+    transparent
+  );
+  --dv-dnd-compass-active-cell-color: color-mix(
+    in srgb,
+    var(--accent) 50%,
+    transparent
+  );
+  --dv-max-tab-rows: 1;
+  --dv-wrap-vertical-tab-height: auto;
+  --dv-pinned-sticky-left: 0px;
+  --dv-tab-group-color: var(--accent);
+  --dv-context-menu-background-color: var(--panel);
+  --dv-context-menu-color: var(--text);
+  --dv-smart-guides-color: var(--accent);
+  --dv-smart-guides-preview-color: color-mix(
+    in srgb,
+    var(--accent) 18%,
+    transparent
+  );
 }
-/* A divider highlights as a 1px line centred in its wider drag area, like
-   the agent list's resize line. */
-#dock .dv-sash:not(.disabled):is(:hover, :active) { background-color: transparent; }
-#dock .dv-sash::after { content: ""; position: absolute; inset: 0; margin: auto;
-  background: transparent; transition: background var(--motion-fast); }
-#dock .dv-horizontal > .dv-sash-container > .dv-sash::after { width: 1px; }
-#dock .dv-vertical > .dv-sash-container > .dv-sash::after { height: 1px; }
-#dock .dv-sash:not(.disabled):is(:hover, :active)::after { background: var(--accent); }
-body.pointer-held #dock .dv-sash:not(.disabled):hover::after { background: transparent; }
-/* Drop previews follow the pointer quickly. */
-#dock .dv-drop-target-container, #dock .dv-drop-target {
-  --dv-transition-duration: calc(var(--motion-fast) / 3); }
-#dock .dv-tab--reorder-before::after, #dock .dv-tab--reorder-after::after { width: 1px; }
-#dock .dv-groupview { overflow: hidden; background: var(--bg);
- box-shadow: var(--content-ring); }
-#dock .dv-content-container { background: var(--bg); }
-/* The tab strip's scrollbar shows only while the pointer is over it. */
-#dock .dv-scrollable:not(:hover) .dv-scrollbar { background-color: transparent; }
-/* Tabs, as in Notion: rounded pills on the window's colour, the visible one
-   brighter. Too many tabs scroll sideways. */
-#dock .dv-tabs-and-actions-container { padding: 0; }
-#dock .dv-tabs-overflow-dropdown-default, #dock .dv-tabs-overflow-dropdown-root { display: none; }
-#dock .dv-tabs-container { padding: 0 var(--space-2); }
-/* Spec: A transparent border insets each pill inside its full-height tab. */
-#dock .dv-tab { position: relative; height: var(--row-height); box-sizing: border-box;
-  border: solid transparent; border-width: var(--space-2) var(--space-1);
-  background-clip: padding-box; border-radius: var(--radius-lg);
-  padding: 0 var(--space-2) 0 var(--space-3); min-width: 80px; max-width: 220px;
-  font-weight: 400; transition: background-color var(--motion-fast); }
-#dock .dv-tab.dv-inactive-tab:hover {
-  background-color: color-mix(in srgb, var(--text) 10%, transparent); }
-#dock .dv-default-tab { gap: 0; min-width: 0; }
-#dock .dv-default-tab-content { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; padding: 0; margin: 0 var(--space-2); }
-/* A tab opened out of sight (an automatic open) shows in the accent until
-   it is first shown. */
-#dock .dv-tab.dock-new .dv-default-tab-content { color: var(--accent); font-weight: 600; }
-#dock .dock-tab-icon { display: inline-flex; flex: none; width: 16px; height: 16px;
-  align-items: center; justify-content: center; }
-#dock .dock-tab-icon svg { width: 16px; height: 16px; }
-#dock .dock-tab-icon:is([data-ext="md"], [data-ext="txt"]) { color: var(--context-prompt); }
-#dock .dock-tab-icon:is([data-ext="ts"], [data-ext="js"], [data-ext="py"], [data-ext="sh"]) { color: var(--context-call); }
-#dock .dock-tab-icon:is([data-ext="png"], [data-ext="jpg"], [data-ext="svg"], [data-ext="gif"]) { color: var(--context-message); }
-/* Close: a slim 9px hairline × in an 18px square, shown on hover or keyboard
-   focus (always on touch). */
-#dock .dv-default-tab-action { flex: none; position: relative; width: 18px; height: 18px;
-  padding: 0; box-sizing: border-box; border-radius: var(--radius-sm); color: var(--muted); }
-#dock .dv-default-tab-action svg { display: none; }
-#dock .dv-default-tab-action::before, #dock .dv-default-tab-action::after { content: "";
-  position: absolute; left: 50%; top: 50%; width: 9px; height: 1.25px;
-  background: currentColor; transform: translate(-50%, -50%) rotate(45deg); }
-#dock .dv-default-tab-action::after { transform: translate(-50%, -50%) rotate(-45deg); }
-#dock .dv-default-tab-action:hover { color: var(--text);
-  background: var(--dv-icon-hover-background-color); }
+#dock .dv-groupview {
+  overflow: hidden;
+  background: var(--bg);
+  border-radius: var(--content-radius);
+  box-shadow: var(--content-ring);
+  corner-shape: var(--corner-shape);
+}
+#dock .dv-content-container {
+  background: var(--bg);
+}
+#dock .dv-tabs-and-actions-container {
+  padding: 0;
+}
+#dock .dv-tabs-overflow-dropdown-default,
+#dock .dv-tabs-overflow-dropdown-root {
+  display: none;
+}
+#dock .dv-tabs-container {
+  min-width: 0;
+  overflow-y: hidden;
+  scrollbar-color: var(--border) transparent;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-2) 0;
+  align-items: center;
+  gap: var(--space-1);
+}
+#dock .dock-window-actions {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0 var(--space-2);
+}
+#dock .dock-window-actions:not(:has(> :not([hidden]))) {
+  display: none;
+}
+/* Touch pointers get a strip tall enough for whole 44 px square action
+   targets; without hover the rounded corners would only shrink them. */
+@media (pointer: coarse) {
+  #dock .dockview-theme-abyss-spaced {
+    --dv-tabs-and-actions-container-height: 44px;
+  }
+  #dock .dock-window-actions {
+    padding-top: 0;
+  }
+  #dock .dock-window-actions > button {
+    border-radius: 0;
+  }
+}
+#dock .dock-opening-hint {
+  color: var(--accent);
+  font-size: 0.6875rem;
+  padding: 0 var(--space-3);
+  white-space: nowrap;
+}
+#dock .dv-tab {
+  position: relative;
+  height: var(--row-height);
+  box-sizing: border-box;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  max-width: 220px;
+  overflow: hidden;
+  flex-shrink: 0;
+  font-weight: 400;
+  border-radius: var(--radius-md);
+  corner-shape: var(--corner-shape);
+}
+#dock .dv-tab.dv-inactive-tab:hover,
+#dock .dv-groupview.dv-inactive-group .dv-tab:hover {
+  background-color: color-mix(in srgb, var(--text) 10%, transparent);
+}
+body:has(#sidebar:focus-within)
+  #dock
+  .dv-groupview.dv-active-group
+  .dv-tab.dv-active-tab {
+  background-color: var(--dock-tab);
+  color: var(--muted);
+}
+#dock .dv-tab.dv-active-tab {
+  z-index: var(--z-raised);
+}
+#dock .dv-default-tab {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  gap: var(--space-2);
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0 calc(var(--space-4) - var(--space-1)) 0
+    calc(var(--space-3) - var(--space-1));
+}
+#dock #main {
+  margin: 0;
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+#dock .dv-default-tab-content {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1;
+  padding: 0;
+  margin: 0;
+}
+/* Squeezed strips show inactive tabs as their icon plus room for the close
+   button, which appears on hover. The icon side is wider so the tab's centre
+   stays on the icon: clicking a squeezed tab shows it rather than closing it. */
+#dock .dock-compact .dv-inactive-tab .dv-default-tab-content {
+  display: none;
+}
+#dock .dock-compact .dv-inactive-tab .dv-default-tab {
+  gap: 0;
+  padding: 0 calc(var(--space-1) / 2) 0 calc(var(--space-1) * 1.5);
+}
+#dock .dock-compact .dv-inactive-tab .dv-default-tab-action {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+#dock .dv-tab.dock-new :is(.dv-default-tab-content, .dock-tab-icon) {
+  color: var(--accent);
+  font-weight: 600;
+}
+#dock .dock-tab-icon {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+}
+#dock .dock-tab-icon:empty {
+  display: none;
+}
+#dock .dock-tab-icon svg {
+  width: 16px;
+  height: 16px;
+}
+#dock .dv-default-tab-action {
+  flex: none;
+  position: relative;
+  width: 16px;
+  height: 16px;
+  margin-left: calc(-1 * var(--space-2));
+  border: 0;
+  background: none;
+  padding: 0;
+  box-sizing: border-box;
+  border-radius: var(--space-2);
+  color: var(--muted);
+  cursor: pointer;
+}
+#dock .dv-default-tab-action::before,
+#dock .dv-default-tab-action::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 1.25px;
+  background: currentColor;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+#dock .dv-default-tab-action::after {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
 @media (hover: hover) {
-  #dock .dv-tab:not(:hover):not(:focus-within) .dv-default-tab-action { opacity: 0; }
+  #dock .dv-default-tab-action:hover {
+    color: var(--text);
+    background: var(--dv-icon-hover-background-color);
+  }
 }
-/* The chat fills its panel edge to edge; its frame is the dock's. */
-#dock #main { margin: 0; height: 100%; border-radius: 0; box-shadow: none; }
-.dock-parking { position: absolute; inset: 0; opacity: 0; pointer-events: none; overflow: hidden; }
-#dock .dock-panel { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-#dock .dock-panel > .pane-col { flex: 1; min-height: 0; border-radius: 0; box-shadow: none;
-  border-left: 0; background: var(--bg); }
-/* The tab names each pane, so its header keeps only its controls; a pane with
-   no other controls (Explorer) drops the row. Titles stay focusable. */
-#dock .pane-powerbar { border-radius: 0; height: 40px; }
-#dock .pane-powerbar:not(.pane-powerbar-item) .pane-title,
-#dock .pane-col[data-pane="explorer"] > .pane-powerbar {
-  position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap; }
-#dock .pane-powerbar-controls { margin-left: auto; }
-#dock .pane-powerbar .x { display: none; }
-/* Pane header menus open within their panel, under its whole header row. */
-#dock .pane-powerbar-overflow { position: static; }
-#dock .pane-powerbar-menu { left: auto; right: 0; max-width: 100%; box-sizing: border-box; }
-/* File tabs (Explorer and Files): the path or metadata line shares a row with
-   the file's actions, which float at its end; the bar holds the actions' menus. */
-#dock .explorer-preview-bar { float: right; position: relative; z-index: var(--z-raised);
-  margin: 0 0 0 var(--space-3); }
-#dock .explorer-preview-name, #dock .explorer-preview-bar .explorer-action[aria-label="Close preview"] {
-  display: none; }
-#dock .explorer-preview-meta { min-height: 32px; align-items: center; }
-/* The metadata row and its actions stay at the top while the file scrolls. */
-#dock .explorer-preview-head { position: sticky; top: 0; z-index: var(--z-raised);
-  margin-bottom: var(--space-3); background: var(--dv-group-view-background-color); }
-#dock .explorer-preview-head::after { content: ""; display: block; clear: both; }
-#dock .explorer-preview-head > .explorer-preview-meta { margin-bottom: 0; }
-/* A Files tab's image fills the tab below its header, fitted inside, so
-   zooming and panning use the whole tab; comments below it shrink it. */
-#dock .files-tab .explorer-preview:has(> .files-detail > .image-zoom-viewport) {
-  box-sizing: border-box; min-height: 100%; display: flex; flex-direction: column;
-  padding-bottom: 0; }
-#dock .files-tab .files-detail:has(> .image-zoom-viewport) { flex: 1; display: flex; min-height: 0; }
-#dock .files-tab .image-zoom-viewport { flex: 1; min-width: 0; min-height: 240px;
-  container-type: size; }
-#dock .files-tab .image-zoom-viewport .files-image { max-height: 100cqh; }
+@media (hover: hover) {
+  /* Safari-style close: swap the left tab icon to × on hover/focus with zero width shift. */
+  #dock :not(.dock-compact) > .dv-tab .dv-default-tab,
+  #dock .dock-compact > .dv-tab.dv-active-tab .dv-default-tab {
+    position: relative;
+    padding-inline-end: calc(var(--space-4) - var(--space-1));
+  }
+  #dock :not(.dock-compact) > .dv-tab .dv-default-tab-action,
+  #dock .dock-compact > .dv-tab.dv-active-tab .dv-default-tab-action {
+    position: absolute;
+    left: calc(var(--space-3) - var(--space-1));
+    top: 50%;
+    z-index: var(--z-raised);
+    margin-left: 0;
+    transform: translateY(-50%);
+  }
+  #dock :not(.dock-compact) > .dv-tab .dock-tab-icon,
+  #dock .dock-compact > .dv-tab.dv-active-tab .dock-tab-icon {
+    pointer-events: none;
+  }
+  #dock .dv-tab:not(:hover):not(:focus-within) .dv-default-tab-action {
+    opacity: 0;
+  }
+  #dock :not(.dock-compact) > .dv-tab:is(:hover, :focus-within) .dock-tab-icon,
+  #dock
+    .dock-compact
+    > .dv-tab.dv-active-tab:is(:hover, :focus-within)
+    .dock-tab-icon {
+    opacity: 0;
+  }
+}
+@media (pointer: coarse) {
+  /* Tabs also take the gap above them, and Close fills the strip height from
+     the tab's right edge, growing over its own tab rather than the next one. */
+  #dock .dv-default-tab-content::after {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--dock-tab-gap)) 0 0;
+  }
+  #dock .dv-default-tab-action {
+    --close-visible: 18px;
+    --close-target: 44px;
+    --close-grow: calc((var(--close-visible) - var(--close-target)) / 2);
+    --close-right: var(--space-2);
+    width: var(--close-target);
+    height: var(--close-target);
+    margin: calc(var(--close-grow) - var(--dock-tab-gap) / 2)
+      calc(-1 * var(--close-right))
+      calc(var(--close-grow) + var(--dock-tab-gap) / 2)
+      calc(2 * var(--close-grow) - var(--space-2) + var(--close-right));
+  }
+  #dock .dv-default-tab-action::before,
+  #dock .dv-default-tab-action::after {
+    left: calc(100% - var(--close-right) - var(--close-visible) / 2);
+    top: calc(50% + var(--dock-tab-gap) / 2);
+  }
+  #dock .dock-compact .dv-inactive-tab .dv-default-tab-action::before,
+  #dock .dock-compact .dv-inactive-tab .dv-default-tab-action::after {
+    left: 50%;
+    top: 50%;
+  }
+}
+#dock #main {
+  margin: 0;
+  height: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+.dock-parking {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+#dock .dock-panel {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#dock .dock-loading {
+  padding: var(--space-4);
+  color: var(--muted);
+}
+#panes.docked #dock .dock-panel > .pane-col {
+  flex: 1;
+  min-height: 0;
+  border-radius: 0;
+  box-shadow: none;
+  border-left: 0;
+  background: var(--bg);
+}
+body:has(#dock .pane-col.fullscreen, #dock #main.fullscreen) #panes.docked {
+  z-index: calc(var(--z-drawer) + 4);
+}
+#dock:has(.pane-col.fullscreen, #main.fullscreen) .dv-grid-view {
+  visibility: hidden;
+}
+#dock:has(.pane-col.fullscreen, #main.fullscreen)
+  .dv-render-overlay:not(:has(.pane-col.fullscreen, #main.fullscreen)) {
+  display: none;
+}
+#dock .dv-render-overlay:has(.pane-col.fullscreen, #main.fullscreen) {
+  background: var(--bg);
+  position: fixed;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  contain: none;
+  transform: none;
+  will-change: auto;
+  z-index: calc(var(--z-drawer) + 4);
+}
+#dock .dv-render-overlay:has(#main.fullscreen) {
+  padding: var(--standalone-top-inset) var(--standalone-right-inset) 0
+    var(--standalone-left-inset);
+}
+#dock .pane-powerbar {
+  border-radius: 0;
+  background: var(--bg);
+}
+@media (min-width: 701px) and (pointer: fine) {
+  #dock .pane-col {
+    --pane-powerbar-height: 34px;
+  }
+  #dock .pane-head {
+    height: 34px;
+  }
+}
+#dock
+  .pane-col:not(.fullscreen)
+  > .pane-powerbar:not(:has(.pane-powerbar-controls > *)) {
+  height: 0;
+  min-height: 0;
+  padding: 0;
+}
+#dock .pane-col:not(.fullscreen) > .pane-powerbar .pane-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#dock .pane-powerbar-controls {
+  margin-left: auto;
+}
+#dock .pane-powerbar .x {
+  display: none;
+}
+#dock .pane-powerbar-overflow {
+  position: static;
+}
+#dock .pane-powerbar-menu {
+  left: auto;
+  right: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+#window-key-hints:not([hidden]) {
+  position: fixed;
+  right: var(--space-6);
+  bottom: var(--space-6);
+  z-index: var(--z-menu);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-5);
+  max-width: calc(100vw - var(--space-6) * 2);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--panel);
+  box-shadow: var(--menu-shadow);
+  color: var(--text);
+  font-size: 0.78125rem;
+  pointer-events: none;
+}
+#window-key-hints > div {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+#window-key-hints kbd {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}

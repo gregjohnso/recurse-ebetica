@@ -1,12 +1,11 @@
-// Settings > Account > Updates (GET/POST /api/settings/update, served by
-// src/recurse_update.ts) and the release in the Settings header. "Update now"
-// asks the launcher to update and restart once turns finish; the page then
-// reloads into the new version (web/connection.ts).
-import { api, jpost } from "../api.js";
+// The Settings footer shows the selected Recurse's release and, locally, update
+// status. POST /api/settings/update/check checks now instead of waiting until due;
+// POST /api/settings/update installs. Closing the footer cancels its requests
+// and polling, not background work.
+import { api } from "../api.js";
 import { settingsClient, settingsLabel } from "./target.js";
-import { settingsDetail } from "./layout.js";
 
-export interface UpdateStatus {
+interface UpdateStatus {
   release: { version: string; commit: string | null };
   skipped: string | null;
   checking: boolean;
@@ -18,13 +17,11 @@ export interface UpdateStatus {
   update: { state: string; detail: string | null } | null;
 }
 
+/** Older servers can serve this bundle before restarting into the update. */
 const IN_PROGRESS = ["updating", "building", "waiting", "restarting"];
 
 /** Show the release of the Recurse being configured, when it reports one. */
-export async function showRelease(
-  element: HTMLElement,
-  label: string,
-): Promise<void> {
+async function showRelease(element: HTMLElement, label: string): Promise<void> {
   element.hidden = true;
   try {
     const response = await settingsClient().api("/api/version", {
@@ -51,27 +48,31 @@ function channelLabel(channel: string | null): string {
 }
 
 /** One sentence for the status, and whether it is an error. */
-export function updateStatusText(status: UpdateStatus): [string, boolean] {
+function updateStatusText(status: UpdateStatus): [string, boolean] {
   const update = status.update;
-  if (update?.state === "updating") return ["Updating the checkout…", false];
+  if (update?.state === "updating") return ["Downloading the update…", false];
   if (update?.state === "building")
     return ["Building the new version; this one keeps running…", false];
   if (update?.state === "waiting")
+    return ["Update installed. Restart Recurse to apply it now.", false];
+  if (update?.state === "restarting")
     return [
-      `Installed. Recurse restarts into it when ${
-        update.detail ? `${update.detail} running turn(s)` : "running turns"
-      } finish.`,
+      "Restarting; unfinished replies resume when Recurse is back…",
       false,
     ];
-  if (update?.state === "restarting")
-    return ["Restarting; this page reloads when Recurse is back…", false];
   if (update?.state === "failed")
-    return [`Update failed: ${update.detail ?? "unknown error"}`, true];
+    return [
+      "Update failed. Run `recurse update` in a terminal to see why.",
+      true,
+    ];
   if (status.skipped) return [status.skipped, false];
+  if (status.checking) return ["Checking for updates…", false];
   if (status.error)
-    return [`Couldn't check for updates: ${status.error}`, true];
-  if (!status.installed)
-    return [status.checking ? "Checking for updates…" : "", false];
+    return [
+      "Couldn't check for updates. Run `recurse update --check` in a terminal to see why.",
+      true,
+    ];
+  if (!status.installed) return ["", false];
   const channel = channelLabel(status.channel);
   if (status.available && status.available !== status.installed)
     return [
@@ -83,44 +84,88 @@ export function updateStatusText(status: UpdateStatus): [string, boolean] {
   return [`${current}: ${status.installed} (${channel}).`, false];
 }
 
-export function buildUpdatesSection(body: HTMLElement): void {
-  body.innerHTML = `
-    <div class="group"><div class="item">
-      <p class="hint update-status" role="status"></p>
-      <button type="button" class="primary update-now" hidden>Update now</button></div></div>`;
-  const text = body.querySelector<HTMLElement>(".update-status")!;
-  const button = body.querySelector<HTMLButtonElement>(".update-now")!;
+let active: AbortController | undefined;
+
+/** Empty the footer and stop its reads, as when Settings closes. */
+export function hideVersion(footer: HTMLElement): void {
+  active?.abort();
+  footer.replaceChildren();
+}
+
+/** Fill the footer for the Recurse chosen in Settings. */
+export function showVersion(footer: HTMLElement, label: string): void {
+  hideVersion(footer);
+  const reads = (active = new AbortController());
+  const version = document.createElement("span");
+  version.className = "settings-version";
+  version.title = "Recurse release and commit";
+  const text = document.createElement("p");
+  text.className = "update-status";
+  text.setAttribute("role", "status");
+  text.setAttribute("aria-busy", String(!label));
+  text.tabIndex = -1;
+  text.addEventListener("blur", () => (text.tabIndex = -1));
+  const check = document.createElement("button");
+  check.type = "button";
+  check.className = "btn";
+  check.textContent = "Check for updates";
+  check.hidden = true;
+  const update = document.createElement("button");
+  update.type = "button";
+  update.className = "btn primary update-now";
+  update.textContent = "Update now";
+  update.hidden = true;
+  footer.replaceChildren(version, text, check, update);
+  void showRelease(version, label);
+  if (!label) followUpdates(text, check, update, reads.signal);
+}
+
+function followUpdates(
+  text: HTMLElement,
+  check: HTMLButtonElement,
+  update: HTMLButtonElement,
+  signal: AbortSignal,
+): void {
   let polling = false;
-  let summary = "Checking…";
-  const detail = settingsDetail(body, "Software update", () => summary);
-  const show = (status: UpdateStatus) => {
-    const [message, error] = updateStatusText(status);
+  const say = (message: string, error: boolean) => {
     text.textContent = message;
     text.classList.toggle("err", error);
+    text.setAttribute("aria-busy", "false");
+  };
+  // Invariant: Unavailable buttons keep focus until hidden; then the status
+  // line takes focus and joins the tab order only until focus leaves it.
+  const showButton = (
+    button: HTMLButtonElement,
+    hidden: boolean,
+    disabled: boolean,
+  ) => {
+    const focused = document.activeElement === button;
+    button.hidden = hidden;
+    if (focused && hidden) {
+      text.tabIndex = 0;
+      text.focus();
+    }
+    button.setAttribute("aria-disabled", String(disabled));
+  };
+  const show = (status: UpdateStatus) => {
+    say(...updateStatusText(status));
     const state = status.update?.state ?? "";
-    summary = error
-      ? "Needs attention"
-      : IN_PROGRESS.includes(state)
-        ? "Updating…"
-        : status.available && status.available !== status.installed
-          ? "Update available"
-          : status.installed
-            ? "Up to date"
-            : "Unavailable";
-    detail.refresh();
-    button.textContent = state === "failed" ? "Try again" : "Update now";
-    button.hidden =
-      Boolean(status.skipped) ||
-      !(
-        state === "failed" ||
-        IN_PROGRESS.includes(state) ||
-        (status.available && status.available !== status.installed)
-      );
-    button.disabled = IN_PROGRESS.includes(state);
-    if (status.checking || IN_PROGRESS.includes(state)) void follow();
+    const updating = IN_PROGRESS.includes(state);
+    const offerUpdate =
+      state === "failed" ||
+      updating ||
+      Boolean(status.available && status.available !== status.installed);
+    update.textContent = state === "failed" ? "Try again" : "Update now";
+    showButton(
+      update,
+      Boolean(status.skipped) || !offerUpdate,
+      updating || status.checking,
+    );
+    showButton(check, Boolean(status.skipped) || offerUpdate, status.checking);
+    if (status.checking || updating) void follow();
   };
   const read = async () => {
-    const response = await api("/api/settings/update");
+    const response = await api("/api/settings/update", { signal });
     if (!response.ok) throw new Error(String(response.status));
     return (await response.json()) as UpdateStatus;
   };
@@ -129,15 +174,16 @@ export function buildUpdatesSection(body: HTMLElement): void {
   const follow = async () => {
     if (polling) return;
     polling = true;
-    for (;;) {
+    while (!signal.aborted) {
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      if (!body.isConnected) break;
+      if (signal.aborted) break;
       let status: UpdateStatus;
       try {
         status = await read();
       } catch {
         continue;
       }
+      if (signal.aborted) break;
       polling = false;
       show(status);
       return;
@@ -145,28 +191,45 @@ export function buildUpdatesSection(body: HTMLElement): void {
     polling = false;
   };
   read()
-    .then(show)
-    .catch(() => (text.textContent = "Couldn't read the update status."));
-  button.addEventListener("click", async () => {
-    button.disabled = true;
+    .then((status) => !signal.aborted && show(status))
+    .catch(
+      () => signal.aborted || say("Couldn't read the update status.", true),
+    );
+  const start = async (kind: "check" | "update") => {
+    const checking = kind === "check";
+    const button = checking ? check : update;
+    if (button.hidden || button.getAttribute("aria-disabled") === "true")
+      return;
+    button.setAttribute("aria-disabled", "true");
+    if (checking) say("Checking for updates…", false);
     try {
-      const response = await jpost("/api/settings/update", {});
+      const path = checking
+        ? "/api/settings/update/check"
+        : "/api/settings/update";
+      const response = await api(path, { method: "POST", signal });
       if (!response.ok) {
-        const detail = (
-          (await response.json().catch(() => ({}))) as {
-            detail?: string;
-          }
-        ).detail;
-        text.textContent = detail || "Couldn't start the update.";
-        text.classList.add("err");
-        button.disabled = false;
+        const { detail } = (await response.json().catch(() => ({}))) as {
+          detail?: string;
+        };
+        if (signal.aborted) return;
+        say(
+          detail ||
+            (checking
+              ? "Couldn't start the update check."
+              : "Couldn't start the update."),
+          true,
+        );
+      } else {
+        const status = (await response.json()) as UpdateStatus;
+        if (!signal.aborted) show(status);
         return;
       }
-      show((await response.json()) as UpdateStatus);
     } catch {
-      text.textContent = "Network error. Try again.";
-      text.classList.add("err");
-      button.disabled = false;
+      if (signal.aborted) return;
+      say("Network error. Try again.", true);
     }
-  });
+    button.setAttribute("aria-disabled", "false");
+  };
+  check.addEventListener("click", () => void start("check"));
+  update.addEventListener("click", () => void start("update"));
 }

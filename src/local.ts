@@ -1,12 +1,12 @@
 #!/usr/bin/env bun
 // ./recurse prepares setup; src/local.ts supervises HEAD or execs once/prebuilt
-// under the data lock. User Bun runs tools. Agent worktrees leave target
-// checkouts untouched. Isolation checks precede credentials/state; src/launcher
-// owns lifecycle/config.
+// under the data lock. Agent worktrees leave target checkouts untouched.
+// Isolation checks precede credentials/state; src/launcher owns lifecycle/config.
 import { realpath, stat } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import { ARTIFACT_PATHS } from "./build_stamp.cli";
+import { GitMissing } from "./git_available";
 import {
   RootError,
   preparePiAgentDir,
@@ -21,17 +21,17 @@ import {
   HERE,
   exists,
   isDirectory,
-  prepareCodeSource,
+  prepareWorkingArea,
   repoUrl,
 } from "./launcher/git";
 import { acquireSupervisorLock, LOCK_FD_ENV } from "./launcher/lock.cli";
 import { Supervisor } from "./launcher/supervisor.cli";
 import { execReplacing, logError, say } from "./launcher/system";
 import { versionLine } from "./release";
-import { pyResolve } from "./workdir_git";
+import { pyResolve } from "./utils";
 
 export { HERE };
-export const BUN_MIN_VERSION = "1.4.0";
+const BUN_MIN_VERSION = "1.4.0";
 
 export const PREBUILT_ARTIFACTS = [
   "web/index.html",
@@ -44,14 +44,15 @@ export const PREBUILT_ARTIFACTS = [
   "src/extensions/extra/fff/fff_thread.worker.ts",
   "src/extensions/extra/mcp/mcp.ts",
   "src/extensions/extra/rtk/rtk.ts",
+  ".recurse/ripgrep/bin/rg",
 
   "src/auth/anthropic_oauth.ts",
   ...ARTIFACT_PATHS,
 ] as const;
 
-export const USAGE =
+const USAGE =
   "usage: src/local.ts [-h] [--version] [--once] [--prebuilt] [repo]";
-export const HELP = `${USAGE}
+const HELP = `${USAGE}
 
 Run Recurse locally. See the header of src/local.ts.
 
@@ -72,18 +73,25 @@ options:
 commands of ./recurse (run before any setup):
   update                update this checkout in place on the channel it
                         was installed with (install.sh --update); a
-                        running supervisor rebuilds and restarts into it
+                        running supervisor rebuilds and restarts into it;
+                        unfinished turns resume after restart
   update --check        print the channel and the installed and available
                         versions; changes nothing
 
-Bun ${BUN_MIN_VERSION} or newer runs the launcher and the server.
+environment:
+  RECURSE_READ_ONLY_SIGN_INS
+                        external auth.json used without writes or OAuth
+                        refresh; credentials need at least one hour left.
+                        Other Pi state stays under PI_CODING_AGENT_DIR.
+
+Run ./recurse to use the checkout's pinned Bun.
 `;
 
 /**
  * Minimal .env loader: `KEY=VALUE` lines, `#` comments, optional surrounding
  * quotes. Never overrides a variable already set in the real environment.
  */
-export async function loadDotenv(path: string): Promise<void> {
+async function loadDotenv(path: string): Promise<void> {
   let text: string;
   try {
     text = await Bun.file(path).text();
@@ -235,7 +243,7 @@ export async function validatePrebuiltArtifacts(
 }
 
 /** Resolve and prepare the persistent roots, then publish RECURSE_HOME. */
-export async function prepareLocalEnvironment(
+async function prepareLocalEnvironment(
   prepare: () => Promise<Roots> = async () => {
     const roots = resolveRoots();
     await preparePiAgentDir(roots);
@@ -267,19 +275,18 @@ export function bunGate(
         (actual[2] ?? 0) >= (minimum[2] ?? 0));
   if (supported) return;
   throw new RootError(
-    `Recurse needs Bun ${BUN_MIN_VERSION} or newer, but ${executable} ` +
-      `reports ${version || "no version"}; install Bun from ` +
-      "https://bun.sh/",
+    `Running Recurse directly requires Bun ${BUN_MIN_VERSION} or newer, but ${executable} ` +
+      `reports ${version || "no version"}. Run ./recurse from the checkout to use its pinned Bun.`,
   );
 }
 
-export interface MainDeps {
+interface MainDeps {
   validateLaunchEnvironment: typeof validateLaunchEnvironment;
   validateIsolatedEnvironment: typeof validateIsolatedEnvironment;
   validatePrebuiltArtifacts: () => Promise<void>;
   prepareLocalEnvironment: () => Promise<Roots>;
   resolveListenPort: (host: string) => Promise<number>;
-  prepareCodeSource: (dataDir: string) => Promise<[string, boolean]>;
+  prepareWorkingArea: (repoDir: string) => Promise<void>;
   buildCurrentGeneration: (
     codeDir: string,
     options: { managedReady: boolean },
@@ -299,7 +306,7 @@ export function mainDeps(): MainDeps {
     validatePrebuiltArtifacts: () => validatePrebuiltArtifacts(),
     prepareLocalEnvironment: () => prepareLocalEnvironment(),
     resolveListenPort,
-    prepareCodeSource: (dataDir) => prepareCodeSource(dataDir),
+    prepareWorkingArea: (repoDir) => prepareWorkingArea(repoDir),
     buildCurrentGeneration: (codeDir, options) =>
       buildCurrentGeneration(codeDir, options),
     async supervise(host, port, dataDir) {
@@ -324,7 +331,8 @@ export async function serveOnce(
   deps: MainDeps,
 ): Promise<void> {
   // Invariant: Setup owns cloning; prebuilt fresh state still needs a clone.
-  await deps.prepareCodeSource(process.env.CHAT_DATA_DIR!);
+  // Serving once never self-deploys, so it skips the self-deploy git probe.
+  await deps.prepareWorkingArea(join(process.env.CHAT_DATA_DIR!, "repo"));
   if (!prebuilt) {
     const managedReady = process.env.RECURSE_MANAGED_BUILD_READY === "1";
     delete process.env.RECURSE_MANAGED_BUILD_READY;
@@ -355,14 +363,14 @@ export async function serveOnce(
   );
 }
 
-export interface Args {
+interface Args {
   repo: string | null;
   once: boolean;
   prebuilt: boolean;
 }
 
 /** argparse's grammar: flags anywhere, at most one positional. */
-export function parseArgs(argv: readonly string[]): Args | "help" | "version" {
+function parseArgs(argv: readonly string[]): Args | "help" | "version" {
   const args: Args = { repo: null, once: false, prebuilt: false };
   let positional = false;
   for (const arg of argv) {
@@ -469,6 +477,10 @@ if (import.meta.main) {
     if (error instanceof LauncherExit) {
       if (error.message) process.stderr.write(`${error.message}\n`);
       process.exit(error.code);
+    }
+    if (error instanceof GitMissing) {
+      process.stderr.write(`[recurse] ${error.message}\n`);
+      process.exit(1);
     }
     logError("supervisor_failed", error);
     process.stderr.write(

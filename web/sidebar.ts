@@ -1,17 +1,13 @@
 // Opening a conversation snaps its keyboard cursor; j/k only move that cursor.
 // Keyed forest rows preserve DOM/scroll; tree_projection owns reveal policy.
-// Rename/swipe gestures freeze repaint until completion.
+// Rename/swipe freeze repaint until done; accepted deletes fence older reads.
 // Rows keep title, badges and time on one line; models stay in the composer.
-import { focusComposerAtEnd, startDraft } from "./composer.js";
 import { sharedTrees, reloadChangedTreeLink } from "./shared-trees.js";
-import { copyText } from "./tool_details.js";
-import { remoteSectionHeader } from "./backends/discovery.js";
+import { copyLink } from "./tool_details.js";
+import { remoteSectionHeader } from "./backends/discovery/index.js";
 import { treeFor, treeOf } from "./backends/tree.js";
-import {
-  backendFor,
-  backends,
-  parseConversationId,
-} from "./backends/backend.js";
+import { backendFor, backends } from "./backends/backend.js";
+import { parseConversationId } from "./backends/conversation-id/index.js";
 import { html, render, nothing, type TemplateResult } from "lit";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -27,13 +23,11 @@ import {
 } from "./state.js";
 import { $, listEl, titleEl, inputEl } from "./dom.js";
 import {
-  COLLAPSE_ALL_ICON,
-  EXPAND_ALL_ICON,
   MESSAGE_ICON,
-  MORE_ICON,
   NEEDS_INPUT_ICON,
   NEW_ICON,
   SAFETY_OFF_ICON,
+  TAKEN_OVER_ICON,
 } from "./icons.js";
 import { relTime, kidsBadge } from "./util.js";
 import { isTakenOver } from "./active-agents.js";
@@ -44,28 +38,18 @@ import {
   queuedLabel,
 } from "./agent-status.js";
 import {
-  markRead,
-  markSeen,
-  markUnread,
-  needsInput,
-  noteOpened,
-} from "./needs-input.js";
-import "./spin-sync.js";
-import {
   abandonBackgroundWarming,
   refreshConv,
-  showCached,
+  showSelectedConversation,
 } from "./conversation/fetch.js";
-import {
-  noteConversationSwitch,
-  renderEmptyAgentList,
-} from "./conversation/chrome.js";
-import { poll } from "./conversation/poll.js";
+import { renderEmptyAgentList } from "./conversation/chrome.js";
 import { beginShowingConversation } from "./show-timing.js";
 import { beginPaneVisit, syncPanes } from "./panes.js";
 import { openArtifactLink } from "./artifacts/pane.js";
 import { guardLeaveComments } from "./comments.js";
 import {
+  deferImageVisitSelectionHistory,
+  openPhoneAgentList,
   phoneNavigation,
   phoneListEntry,
   syncPhoneSelection,
@@ -80,6 +64,7 @@ import {
 } from "./deep-link.js";
 import { requestUiStatus } from "./ui-events.js";
 import { preloadSkills } from "./skills.js";
+import "./spin-sync.js";
 import {
   promoteComposerOwner,
   snapshotComposerOwner,
@@ -104,48 +89,44 @@ import {
   resolveLAction,
   type TreeRelationship,
 } from "./tree_projection.js";
-import {
-  dropParent,
-  moveValidity,
-  type DropZone,
-  type ReparentReason,
-} from "./reparent.js";
+import { canDrop } from "./reparent.js";
 import type { TreeNode } from "./types.js";
-import type { Action, Section } from "./sidebar/arrangement.js";
-import { SIDEBAR_CHANGE, shownTags } from "./sidebar/actions.js";
-import * as folds from "./sidebar/agent-folds.js";
+import type { Action, Section } from "../src/sidebar_script/index.js";
 import {
-  holdOpen,
-  moveHold,
-  openHold,
-  releaseHold,
-  type HoldItem,
-} from "./sidebar/hold.js";
-import {
-  hideTray,
-  paintTray,
-  trayContains,
-  trayOpen,
-  trayWidth,
-} from "./sidebar/swipe-tray.js";
-import {
+  SIDEBAR_CHANGE,
   arrange,
+  collapsedAgent,
+  focusAgentTree,
+  foldAgent,
+  foldedAgents,
+  initAgentDrag,
+  initRowTouch,
+  isDraggingAgent,
   isFolded,
+  keptOpen,
+  keepSubagentsOpen,
+  noteSelection,
+  refreshSidebarTree,
+  restoreMovedListControl,
   rowActions,
   rowButtons,
-  rowHoldItems,
+  sectionForBackend,
   sectionHeader,
-  sectionHoldItems,
-} from "./sidebar/sections.js";
+  sectionKey,
+  shownTags,
+  startDraft,
+  unfoldAgent,
+} from "./sidebar/index.js";
 
 interface TreeEntry {
   n?: TreeNode;
   draftRow?: boolean;
   /** A backend section's header row. */
   header?: Section;
-  /** A top-level row's actions. */
+  /** Actions available on this row. */
   actions?: Action[];
   depth: number;
+  sectionDepth?: number;
   relationship?: TreeRelationship;
   hasChildren?: boolean;
   collapsed?: boolean;
@@ -171,12 +152,6 @@ const RELATIONSHIP_DESCRIPTION: Record<TreeRelationship, string> = {
   sibling: "Sibling agent",
   child: "Child agent",
 };
-
-// Live row dragging highlights imperatively and freezes repaint.
-let dragSourceId: string | null = null;
-let dragActive = false;
-
-export const isArmed = (): boolean => deleteArmed;
 
 // Frozen ranks prevent jumping; hourly resorts put newly born agents first.
 let sortRank: Record<string, number> = {};
@@ -226,8 +201,8 @@ function visibleTree(): TreeEntry[] {
           stableOrder(Object.values(state.nodes)),
           state.selectedId,
           {
-            collapsed: folds.foldedAgents(),
-            expanded: folds.keptOpen,
+            collapsed: foldedAgents(),
+            expanded: keptOpen,
             autoCollapseDepth: DEFAULT_FOLD_DEPTH,
           },
         ).map((e) => ({
@@ -237,11 +212,19 @@ function visibleTree(): TreeEntry[] {
           hasChildren: e.hasChildren,
           collapsed: e.collapsed,
         }));
-  if (state.draft) {
+  // Invariant: Once the draft's agent is listed, the draft row takes its place
+  // until promotion, so the agent shows once and keeps its place throughout.
+  const created = state.draft?.creator?.convId;
+  const listed = created ? out.findIndex((e) => e.n?.id === created) : -1;
+  if (listed >= 0) {
+    const { depth, sectionDepth } = out[listed];
+    out[listed] = { draftRow: true, depth, sectionDepth };
+  } else if (state.draft) {
     const current = out.findIndex((e) => e.n?.id === state.selectedId);
     out.splice(current >= 0 ? current + 1 : 0, 0, {
       draftRow: true,
       depth: current >= 0 ? out[current].depth + 1 : 0,
+      sectionDepth: current >= 0 ? out[current].sectionDepth : 0,
     });
   }
   return out;
@@ -265,8 +248,8 @@ function sectioned(): TreeEntry[] {
     ),
     state.selectedId,
     {
-      collapsed: folds.foldedAgents(),
-      expanded: folds.keptOpen,
+      collapsed: foldedAgents(),
+      expanded: keptOpen,
       autoCollapseDepth: DEFAULT_FOLD_DEPTH,
     },
   )) {
@@ -283,35 +266,43 @@ function sectioned(): TreeEntry[] {
   sectionsByTitle.clear();
   actionsById.clear();
   const out: TreeEntry[] = [];
+  const append = (section: Section, parentFolded = false) => {
+    if (!parentFolded) {
+      sectionsByTitle.set(sectionKey(section), section);
+      out.push({ header: section, depth: section.path.length - 1 });
+    }
+    const folded = parentFolded || isFolded(section);
+    if (section.sections) {
+      for (const child of section.sections) append(child, folded);
+      return;
+    }
+    for (const id of section.ids) {
+      const rows = blocks.get(id);
+      if (!rows?.length) continue;
+      for (const row of rows) {
+        const node = row.n!;
+        const writable = !section.backend || !!node.agent?.tags;
+        row.actions = writable
+          ? rowActions(section, node.id, row.depth > 0)
+          : [];
+        actionsById.set(node.id, row.actions);
+      }
+      if (!folded || rows.some((e) => e.n!.id === state.selectedId))
+        out.push(
+          ...rows.map((row) => ({
+            ...row,
+            sectionDepth: section.path.length - 1,
+          })),
+        );
+    }
+  };
   for (const { label } of backends()) {
     const owns = (id: string) => parseConversationId(id).label === label;
     if (label && !nodes.some((node) => owns(node.id))) continue;
     const writable = (id: string) => !label || !!state.nodes[id]?.agent?.tags;
     for (const original of sections) {
-      const section = {
-        ...original,
-        backend: label,
-        ids: original.ids.filter(owns),
-        actions: original.actions
-          .map((a) => ({
-            ...a,
-            ids: a.ids.filter((id) => owns(id) && writable(id)),
-          }))
-          .filter((a) => a.ids.length),
-      };
-      sectionsByTitle.set(`${label}/${section.title}`, section);
-      out.push({ header: section, depth: 0 });
-      for (const id of section.ids) {
-        const rows = blocks.get(id);
-        if (!rows?.length) continue;
-        rows[0]!.actions = writable(id) ? rowActions(section, id) : [];
-        actionsById.set(id, rows[0]!.actions);
-        if (
-          !isFolded(section) ||
-          rows.some((e) => e.n!.id === state.selectedId)
-        )
-          out.push(...rows);
-      }
+      const section = sectionForBackend(original, label, writable);
+      if (section) append(section);
     }
   }
   return out;
@@ -335,8 +326,15 @@ function anchorHasChildren(anchor: string): boolean {
   );
 }
 
+const TAKEN_OVER_TAG = html`<span
+  class="takeover-tag"
+  aria-hidden="true"
+  title="Taken over by the operator"
+  >${unsafeHTML(TAKEN_OVER_ICON)}</span
+>`;
 const SAFETY_OFF_TAG = html`<span
   class="safety-off-tag"
+  data-theme-protected="safety-warning"
   role="img"
   title="DANGEROUSLY SKIPPING PERMISSIONS — per-action safety review off"
   aria-label="Dangerously skipping permissions: per-action safety review off"
@@ -356,21 +354,23 @@ function announceNode(n: TreeNode, action: string): void {
     status,
     n.queued ? queuedDescription(n.queued) : "",
   ].filter(Boolean);
-  // Invariant: Reset first so moving away and back to the same row is announced
-  // again.
-  treeAnnouncer.textContent = "";
-  treeAnnouncer.textContent = details.join(". ");
+  announce(details.join(". "));
 }
 
-// Speak a one-off drag-move outcome into the same live region.
-function announceMove(text: string): void {
+function announce(text: string): void {
+  // Invariant: Reset first so moving away and back to the same row is announced
+  // again.
   treeAnnouncer.textContent = "";
   treeAnnouncer.textContent = text;
 }
 
 // Agent ids key real rows; one fixed sentinel keys the draft row.
 const rowKey = (e: TreeEntry): string =>
-  e.header ? `section:${e.header.title}` : e.draftRow ? "__draft__" : e.n!.id;
+  e.header
+    ? `section:${sectionKey(e.header)}`
+    : e.draftRow
+      ? "__draft__"
+      : e.n!.id;
 
 // One row: the not-yet-created draft placeholder, or a real agent node.
 function rowT(
@@ -381,11 +381,16 @@ function rowT(
   const visualDepth = Math.min(e.depth, MAX_VISUAL_DEPTH);
   const indentPx = 8 + visualDepth * INDENT;
   const pad = styleMap(
-    e.depth ? { paddingInlineStart: `min(${indentPx}px, 18vw)` } : {},
+    visualDepth || e.sectionDepth
+      ? {
+          paddingInlineStart: `min(calc(${indentPx}px + ${e.sectionDepth ? "var(--space-3)" : "0px"}), 18vw)`,
+        }
+      : {},
   );
   if (e.draftRow) {
     return html`<div
       class="agent cursor draft-row"
+      data-theme="sidebar-row"
       style=${pad}
       role="treeitem"
       aria-label="New agent draft"
@@ -413,28 +418,30 @@ function rowT(
     n.restart_parked,
     takenOver,
     state.pendingStops[n.id] === true,
-    n.id !== state.selectedId && needsInput(n),
   );
+  const needsInput = Boolean(n.unread && agentState.key === "idle");
+  const stateKey = needsInput ? "needs-input" : agentState.key;
+  const stateDescription = needsInput
+    ? "Finished a turn you have not looked at yet"
+    : agentState.description;
+  // Invariant: Taken-over state colors the primary mark orange for idle and
+  // live-turn states; keep the independent tag only for other states.
+  const showTakeoverTag =
+    takenOver &&
+    !["taken-over", "running", "working", "waiting"].includes(stateKey);
   const cls =
     "agent" +
     (n.id === state.selectedId ? " selected" : "") +
     (!open && n.id === state.cursorId ? " cursor" : "") +
     (!open && deleteArmed && n.id === state.cursorId ? " armed" : "");
   const onClick = () => {
-    if (touchActionHandled) {
-      touchActionHandled = false;
-      return;
-    }
-    if (n.id === state.selectedId) {
-      showOpenConversation(n.id);
-      return;
-    }
-    if (!guardLeaveComments()) return;
+    if (rowTouch.takeTap()) return;
+    if (n.id !== state.selectedId && !guardLeaveComments(onClick)) return;
     state.cursorId = n.id;
     selectAgent(n.id);
   };
   const onDbl = () => {
-    if (n.id !== state.selectedId && !guardLeaveComments()) return;
+    if (n.id !== state.selectedId && !guardLeaveComments(onDbl)) return;
     selectAgent(n.id);
   };
   // Invariant: data-id lets inline rename, swipe, and drag find this row. The
@@ -443,6 +450,7 @@ function rowT(
   const tag = unsafeStatic(open ? "button" : "div");
   return staticHtml`<${tag}
     class=${cls}
+    data-theme="sidebar-row"
     type=${open ? "button" : nothing}
     style=${pad}
     data-id=${n.id}
@@ -462,16 +470,14 @@ function rowT(
   >
     <div class="row1">
       <span
-        class="agent-state ${agentState.key}${takenOver ? " held" : ""}"
+        class="agent-state ${stateKey}${takenOver ? " held" : ""}"
         role="img"
-        aria-label=${agentState.description}
-        title=${agentState.description}
+        aria-label=${stateDescription}
+        title=${stateDescription}
       >
         <span class="state-mark" aria-hidden="true"
           >${
-            agentState.key === "needs-input"
-              ? unsafeHTML(NEEDS_INPUT_ICON)
-              : nothing
+            stateKey === "needs-input" ? unsafeHTML(NEEDS_INPUT_ICON) : nothing
           }</span
         >
       </span>
@@ -492,6 +498,7 @@ function rowT(
           (name) =>
             html`<span class="badge" title=${`Tag: ${name}`}>${name}</span>`,
         )}
+      ${showTakeoverTag ? TAKEN_OVER_TAG : nothing}
       ${
         n.queued
           ? html`<span
@@ -510,9 +517,10 @@ function rowT(
           ? rowButtons(e.actions, n.id, n.title, n.id === state.cursorId)
           : nothing
       }
-      <span class="time" title="Last activity ${relTime(n.updated)}"
-        >${relTime(n.updated)}</span
-      >
+      <span class="time" title="Last activity ${relTime(n.updated)}">
+        <span class="time-label">${relTime(n.updated)}</span>
+        ${n.unread ? html`<span class="agent-unread" role="img" aria-label=${`${n.title} — new reply, not yet viewed`} title="New reply, not yet viewed"></span>` : nothing}
+      </span>
     </div>
   </${tag}>`;
 }
@@ -529,9 +537,7 @@ export function activeAgentRowT(
 export function renderSidebar(): void {
   // Invariant: Repainting during imperative rename/swipe would destroy input or
   // overwrite live gesture classes. Freeze until the interaction completes.
-  if (renaming || (swipe && swipe.active) || dragActive || trayOpen()) return;
-  const shown = state.nodes[state.selectedId];
-  if (shown) markSeen(shown);
+  if (renaming || rowTouch.active() || isDraggingAgent()) return;
   if (
     !state.nodes[state.cursorId] &&
     state.nodes[state.selectedId] &&
@@ -554,11 +560,11 @@ export function renderSidebar(): void {
   const entries = visibleTree();
   const rows = entries.flatMap((e) => (e.n ? [e.n] : []));
   // Invariant: A vanished cursor cannot retain an armed delete.
-  if (deleteArmed && !rows.find((n) => n.id === state.cursorId)) {
-    deleteArmed = false;
-    clearTimeout(disarmTimer);
-    titleEl.classList.remove("armed");
-  }
+  if (deleteArmed && !rows.find((n) => n.id === state.cursorId))
+    clearDeleteArm();
+  const focused = document.activeElement;
+  const hadListFocus =
+    focused instanceof HTMLElement && listEl.contains(focused);
   // Invariant: One section per backend, in backends() order; the home's rows
   // sit directly in the list, each remote's below its divider and header.
   render(
@@ -605,7 +611,7 @@ export function renderSidebar(): void {
                 : `${label} is offline`}
               ?disabled=${!connected}
               ?hidden=${sharedTrees !== null}
-              @click=${() => startDraft({ parent: null, backendLabel: label })}
+              @click=${() => startDraft(label)}
             >
               ${unsafeHTML(NEW_ICON)}
             </button>
@@ -616,14 +622,15 @@ export function renderSidebar(): void {
     )}`,
     listEl,
   );
+  rowTouch.sync();
 
   // Invariant: Opening gets one centring pass after keyed row creation, and
   // again when the open row moves to another section. Polls never otherwise
-  // recenter or override scrolling; DOM focus remains untouched.
+  // recenter or override scrolling.
   let section: string | null = null;
   let title = "";
   for (const entry of entries) {
-    if (entry.header) title = entry.header.title;
+    if (entry.header) title = sectionKey(entry.header);
     else if (entry.n?.id === state.selectedId) section = title;
   }
   if (section !== null) {
@@ -639,6 +646,13 @@ export function renderSidebar(): void {
     (id) =>
       listEl.querySelector<HTMLElement>(`.agent[data-id="${CSS.escape(id)}"]`),
   );
+  // Lit's keyed moves can blur a control even when it survives the render.
+  if (
+    hadListFocus &&
+    document.activeElement === document.body &&
+    listEl.contains(focused)
+  )
+    restoreMovedListControl(focused);
 }
 
 window.addEventListener("recurse:stop-pending", () => renderSidebar());
@@ -652,7 +666,6 @@ export function selectAgent(
   skipComposerSnapshot = false,
 ): void {
   if (id !== state.selectedId) disarmDelete();
-  noteOpened(id);
   if (id !== state.cursorId || id !== state.selectedId)
     window.dispatchEvent(new Event("recurse:selection-change"));
   const treeFocused = listEl.contains(document.activeElement);
@@ -667,7 +680,7 @@ export function selectAgent(
   // below, while draft promotion transfers both views to the newly created
   // conversation.
   state.draft = null;
-  folds.noteSelection(id);
+  noteSelection(id);
   state.selectedId = id;
   state.cursorId = id;
   if (outgoing === DRAFT && preserveAttachments) promoteComposerOwner(id);
@@ -678,9 +691,8 @@ export function selectAgent(
   // Invariant: Cancel departed work before registering the new visit's probes.
   // Re-selecting the same conversation keeps still-relevant work.
   if (id !== outgoing) abandonBackgroundWarming();
-  // Invariant: Retarget panels at selection before any cold/failed fetch.
-  // Withhold mismatched currentConv; render panels only after their thread data
-  // so prior-agent controls and late responses never act on a new selection.
+  // End the old pane visit before the focused read. The new grid can paint
+  // immediately, but its panes never receive the previous agent's data.
   beginPaneVisit(id);
   // Invariant: Only a navigation that will read this conversation is an
   // interaction worth timing. Reclaiming a deleted selection passes
@@ -702,12 +714,10 @@ export function selectAgent(
   // Invariant: Warm cached threads stay interactive while reconciling. Cold
   // switches stand down old chrome; owner-preserving draft promotion is already
   // this conversation and must never dim or become inert.
-  if (id !== DRAFT)
-    noteConversationSwitch(id, showCached(id) || preserveAttachments);
+  if (id !== DRAFT) showSelectedConversation(id, preserveAttachments);
   preloadSkills();
-  // Invariant: Start the focused read BEFORE rendering the panels. It holds the
-  // background queue for its whole flight, so a closed panel's availability
-  // probe is queued behind it instead of taking a connection ahead of it.
+  // Dispatch the focused read before mounting saved panes. Its hold keeps
+  // closed-pane probes from taking a connection ahead of the focused read.
   if (refetch) refreshConv();
   syncPanes();
   renderSidebar();
@@ -716,19 +726,9 @@ export function selectAgent(
   refreshUpBtn();
 }
 
-/** Shows the already-open conversation's chat without reading it again. */
-function showOpenConversation(id: string): void {
-  if (state.cursorId !== id) {
-    state.cursorId = id;
-    renderSidebar();
-  }
-  if (phoneNavigation()) syncHistoryToSelection();
-  else focusComposerAtEnd();
-}
-
 // Climbs the live routing parent via goUp; browser Back remains a separate
 // return-to-previous-view action, regardless of navigation depth.
-export function currentParent(): string | null {
+function currentParent(): string | null {
   if (state.draft) return state.draft.parent;
   if (!state.selectedId || state.selectedId === DRAFT) return null;
   return (
@@ -737,10 +737,10 @@ export function currentParent(): string | null {
     null
   );
 }
-export function goUp(): boolean {
+function goUp(): boolean {
   const target = currentParent();
   if (!target) return false;
-  if (!guardLeaveComments()) return false;
+  if (!guardLeaveComments(() => void goUp())) return false;
   selectAgent(target);
   return true;
 }
@@ -753,6 +753,12 @@ function currentHistoryView(): HistoryView {
 }
 
 export function syncHistoryToSelection(): void {
+  const correction = correctingHistory;
+  if (!deferImageVisitSelectionHistory(() => writeSelectionHistory(correction)))
+    writeSelectionHistory(correction);
+}
+
+function writeSelectionHistory(correctingHistory: boolean): void {
   const next = currentHistoryView();
   const url = agentLinkUrl(location.href, next.agent, correctingHistory);
   if (syncPhoneSelection(next, url, correctingHistory)) return;
@@ -776,8 +782,7 @@ export function syncHistoryToSelection(): void {
   } catch {}
 }
 
-// Corrects the current history entry without creating an unchosen Back step.
-// Used by boot restore, history replay, deletion and login recovery.
+// Corrects the current entry without creating an unchosen Back step.
 export function asHistoryCorrection<T>(select: () => T): T {
   correctingHistory = true;
   try {
@@ -792,9 +797,7 @@ export function canonicalizeAgentUrl(): void {
   asHistoryCorrection(syncHistoryToSelection);
 }
 
-// Unopenable history entries remain addressable across transient tree misses.
-// Only rejected cold-load links strip: there is no prior entry worth
-// preserving.
+// Rejected cold links strip; history replay keeps its entry on transient misses.
 function keepEntryAddressing(view: HistoryView): void {
   const base =
     history.state && typeof history.state === "object" ? history.state : {};
@@ -807,18 +810,19 @@ function keepEntryAddressing(view: HistoryView): void {
   } catch {}
 }
 
-export function reportAgentUnavailable(): void {
-  // Invariant: Deliberately one message for unknown, malformed, deleted, and
-  // no-longer- visible ids: the reader learns the link cannot be opened, and
-  // nothing distinguishes an agent that never existed from one that is not
-  // theirs.
+function reportAgentUnavailable(): void {
+  // Invariant: Malformed, missing, deleted and hidden links look the same.
   requestUiStatus("That agent link is not available");
 }
 
-// URL traversals can be undone for unsent work; app push/replace fire no event.
+export function finishBootLink(unavailable = false): void {
+  canonicalizeAgentUrl();
+  if (unavailable) reportAgentUnavailable();
+  else openArtifactLink();
+}
+// URL traversals can be undone for unsent work; push/replace fire no event.
 let lastHandledEntry = "";
 const LINK_WAIT_MS = 5000;
-/** Open embedded link {id} once a tree read lists it, or fail after 5 s. */
 function openWhenListed(id: string, traversed: boolean): void {
   const hash = location.hash;
   const finish = () => {
@@ -829,17 +833,17 @@ function openWhenListed(id: string, traversed: boolean): void {
   const listed = () => visibleAgent(id) && finish();
   const bound = setTimeout(finish, LINK_WAIT_MS);
   addEventListener("recurse:tree-authoritative", listed);
-  void poll();
+  void refreshSidebarTree();
 }
 function openHistoryEntry(traversed: boolean, listed = false): void {
   if (reloadChangedTreeLink() || phoneListEntry()) return;
-  // Invariant: Before the first tree read nothing can be resolved, and boot
-  // restore will consume whatever the URL says. Leave both the selection and
-  // the URL alone rather than reporting an agent unavailable that was simply
-  // not read yet.
+  // Invariant: Boot restores the URL after the first tree read. Until then
+  // leave the URL and selection alone instead of reporting the link missing.
   const fallback = visibleRows()[0]?.id;
   if (!fallback) return;
   const entry = readHistoryView(history.state, location.hash);
+  const current = currentHistoryView();
+  if (entry.draft && current.draft && entry.agent === current.agent) return;
   if (!readAgentLink(location.hash).present)
     entry.agent = state.selectedId || fallback;
   const known = visibleAgent(entry.agent);
@@ -849,9 +853,8 @@ function openHistoryEntry(traversed: boolean, listed = false): void {
   // Invariant: Deduplicate navigation by full input and unchanged outgoing
   // view. Popstate/hashchange describe one traversal; later same-URL navigation
   // still counts, while refusals and unavailable notices happen only once.
-  const current = currentHistoryView();
   const handled = [
-    location.href,
+    [location.href, history.state?.artifactView?.visit].join("\u0001"),
     entry.agent,
     entry.draft,
     current.agent,
@@ -873,7 +876,7 @@ function openHistoryEntry(traversed: boolean, listed = false): void {
   // Invariant: Unsent comments undo refused navigation, never push
   // replacements. Repeated Back must not grow history or discard the original
   // entry.
-  if (!guardLeaveComments()) {
+  if (!guardLeaveComments(() => history.go(traversed ? -1 : 1))) {
     if (traversed) history.go(1);
     else history.back();
     return;
@@ -889,57 +892,55 @@ window.addEventListener("popstate", () => openHistoryEntry(true));
 window.addEventListener("hashchange", () => openHistoryEntry(false));
 
 export function treeAscendOrCollapse(): void {
+  const target = state.cursorId || anchorId();
+  const entry = visibleTree().find((e) => e.n?.id === target);
+  if (entry?.hasChildren && !entry.collapsed) {
+    foldAgent(target);
+    renderSidebar();
+    if (state.nodes[target])
+      announceNode(state.nodes[target], "Collapsed subagents");
+    return;
+  }
   const anchor = anchorId();
   const action = resolveHAction(
     state.cursorId,
     anchor,
     anchorHasChildren(anchor),
-    folds.collapsedAgent() === anchor,
+    collapsedAgent() === anchor,
   );
   if (action === "collapse") {
-    folds.foldAgent(anchor);
+    foldAgent(anchor);
     renderSidebar();
     if (state.nodes[anchor])
       announceNode(state.nodes[anchor], "Collapsed subagents");
     return;
   }
-  const up = currentParent();
-  if (up && guardLeaveComments()) selectAgent(up);
+  goUp();
 }
 
 export function treeExpandIfCollapsed(): boolean {
+  const target = state.cursorId || anchorId();
+  const entry = visibleTree().find((e) => e.n?.id === target);
+  if (entry?.hasChildren && entry.collapsed) {
+    unfoldAgent(target);
+    keepSubagentsOpen(target, true);
+    renderSidebar();
+    if (state.nodes[target])
+      announceNode(state.nodes[target], "Expanded subagents");
+    return true;
+  }
   const anchor = anchorId();
   if (
-    resolveLAction(
-      state.cursorId,
-      anchor,
-      folds.collapsedAgent() === anchor,
-    ) !== "expand"
+    resolveLAction(state.cursorId, anchor, collapsedAgent() === anchor) !==
+    "expand"
   )
     return false;
-  folds.unfoldAgent();
-  folds.keepSubagentsOpen(anchor);
+  unfoldAgent(anchor);
+  keepSubagentsOpen(anchor, true);
   renderSidebar();
   if (state.nodes[anchor])
     announceNode(state.nodes[anchor], "Expanded subagents");
   return true;
-}
-
-export function focusAgentTree(): boolean {
-  renderSidebar();
-  const row = listEl.querySelector<HTMLElement>(
-    `.agent[data-id="${CSS.escape(state.cursorId)}"]`,
-  );
-  row?.focus();
-  return !!row && document.activeElement === row;
-}
-
-export function restoreAgentFocus(): boolean {
-  if (focusAgentTree()) return true;
-  if (!matchMedia("(max-width: 700px)").matches) return false;
-  const menu = document.getElementById("menu-btn");
-  menu?.focus();
-  return document.activeElement === menu;
 }
 
 export function moveCursor(id: string): void {
@@ -994,21 +995,24 @@ export function armDelete(timeoutMs = 3000): void {
   trashBtn.classList.toggle("armed", onOpen);
   trashBtn.querySelector(".action-label")!.textContent = onOpen
     ? "Confirm delete agent and descendants"
-    : "Delete";
+    : "Delete agent";
   if (onOpen) trashHold.pin();
   renderSidebar();
   clearTimeout(disarmTimer);
   if (timeoutMs > 0)
     disarmTimer = setTimeout(disarmDelete, timeoutMs) as unknown as number;
 }
-export function disarmDelete(): void {
-  if (!deleteArmed) return;
+function clearDeleteArm(): void {
   deleteArmed = false;
   clearTimeout(disarmTimer);
   titleEl.classList.remove("armed");
   trashBtn.classList.remove("armed");
-  trashBtn.querySelector(".action-label")!.textContent = "Delete";
+  trashBtn.querySelector(".action-label")!.textContent = "Delete agent";
   trashHold.hide();
+}
+export function disarmDelete(): void {
+  if (!deleteArmed) return;
+  clearDeleteArm();
   renderSidebar();
 }
 document.addEventListener(
@@ -1108,10 +1112,10 @@ export function hasPendingDeleteSelection(id: string): boolean {
   );
 }
 
-// Keyboard and swipe deletion share the same confirmation and navigation path.
+// Keyboard and swipe deletion share the same navigation path.
 // A refused deletion carries the server's own diagnostic: prefer it, fall
 // back to the bare status, and keep the line bounded for the status banner.
-export function deleteFailureMessage(status: number, body: unknown): string {
+function deleteFailureMessage(status: number, body: unknown): string {
   const detail = (body as { detail?: unknown } | null)?.detail;
   if (typeof detail !== "string" || !detail) return `HTTP ${status}`;
   return detail.length > 240 ? detail.slice(0, 239) + "…" : detail;
@@ -1119,7 +1123,7 @@ export function deleteFailureMessage(status: number, body: unknown): string {
 
 class DeleteRefused extends Error {}
 
-export function killAgent(dying: string | null | undefined): void {
+function killAgent(dying: string | null | undefined): void {
   if (!dying || !state.nodes[dying]) return;
   trashHold.hide();
   const before = { ...state.nodes };
@@ -1201,6 +1205,7 @@ export function killAgent(dying: string | null | undefined): void {
           for (const id of removedIds) conversationUiState.remove(id);
         }
       };
+      if (r.ok) treeFor(dying)?.invalidate();
       if (r.status === 202) {
         // Invariant: Accepted async deletion stays hidden until omission/parked
         // failure. Mark confirmed before UI work so a paint error cannot undo
@@ -1210,7 +1215,7 @@ export function killAgent(dying: string | null | undefined): void {
         settleRemovalSelection();
         pendingDeletes.delete(dying);
         const title = op.removedNodes[dying]?.title || "agent";
-        announceMove(`Deleting ${title}: the backend is removing it`);
+        announce(`Deleting ${title}: the backend is removing it`);
         renderSidebar();
         return;
       }
@@ -1233,7 +1238,7 @@ export function killAgent(dying: string | null | undefined): void {
       // inspectability.
       const reason = error instanceof DeleteRefused ? error.message : "";
       const title = op.removedNodes[dying]?.title || "agent";
-      announceMove(`Deleting ${title} failed${reason ? ": " + reason : ""}`);
+      announce(`Deleting ${title} failed${reason ? ": " + reason : ""}`);
       requestUiStatus("Delete failed");
       // Invariant: Restore only this operation's nodes, then reapply any
       // overlapping/newer tombstones. A failed request never changes the
@@ -1248,11 +1253,10 @@ export function killAgent(dying: string | null | undefined): void {
         state.cursorId = state.selectedId;
       renderSidebar();
     })
-    .finally(() => poll());
+    .finally(() => refreshSidebarTree());
 }
 
 interface PendingReparent {
-  /** The new parent; null is the top level. */
   to: string | null;
 }
 const pendingReparents = new Map<string, PendingReparent>();
@@ -1266,7 +1270,7 @@ export function applyPendingReparentMasks(nodes: TreeNode[]): TreeNode[] {
       pendingReparents.delete(source);
       continue;
     }
-    if ((node.parent ?? null) === op.to) {
+    if (node.parent === op.to) {
       pendingReparents.delete(source);
       continue;
     }
@@ -1279,27 +1283,26 @@ export function applyPendingReparentMasks(nodes: TreeNode[]): TreeNode[] {
   return nodes;
 }
 
-/** Move `source` under `target`, or to the top level when `target` is null. */
-export function reparentAgent(source: string, target: string | null): void {
+function reparentAgent(source: string, target: string | null): void {
   // Invariant: Agents never move between backends or within a remote.
   if (
     parseConversationId(source).label ||
-    (target && parseConversationId(target).label)
+    (target !== null && parseConversationId(target).label)
   )
     return;
   const node = state.nodes[source];
-  const reason = moveValidity(state.nodes, source, target);
-  if (!node || (reason !== "ok" && reason !== "noop")) return;
-  if ((node.parent ?? null) === target) return;
+  if (!node || !canDrop(state.nodes, source, target)) return;
+  if (node.parent === target) return;
   const from = node.parent;
+  const targetTitle = target ? state.nodes[target]?.title || target : null;
   const op: PendingReparent = { to: target };
   pendingReparents.set(source, op);
   node.parent = target;
   selectAgent(source);
-  announceMove(
-    target
-      ? `Moved ${node.title} under ${state.nodes[target]?.title || target}`
-      : `Moved ${node.title} to the top level`,
+  announce(
+    targetTitle
+      ? `Moved ${node.title} under ${targetTitle}`
+      : `Moved ${node.title} to top level`,
   );
   backendFor(source)
     .jpost(`/api/conversations/${source}/reparent`, {
@@ -1311,14 +1314,13 @@ export function reparentAgent(source: string, target: string | null): void {
     .catch(() => {
       pendingReparents.delete(source);
       if (state.nodes[source]) state.nodes[source].parent = from;
-      announceMove(`Move of ${node.title} was rejected`);
+      announce(`Move of ${node.title} was rejected`);
       renderSidebar();
     })
-    .finally(() => poll());
+    .finally(() => refreshSidebarTree());
 }
 
 const shareBtn = $<HTMLButtonElement>("#share-link-btn")!;
-let shareNoticeTimer = 0;
 shareBtn.onclick = async () => {
   let node = state.nodes[state.selectedId];
   if (!node) return;
@@ -1327,14 +1329,10 @@ shareBtn.onclick = async () => {
     seen.add(node.id);
     node = state.nodes[node.parent];
   }
-  const copied = await copyText(treeLinkUrl(location.href, [node.id]));
-  const notice = $("#share-link-status")!;
-  notice.textContent = copied ? "Link copied" : "Could not copy link";
-  notice.hidden = false;
-  clearTimeout(shareNoticeTimer);
-  shareNoticeTimer = window.setTimeout(() => {
-    notice.hidden = true;
-  }, 1800);
+  await copyLink(
+    treeLinkUrl(location.href, [node.id]),
+    $("#share-link-status")!,
+  );
 };
 
 // ---------------- up-to-parent button (visible twin of the phone back button)
@@ -1349,7 +1347,7 @@ const trashHold = attachHoldTip(trashBtn, document, {
     trashBtn.closest("#pane-menu")
       ? null
       : trashBtn.classList.contains("on")
-        ? isArmed()
+        ? deleteArmed
           ? "Tap again to delete this agent and all its descendants"
           : "Delete this agent and all its descendants"
         : null,
@@ -1362,7 +1360,7 @@ const trashHold = attachHoldTip(trashBtn, document, {
 });
 trashBtn.onclick = () => {
   if (trashHold.takeHoldConsumed()) return;
-  if (isArmed() && state.cursorId === state.selectedId) {
+  if (deleteArmed && state.cursorId === state.selectedId) {
     disarmDelete();
     killAgent(state.selectedId);
   } else {
@@ -1377,17 +1375,13 @@ export function refreshUpBtn(authoritativeTree = false): void {
   const hasParent = currentParent() !== null;
   upTop.classList.toggle("on", hasParent);
   const selectedSaved = !!state.selectedId && state.selectedId !== DRAFT;
-  const cachedSelection = selectedSaved
-    ? state.convCache.peek(state.selectedId)
-    : undefined;
   const savedAgent =
     selectedSaved &&
     (visibleAgent(state.selectedId) ||
       // Invariant: Before the first tree response, a selected deep link or
       // cached conversation is enough to show the affordance. Once a response
       // lands, only its own rows keep it visible.
-      (!treeSnapshotKnown &&
-        (cachedSelection !== undefined || state.selectedId !== "")));
+      !treeSnapshotKnown);
 
   shareBtn.hidden = !savedAgent;
   trashBtn.classList.toggle("on", savedAgent);
@@ -1395,18 +1389,73 @@ export function refreshUpBtn(authoritativeTree = false): void {
 }
 
 // The phone list is a screen, not a dismissible drawer.
+const SIDEBAR_HIDDEN_KEY = "recurse.sidebarHidden";
+const SIDEBAR_SCROLL_KEY = "recurse.sidebarScrollTop";
 const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
-export function mobileSidebarOpen(): boolean {
-  return phoneListEntry();
+if (!embedded) {
+  try {
+    if (localStorage.getItem(SIDEBAR_HIDDEN_KEY) === "1") {
+      sidebar.classList.add("desktop-hidden");
+      menuBtn.setAttribute("aria-expanded", "false");
+    }
+  } catch {}
 }
+let sidebarScrollRestored = false;
+let sidebarScrollTimer = 0;
+function restoreSidebarScroll(): void {
+  if (sidebarScrollRestored || embedded) return;
+  try {
+    const raw = localStorage.getItem(SIDEBAR_SCROLL_KEY);
+    if (!raw) {
+      sidebarScrollRestored = true;
+      return;
+    }
+    const target = Number(raw);
+    if (
+      Number.isFinite(target) &&
+      target > 0 &&
+      listEl.scrollHeight > listEl.clientHeight
+    ) {
+      listEl.scrollTop = target;
+      sidebarScrollRestored = true;
+    }
+  } catch {
+    sidebarScrollRestored = true;
+  }
+}
+listEl.addEventListener(
+  "scroll",
+  () => {
+    if (embedded) return;
+    clearTimeout(sidebarScrollTimer);
+    sidebarScrollTimer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          SIDEBAR_SCROLL_KEY,
+          String(Math.round(listEl.scrollTop)),
+        );
+      } catch {}
+    }, 150);
+  },
+  { passive: true },
+);
+addEventListener("recurse:tree-authoritative", () =>
+  requestAnimationFrame(restoreSidebarScroll),
+);
 menuBtn.onclick = () => {
   if (phoneNavigation()) {
-    if (!phoneListEntry() && guardLeaveComments()) history.back();
+    if (!phoneListEntry() && guardLeaveComments(() => openPhoneAgentList()))
+      openPhoneAgentList();
     return;
   }
   const hidden = sidebar.classList.toggle("desktop-hidden");
   menuBtn.setAttribute("aria-expanded", String(!hidden));
+  if (!embedded) {
+    try {
+      localStorage.setItem(SIDEBAR_HIDDEN_KEY, hidden ? "1" : "0");
+    } catch {}
+  }
 };
 
 // Optimistic F2/touch rename survives polls, waiting for running settle.
@@ -1428,7 +1477,7 @@ export function commitRename(): boolean {
   return true;
 }
 
-/** Optimistically retitle a conversation (sidebar edit or /rename). */
+/** Apply the same ordered optimistic rename from a row or the composer. */
 export async function renameConversation(
   id: string,
   val: string,
@@ -1447,23 +1496,21 @@ export async function renameConversation(
       title_order: action.order,
     });
     if (!r.ok) throw new Error("rename failed");
-    // Invariant: Reconcile to the normalized stored title, not raw input.
-    // Whitespace/length normalization can otherwise pin a stale overlay
-    // forever; a newer rename always wins.
+    // Invariant: Reconcile normalized titles only for the latest ordered edit.
     const { title, superseded, pending } = (await r.json()) as {
       title: string;
       superseded?: boolean;
       pending?: boolean;
     };
-    const optimistic = state.pendingTitles[id];
-    if (!titleActions.isCurrent(id, action) || optimistic?.title !== val)
+    if (
+      !titleActions.isCurrent(id, action) ||
+      state.pendingTitles[id]?.title !== val
+    )
       return true;
-    if (superseded) {
-      delete state.pendingTitles[id];
-    } else {
-      // Invariant: An idle rename was applied before replying; keep the
-      // acknowledged overlay through the next causal tree reconciliation so
-      // the open conversation's older cached title cannot flash back.
+    if (superseded) delete state.pendingTitles[id];
+    else {
+      // Invariant: Keep acknowledged titles through causal tree reconciliation;
+      // cached conversation titles must not flash back before the next read.
       state.pendingTitles[id] = {
         title,
         acknowledged: true,
@@ -1478,7 +1525,7 @@ export async function renameConversation(
       state.pendingTitles[id]?.title === val
     )
       delete state.pendingTitles[id];
-    poll();
+    refreshSidebarTree();
     return false;
   }
 }
@@ -1530,419 +1577,24 @@ export function startRename(id: string): void {
   input.addEventListener("mousedown", (e) => e.stopPropagation());
 }
 
-const rowOf = (e: Event): HTMLElement | null =>
-  (e.target as HTMLElement | null)?.closest<HTMLElement>(".agent") || null;
-let touchActionHandled = false;
-let longPressTimer = 0;
-const SWIPE_START = 12;
-const TRAY_OVERSHOOT = 24;
-const FULL_SWIPE = 0.6;
-/** Past the tray, the row moves this fraction of the finger: a rubber band. */
-const BAND = 0.55;
-// HIG Motion: brief springs that follow the gesture; none under Reduce Motion.
-const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const SPRING = "var(--motion-move) cubic-bezier(0.25, 1.1, 0.5, 1)";
-interface Swipe {
-  row: HTMLElement;
-  id: string | undefined;
-  x0: number;
-  y0: number;
-  dx: number;
-  active: boolean;
-  rect: DOMRect | null;
-  left: HoldItem[];
-  right: HoldItem[];
-  /** The outermost action a full swipe arms; it runs on release. */
-  full: HoldItem | null;
-}
-/** The row swipe in progress; swipeTrays lists what each side reveals. */
-let swipe: Swipe | null = null;
-let pressAt = [0, 0];
-let trayRow: HTMLElement | null = null;
-
-/** The swipe trays' actions for agent `id`, built from its hold-menu items.
- * Like Mail, a right swipe shows Expand/Collapse and Read/Unread, a left swipe
- * More, Pin and Archive, and a long left swipe archives. */
-function swipeTrays(id: string, row: HTMLElement) {
-  const items = rowHoldItems(actionsById.get(id) ?? [], id, () =>
-    startRename(id),
-  );
-  const pick = (pattern: RegExp) =>
-    items.filter((item) => pattern.test(item.label));
-  const expanded = row.getAttribute("aria-expanded");
-  const left: HoldItem[] = [];
-  if (expanded)
-    left.push({
-      label: expanded === "false" ? "Expand" : "Collapse",
-      icon: expanded === "false" ? EXPAND_ALL_ICON : COLLAPSE_ALL_ICON,
-      run: () => foldRow(id, expanded === "false"),
-    });
-  const node = state.nodes[id];
-  if (node) {
-    const isUnread = needsInput(node);
-    left.push({
-      label: isUnread ? "Read" : "Unread",
-      icon: MESSAGE_ICON,
-      run: () => {
-        if (isUnread) markRead(node);
-        else markUnread(id);
-        renderSidebar();
-      },
-    });
-  }
-  const right: HoldItem[] = [
-    {
-      label: "More",
-      icon: MORE_ICON,
-      run: (anchor) =>
-        openHold(items, anchor.left + anchor.width / 2, anchor.top),
-    },
-    ...pick(/^(pin|unpin)$/i),
-    ...pick(/^(archive|unarchive)$/i),
-  ];
-  return { left, right };
-}
-
 function foldRow(id: string, expand: boolean): void {
   if (expand) {
-    if (folds.collapsedAgent() === id) folds.unfoldAgent();
-    folds.keepSubagentsOpen(id);
-  } else folds.foldAgent(id);
+    unfoldAgent(id);
+    keepSubagentsOpen(id, true);
+  } else foldAgent(id);
   renderSidebar();
   const node = state.nodes[id];
   if (node)
     announceNode(node, expand ? "Expanded subagents" : "Collapsed subagents");
 }
 
-/** The touch that closed an open tray, so it does not also start a swipe. */
-let trayClosedBy: Event | null = null;
-document.addEventListener(
-  "touchstart",
-  (e: TouchEvent) => {
-    // Invariant: Like Mail, a touch outside an open tray only closes it; the
-    // row touched to close it does not open or start a swipe.
-    if (!trayOpen() || trayContains(e.target)) return;
-    if (rowOf(e)) touchActionHandled = true;
-    trayClosedBy = e;
-    closeTray();
-  },
-  { capture: true, passive: true },
-);
-
-/** Slide the open row back, hide its tray and repaint the frozen list. */
-function closeTray(): void {
-  hideTray(true);
-  const row = trayRow;
-  trayRow = null;
-  resetRow(row, true);
-  renderSidebar();
-}
-
-function resetRow(row: HTMLElement | null, animate: boolean): void {
-  if (!row) return;
-  row.classList.remove("swiping", "dismiss-armed");
-  if (animate && !reducedMotion.matches)
-    row.style.transition = `transform ${SPRING}, opacity var(--motion-move) ease`;
-  else row.style.transition = "";
-  row.style.transform = "";
-  row.style.opacity = "";
-}
-
-listEl.addEventListener(
-  "touchstart",
-  (e: TouchEvent) => {
-    if (renaming || e.touches.length > 1) return;
-    if (e === trayClosedBy || trayContains(e.target)) return;
-    const t = e.touches[0];
-    const header = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-      ".tree-section-header",
-    );
-    const section = sectionsByTitle.get(header?.dataset.sectionKey ?? "");
-    clearTimeout(longPressTimer);
-    pressAt = [t.clientX, t.clientY];
-    if (section?.actions.length)
-      longPressTimer = setTimeout(
-        () => openHold(sectionHoldItems(section), t.clientX, t.clientY),
-        450,
-      ) as unknown as number;
-    const row = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-      ".agent",
-    );
-    if (!row) return;
-    const id = row.dataset.id;
-    swipe = {
-      row,
-      id,
-      x0: t.clientX,
-      y0: t.clientY,
-      dx: 0,
-      active: false,
-      rect: null,
-      left: [],
-      right: [],
-      full: null,
-    };
-    touchActionHandled = false;
-    // Invariant: Holding opens the row's action menu, Rename last; the row's
-    // own tap-open is swallowed afterwards. A draft row has no actions.
-    if (id && id !== DRAFT)
-      longPressTimer = setTimeout(() => {
-        if (!swipe || swipe.active) return;
-        touchActionHandled = true;
-        swipe = null;
-        const items = rowHoldItems(actionsById.get(id) ?? [], id, () =>
-          startRename(id),
-        );
-        openHold(items, t.clientX, t.clientY);
-      }, 450) as unknown as number;
-  },
-  { passive: true },
-);
-
-listEl.addEventListener(
-  "touchmove",
-  (e: TouchEvent) => {
-    const t = e.touches[0];
-    if (holdOpen()) {
-      e.preventDefault();
-      return moveHold(t.clientX, t.clientY);
-    }
-    const [x, y] = pressAt;
-    if (Math.hypot(t.clientX - x, t.clientY - y) > SWIPE_START)
-      clearTimeout(longPressTimer);
-    if (!swipe) return;
-    const dx = t.clientX - swipe.x0,
-      dy = t.clientY - swipe.y0;
-    if (!swipe.active) {
-      // Invariant: First real movement kills the long-press. Commit to a
-      // horizontal swipe only when the travel is clearly sideways; a vertical
-      // drag hands off to scrolling.
-      if (Math.abs(dy) > SWIPE_START && Math.abs(dy) >= Math.abs(dx)) {
-        clearTimeout(longPressTimer);
-        swipe = null;
-        return;
-      }
-      if (Math.abs(dx) > SWIPE_START && Math.abs(dx) > Math.abs(dy)) {
-        clearTimeout(longPressTimer);
-        if (!swipe.id || swipe.id === DRAFT) {
-          swipe = null;
-          return;
-        }
-        swipe.active = true;
-        swipe.row.style.transition = "";
-        swipe.rect = swipe.row.getBoundingClientRect();
-        Object.assign(swipe, swipeTrays(swipe.id, swipe.row));
-        swipe.row.classList.add("swiping");
-      } else return;
-    }
-    e.preventDefault();
-    const rect = swipe.rect!;
-    const items = dx > 0 ? swipe.left : swipe.right;
-    const room = trayWidth(items);
-    const travel = Math.abs(dx);
-    const shown = items.length
-      ? Math.min(
-          rect.width * 0.9,
-          travel <= room ? travel : room + (travel - room) * BAND,
-        )
-      : Math.min(TRAY_OVERSHOOT, travel * 0.3);
-    swipe.dx = Math.sign(dx) * shown;
-    swipe.row.style.transform = `translateX(${swipe.dx}px)`;
-    // Spec: As in iOS (performsFirstActionWithFullSwipe), a full swipe arms
-    // the outermost action: it stretches across the tray and runs on release.
-    const outer = dx > 0 ? items[0] : items[items.length - 1];
-    const full = outer && travel >= rect.width * FULL_SWIPE ? outer : null;
-    if (full && full !== swipe.full)
-      navigator.userActivation?.hasBeenActive && navigator.vibrate?.(8);
-    swipe.full = full;
-    swipe.row.classList.toggle(
-      "dismiss-armed",
-      !!swipe.full && /^archive$/i.test(swipe.full.label),
-    );
-    paintTray(
-      rect,
-      dx > 0 ? "left" : "right",
-      items,
-      Math.abs(swipe.dx),
-      false,
-      closeTray,
-      swipe.full,
-    );
-  },
-  { passive: false },
-);
-
-function endSwipe(): void {
-  clearTimeout(longPressTimer);
-  if (!swipe) return;
-  const s = swipe;
-  swipe = null;
-  if (!s.active) return;
-  const items = s.dx > 0 ? s.left : s.right;
-  const room = trayWidth(items);
-  if (s.full && s.id) {
-    // Invariant: Releasing a full swipe runs its armed action; Archive slides
-    // the row out first, others spring it back. The release does not open it.
-    touchActionHandled = true;
-    hideTray();
-    const action = s.full;
-    const anchor = s.row.getBoundingClientRect();
-    s.row.classList.remove("dismiss-armed");
-    if (/^archive$/i.test(action.label)) {
-      s.row.style.transition =
-        "transform var(--motion-fast) ease, opacity var(--motion-fast) ease";
-      s.row.style.transform = `translateX(-${s.rect?.width ?? 320}px)`;
-      s.row.style.opacity = "0";
-      setTimeout(() => {
-        action.run(anchor);
-        resetRow(s.row, false);
-        renderSidebar();
-      }, 150);
-    } else {
-      resetRow(s.row, true);
-      renderSidebar();
-      action.run(anchor);
-    }
-  } else if (items.length && Math.abs(s.dx) >= room / 2 && s.rect) {
-    // Invariant: Past half the tray, the row stays aside with its actions
-    // showing until a tap; the release does not open it.
-    touchActionHandled = true;
-    const shift = s.dx > 0 ? room : -room;
-    s.row.style.transition = reducedMotion.matches ? "" : `transform ${SPRING}`;
-    s.row.style.transform = `translateX(${shift}px)`;
-    trayRow = s.row;
-    paintTray(
-      s.rect,
-      s.dx > 0 ? "left" : "right",
-      items,
-      room,
-      true,
-      closeTray,
-    );
-  } else {
-    hideTray(true);
-    resetRow(s.row, true);
-    renderSidebar();
-  }
-}
-listEl.addEventListener("touchend", (e: TouchEvent) => {
-  const t = e.changedTouches[0];
-  // Invariant: A hold's release never also taps the row or header under it.
-  if (holdOpen() && t) {
-    e.preventDefault();
-    releaseHold(t.clientX, t.clientY);
-  }
-  endSwipe();
+const rowTouch = initRowTouch({
+  repaint: renderSidebar,
+  remove: killAgent,
+  rename: startRename,
+  renaming: isRenaming,
+  fold: foldRow,
+  section: (key) => sectionsByTitle.get(key),
+  actions: (id) => actionsById.get(id),
 });
-listEl.addEventListener("contextmenu", (e) => {
-  // Invariant: A touch hold's context menu would cancel the touch and menu.
-  if (holdOpen() || swipe) e.preventDefault();
-});
-listEl.addEventListener("touchcancel", () => {
-  // Invariant: A cancelled hold keeps its menu open for a tap.
-  clearTimeout(longPressTimer);
-  if (swipe && swipe.active) {
-    hideTray();
-    resetRow(swipe.row, true);
-  }
-  swipe = null;
-});
-
-// ---------------- pointer drag to re-parent (desktop mouse). A row dropped on
-// an agent moves under it; dropped in a gap between rows, it becomes their
-// sibling. Delegated on the persistent list to survive keyed re-renders;
-// re-render is frozen (dragActive) during the gesture and repainted after.
-function clearDropHighlight(): void {
-  for (const el of listEl.querySelectorAll(
-    ".agent:is(.drop-ok, .drop-bad, .drop-before, .drop-after)",
-  ))
-    el.classList.remove("drop-ok", "drop-bad", "drop-before", "drop-after");
-}
-function endDrag(): void {
-  clearDropHighlight();
-  if (dragSourceId) {
-    listEl
-      .querySelector(`.agent[data-id="${CSS.escape(dragSourceId)}"]`)
-      ?.classList.remove("drag-source");
-  }
-  dragSourceId = null;
-  if (dragActive) {
-    dragActive = false;
-    renderSidebar();
-  }
-}
-
-listEl.addEventListener("dragstart", (e: DragEvent) => {
-  const row = rowOf(e);
-  const id = row?.dataset.id;
-  // Invariant: A draft is not a saved agent and cannot be moved. Touch holds
-  // open the action menu instead of dragging.
-  if (!id || id === DRAFT || !state.nodes[id] || holdOpen() || swipe) {
-    e.preventDefault();
-    return;
-  }
-  dragSourceId = id;
-  dragActive = true;
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = "move";
-    try {
-      e.dataTransfer.setData("text/plain", id);
-    } catch {}
-  }
-  row!.classList.add("drag-source");
-});
-
-// The top and bottom thirds of a row are the gaps above and below it: a drop
-// there makes the source the row's sibling; the middle makes it a child.
-function dropAt(
-  e: DragEvent,
-): { row: HTMLElement; id: string; zone: DropZone } | null {
-  const row = rowOf(e);
-  const id = row?.dataset.id;
-  if (!row || !id || !state.nodes[id]) return null;
-  const box = row.getBoundingClientRect();
-  const y = (e.clientY - box.top) / box.height;
-  return { row, id, zone: y < 0.3 ? "before" : y > 0.7 ? "after" : "into" };
-}
-
-function dropValidity(
-  source: string,
-  at: { id: string; zone: DropZone },
-): ReparentReason {
-  if (at.id === source) return "noop";
-  return moveValidity(
-    state.nodes,
-    source,
-    dropParent(state.nodes, at.id, at.zone),
-  );
-}
-
-listEl.addEventListener("dragover", (e: DragEvent) => {
-  if (!dragSourceId) return;
-  const at = dropAt(e);
-  clearDropHighlight();
-  if (!at) return;
-  const reason = dropValidity(dragSourceId, at);
-  if (reason === "ok") {
-    e.preventDefault();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-    at.row.classList.add(at.zone === "into" ? "drop-ok" : `drop-${at.zone}`);
-  } else if (reason !== "noop") at.row.classList.add("drop-bad");
-});
-
-listEl.addEventListener("drop", (e: DragEvent) => {
-  e.preventDefault();
-  const source = dragSourceId;
-  const at = dropAt(e);
-  endDrag();
-  if (source && at && dropValidity(source, at) === "ok")
-    reparentAgent(source, dropParent(state.nodes, at.id, at.zone));
-});
-
-listEl.addEventListener("dragend", endDrag);
-
-/** Returning to the page marks the open conversation's reply as seen. */
-function renderWhenShown(): void {
-  if (!document.hidden) renderSidebar();
-}
-document.addEventListener("visibilitychange", renderWhenShown);
+initAgentDrag(rowTouch.blocksDrag, renderSidebar, reparentAgent);

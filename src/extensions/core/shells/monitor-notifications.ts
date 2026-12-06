@@ -1,43 +1,36 @@
-import { randomUUID } from "node:crypto";
-import { wrapSystemReminder } from "./rewrite.ts";
+// Coalesce monitor output into bounded, redacted wake batches for the shell
+// task. Each batch waits for its own acknowledgement before the next flushes.
 
-export const DEFAULT_MONITOR_WAKE_DEBOUNCE_MS = 1000;
-export const DEFAULT_MONITOR_WAKE_COOLDOWN_MS = 60_000;
-export const DEFAULT_MONITOR_WAKE_MAX_BYTES = 16 * 1024;
-export const DEFAULT_MONITOR_HEARTBEAT_PATTERN = /^idle$/i;
+import { randomUUID } from "node:crypto";
+import { REMINDER_MARKER_BYTES, REMINDERS } from "../../../reminder_text.ts";
+
+const DEFAULT_MONITOR_WAKE_DEBOUNCE_MS = 1000;
+const DEFAULT_MONITOR_WAKE_COOLDOWN_MS = 60_000;
+const DEFAULT_MONITOR_WAKE_MAX_BYTES = 16 * 1024;
+const DEFAULT_MONITOR_HEARTBEAT_PATTERN = /^idle$/i;
 
 const TRUNCATED =
   "\n… monitor output truncated; read the full log for complete output";
-export const MONITOR_NOISE_REMINDER =
-  "This monitor is too chatty. Cancel it and restart it with output only when the state changes.";
-/** The noise reminder as a distinctly-rendered reminder block. */
-export const MONITOR_NOISE_REMINDER_BLOCK = wrapSystemReminder(
-  MONITOR_NOISE_REMINDER,
-);
-const MONITOR_NOISE_REMINDER_SEPARATOR = "\n\n";
 const MONITOR_NOISE_REMINDER_LINES = 3;
+/** Bytes a chatty batch reserves for the noise advice and its separator. */
+const NOISE_RESERVE_BYTES =
+  byteLength(REMINDERS["chatty-monitor"].text) + REMINDER_MARKER_BYTES + 2;
 // Smallest cap preserving exact reminder plus safely clipped monitor text.
-export const MIN_MONITOR_WAKE_MAX_BYTES = Math.max(
+const MIN_MONITOR_WAKE_MAX_BYTES = Math.max(
   256,
-  byteLength(TRUNCATED) +
-    byteLength(MONITOR_NOISE_REMINDER_SEPARATOR) +
-    byteLength(MONITOR_NOISE_REMINDER_BLOCK) +
-    1,
+  byteLength(TRUNCATED) + NOISE_RESERVE_BYTES + 1,
 );
 const MAX_PENDING_LINES_PER_MONITOR = 100;
-export interface MonitorBatchDetails {
+interface MonitorBatchDetails {
   monitorBatchId: string;
+  /** At least three meaningful lines; the body leaves room for noise advice. */
+  chatty: boolean;
 }
 
-export type MonitorWakeDelivery = (
+type MonitorWakeDelivery = (
   message: string,
-  triggerTurn: boolean,
   details: MonitorBatchDetails,
 ) => void;
-export type MonitorWakeScheduler = (
-  callback: () => void,
-  delayMs: number,
-) => () => void;
 
 export interface MonitorWakeConfig {
   debounceMs: number;
@@ -52,11 +45,11 @@ interface PendingMonitor {
   omitted: number;
 }
 
-const defaultScheduler: MonitorWakeScheduler = (callback, delayMs) => {
+function schedule(callback: () => void, delayMs: number): () => void {
   const timer = setTimeout(callback, delayMs);
   timer.unref?.();
   return () => clearTimeout(timer);
-};
+}
 
 function byteLength(value: string): number {
   return Buffer.byteLength(value, "utf8");
@@ -95,23 +88,19 @@ export function redactMonitorLine(line: string): string {
 // next batch. Consecutive repeats and heartbeats stay only in the log.
 export class MonitorWakeCoalescer {
   private readonly deliver: MonitorWakeDelivery;
-  private readonly schedule: MonitorWakeScheduler;
   private readonly cfg: MonitorWakeConfig;
   private readonly pending = new Map<string, PendingMonitor>();
   private readonly lastMeaningfulLine = new Map<string, string>();
   private cancelScheduled: (() => void) | undefined;
-  private activeTurn = false;
-  private inflight: { id: string; shellIds: Set<string> } | undefined;
+  private inflight: { id: string } | undefined;
   private lastDeliveryAt = 0;
   private disposed = false;
 
   constructor(
     deliver: MonitorWakeDelivery,
     config: Partial<MonitorWakeConfig> = {},
-    schedule: MonitorWakeScheduler = defaultScheduler,
   ) {
     this.deliver = deliver;
-    this.schedule = schedule;
     const merged = {
       debounceMs: DEFAULT_MONITOR_WAKE_DEBOUNCE_MS,
       cooldownMs: DEFAULT_MONITOR_WAKE_COOLDOWN_MS,
@@ -127,27 +116,11 @@ export class MonitorWakeCoalescer {
     this.cfg = merged;
   }
 
-  turnStarted(): void {
-    this.activeTurn = true;
-  }
-
-  /** Return true only when this run consumed this coalescer's own batch. */
-  turnEnded(deliveredBatchIds: ReadonlySet<string> = new Set()): boolean {
-    this.activeTurn = false;
-    const matched = Boolean(
-      this.inflight && deliveredBatchIds.has(this.inflight.id),
-    );
-    if (matched) this.inflight = undefined;
+  /** Release the in-flight guard once this coalescer's own batch is consumed. */
+  turnEnded(deliveredBatchIds: ReadonlySet<string> = new Set()): void {
+    if (this.inflight && deliveredBatchIds.has(this.inflight.id))
+      this.inflight = undefined;
     this.scheduleFlush();
-    return matched;
-  }
-
-  hasInflightFor(shellId: string): boolean {
-    return this.inflight?.shellIds.has(shellId) ?? false;
-  }
-
-  isAwaitingTurn(): boolean {
-    return this.inflight !== undefined;
   }
 
   send(shellId: string, lines: readonly string[]): void {
@@ -172,15 +145,6 @@ export class MonitorWakeCoalescer {
     this.scheduleFlush();
   }
 
-  discard(shellId: string): void {
-    this.pending.delete(shellId);
-    this.lastMeaningfulLine.delete(shellId);
-    if (this.pending.size === 0) {
-      this.cancelScheduled?.();
-      this.cancelScheduled = undefined;
-    }
-  }
-
   dispose(): void {
     this.disposed = true;
     this.cancelScheduled?.();
@@ -193,7 +157,6 @@ export class MonitorWakeCoalescer {
   private scheduleFlush(): void {
     if (
       this.disposed ||
-      this.activeTurn ||
       this.inflight ||
       this.cancelScheduled ||
       this.pending.size === 0
@@ -203,14 +166,17 @@ export class MonitorWakeCoalescer {
     const cooldownRemaining =
       this.lastDeliveryAt + this.cfg.cooldownMs - Date.now();
     const delay = Math.max(0, this.cfg.debounceMs, cooldownRemaining);
-    this.cancelScheduled = this.schedule(() => {
+    this.cancelScheduled = schedule(() => {
       this.cancelScheduled = undefined;
       this.flush();
     }, delay);
   }
 
-  /** One wake-batch body exactly as it would be delivered. */
-  private formatBatch(batch: Array<[string, PendingMonitor]>): string {
+  /** One wake-batch body and whether it is chatty. */
+  private formatBatch(batch: Array<[string, PendingMonitor]>): {
+    message: string;
+    chatty: boolean;
+  } {
     const sections = batch.map(([shellId, pending]) => {
       const omitted =
         pending.omitted > 0
@@ -227,33 +193,27 @@ export class MonitorWakeCoalescer {
         ? `${sections.length} monitors emitted new output.\n\n`
         : "";
     const body = prefix + sections.join("\n\n");
-    return meaningfulLineCount >= MONITOR_NOISE_REMINDER_LINES
-      ? withNoiseReminder(body, this.cfg.maxBytes)
-      : clip(body, this.cfg.maxBytes);
+    const chatty = meaningfulLineCount >= MONITOR_NOISE_REMINDER_LINES;
+    const budget = this.cfg.maxBytes;
+    return {
+      message: clip(body, chatty ? budget - NOISE_RESERVE_BYTES : budget),
+      chatty,
+    };
   }
 
   private flush(): void {
-    if (
-      this.disposed ||
-      this.activeTurn ||
-      this.inflight ||
-      this.pending.size === 0
-    )
-      return;
+    if (this.disposed || this.inflight || this.pending.size === 0) return;
     const batch = [...this.pending.entries()];
     this.pending.clear();
-    const message = this.formatBatch(batch);
+    const { message, chatty } = this.formatBatch(batch);
     if (!message) return;
     // Invariant: Mark before re-entrant delivery can schedule another turn.
     // Only this batch's message id releases the guard, never unrelated turns.
     const batchId = randomUUID();
-    this.inflight = {
-      id: batchId,
-      shellIds: new Set(batch.map(([shellId]) => shellId)),
-    };
+    this.inflight = { id: batchId };
     this.lastDeliveryAt = Date.now();
     try {
-      this.deliver(message, true, { monitorBatchId: batchId });
+      this.deliver(message, { monitorBatchId: batchId, chatty });
     } catch {
       this.inflight = undefined;
       // Invariant: Restore failed delivery ahead of callback-queued output,
@@ -277,13 +237,4 @@ export class MonitorWakeCoalescer {
       this.scheduleFlush();
     }
   }
-}
-
-function withNoiseReminder(body: string, maxBytes: number): string {
-  const budget = Math.max(MIN_MONITOR_WAKE_MAX_BYTES, Math.floor(maxBytes));
-  const bodyBudget =
-    budget -
-    byteLength(MONITOR_NOISE_REMINDER_BLOCK) -
-    byteLength(MONITOR_NOISE_REMINDER_SEPARATOR);
-  return `${clip(body, bodyBudget)}${MONITOR_NOISE_REMINDER_SEPARATOR}${MONITOR_NOISE_REMINDER_BLOCK}`;
 }

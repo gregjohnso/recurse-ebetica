@@ -6,7 +6,8 @@ import type {
   EntryId,
   EntryRecord,
 } from "@earendil-works/pi-durable";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
+import { maskedError } from "../../tool_projection";
 import { projectionEntries, rowState } from "./durable_rows";
 
 type Rec = Record<string, unknown>;
@@ -35,7 +36,12 @@ async function messageRows(
     if (row.type !== "message" || !ROLES.has(String(message?.role))) return [];
     const timestamp =
       row.timestamp ?? new Date(Number(message!.timestamp)).toISOString();
-    return [[Number(row._offset), { type: "message", timestamp, message }]];
+    return [
+      [
+        Number(row._offset),
+        { type: "message", timestamp, message: maskedError(message!) as Rec },
+      ],
+    ];
   });
 }
 
@@ -62,7 +68,7 @@ type TranscriptReader = (
 ) => Promise<EntryRecord[]>;
 
 /** The same bounded window for a closed, read-only archive. */
-export async function transcriptEntries(
+async function transcriptEntries(
   read: TranscriptReader,
   options: TranscriptQuery,
 ): Promise<{ rows: Row[]; prev: number; next: number }> {

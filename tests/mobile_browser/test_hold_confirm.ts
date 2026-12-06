@@ -1,32 +1,22 @@
 import { expect } from "bun:test";
 import type { Browser, Page } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 import {
   captureErrors,
-  gotoRoot,
-  mockConversation,
+  openPage,
   runBrowserTests,
   type BrowserTest,
-} from "./common";
-import { idleConv, tree } from "./fixtures";
+} from "./harness";
+import {
+  mockConversation,
+  idleConv,
+  openFixtureConversation,
+  runConv,
+  tree,
+} from "./conversation_mock";
+import { gotoRoot, startNewAgent } from "./app_page";
 
 const idle = () => ({ ...idleConv(), pending: [] });
-const running = () => ({
-  ...idle(),
-  status: "running",
-  active_run: "run-hold",
-});
-const open = async (
-  page: any,
-  base: string,
-  conv: () => any,
-  status = "idle",
-) => {
-  await page.route(`${base}api/tree*`, (route: any) =>
-    route.fulfill({ json: [{ ...tree()[0], status }] }),
-  );
-  await mockConversation(page, base, "main", conv);
-  await gotoRoot(page, base);
-};
 const tip = async (page: any) => {
   const locator = page.locator(".hold-tip.on");
   await locator.waitFor();
@@ -111,7 +101,12 @@ export const tests: BrowserTest[] = [
       posts.push(route.request().postDataJSON());
       return route.fulfill({ json: { ok: true, status: "stopping" } });
     });
-    await open(page, base, running, "running");
+    await openFixtureConversation(
+      page,
+      base,
+      () => runConv("running", "run-hold"),
+      "running",
+    );
     const stop = page.locator("#send.stop");
     await stop.waitFor();
     await stop.hover();
@@ -141,7 +136,7 @@ export const tests: BrowserTest[] = [
     });
     const page = await context.newPage();
     const errors = captureErrors(page);
-    await open(page, base, idle);
+    await openFixtureConversation(page, base, idle);
     await page.locator("#pane-fab").click();
     const trash = page.locator("#trash-btn.on");
     await trash.waitFor();
@@ -158,8 +153,106 @@ export const tests: BrowserTest[] = [
     expect(await page.locator(".hold-tip.on").count()).toBe(0);
     await hold(page, "#trash-btn.armed");
     expect(await page.locator("#trash-btn.armed").count()).toBe(0);
-    expect(await trash.innerText()).toBe("Delete");
+    expect(await trash.innerText()).toBe("Delete agent");
     expect(await page.locator(".hold-tip.on").count()).toBe(0);
+    expect(errors).toEqual([]);
+    await context.close();
+  },
+  // Regression: #3472 a slide released on Delete's clipped part never arms or confirms it.
+  async function test_menu_slide_skips_deletes_clipped_part(browser, base) {
+    const context = await browser.newContext({
+      viewport: { width: 412, height: 915 },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    const errors = captureErrors(page);
+    const deletes: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "DELETE") deletes.push(request.url());
+    });
+    await openFixtureConversation(page, base, idle);
+    await page.locator("#trash-btn.on").waitFor({ state: "attached" });
+    const cdp = await context.newCDPSession(page);
+    const touch = (
+      type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+      x = 0,
+      y = 0,
+    ) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints:
+          type === "touchMove" || type === "touchStart" ? [{ x, y }] : [],
+      });
+    const press = async () => {
+      const fab = (await page.locator("#pane-fab").boundingBox())!;
+      await touch("touchStart", fab.x + fab.width / 2, fab.y + fab.height / 2);
+      await page.locator("#pane-menu.on").waitFor();
+    };
+    await press();
+    const trash = page.locator("#trash-btn");
+    await browserExpect(trash).toHaveAccessibleName("Delete agent");
+    const box = (await trash.boundingBox())!;
+    await touch("touchMove", box.x + box.width / 2, box.y + box.height / 2);
+    await page.locator("#trash-btn.hot").waitFor();
+    await touch("touchCancel");
+    const height = Math.round(box.y);
+    await page.setViewportSize({ width: 412, height });
+    const slide = async (armed: number) => {
+      await press();
+      const row = await page.locator("#pane-menu").evaluate((menu) => {
+        menu.scrollTop = 32;
+        const frame = menu.getBoundingClientRect();
+        const item = menu.querySelector("#trash-btn")!.getBoundingClientRect();
+        return {
+          scrolled: menu.scrollTop,
+          menuBottom: frame.bottom,
+          top: item.top,
+          bottom: item.bottom,
+          x: item.left + item.width / 2,
+        };
+      });
+      const y = (row.menuBottom + height) / 2;
+      expect({
+        scrolled: row.scrolled,
+        cutByMenu: row.top < row.menuBottom && row.menuBottom < row.bottom,
+        belowMenuOnScreen: row.menuBottom < y && y < height,
+        insideRow: y < row.bottom,
+      }).toEqual({
+        scrolled: 32,
+        cutByMenu: true,
+        belowMenuOnScreen: true,
+        insideRow: true,
+      });
+      await touch("touchMove", row.x, y);
+      await page.evaluate(
+        () =>
+          new Promise((done) =>
+            (globalThis as any).requestAnimationFrame(() => done(null)),
+          ),
+      );
+      expect({
+        hot: await page.locator("#pane-menu .hot").count(),
+        armed: await page.locator("#trash-btn.armed").count(),
+      }).toEqual({ hot: 0, armed });
+      await touch("touchEnd");
+      await page.locator("#pane-menu.on").waitFor({ state: "detached" });
+    };
+    await slide(0);
+    expect(await page.locator("#trash-btn.armed").count()).toBe(0);
+    await page.locator("#pane-fab").tap();
+    await page.locator("#pane-menu.on").waitFor();
+    await trash.scrollIntoViewIfNeeded();
+    await trash.tap();
+    await page.locator("#trash-btn.armed").waitFor();
+    await slide(1);
+    expect(deletes).toEqual([]);
+    await page.setViewportSize({ width: 412, height: 915 });
+    await startNewAgent(page);
+    await page.locator("#pane-fab").tap();
+    await page.locator("#pane-menu.on").waitFor();
+    await browserExpect(trash).toBeHidden();
+    await browserExpect(page.locator("#pane-menu-divider")).toBeHidden();
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -316,6 +409,148 @@ export const tests: BrowserTest[] = [
     } finally {
       await context.close();
     }
+  },
+  async function test_overflow_slide_actions(browser, base) {
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 412, height: 915 },
+      touch: true,
+    });
+    await page.route(`${base}api/tree*`, (route) =>
+      route.fulfill({ json: [{ ...tree()[0], parent: "parent" }] }),
+    );
+    await mockConversation(page, base, "main", () => ({
+      ...idleConv(),
+      parent: "parent",
+    }));
+    let deletes = 0;
+    let pins = 0;
+    await page.route(`${base}api/conversations/main`, (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      deletes++;
+      return route.fulfill({ json: { ok: true } });
+    });
+    await page.route(`${base}api/conversations/main/take-over`, (route) => {
+      pins++;
+      return route.fulfill({ json: { taken_over: true } });
+    });
+    await gotoRoot(page, base);
+    const cdp = await context.newCDPSession(page);
+    const slide = async (selector: string, hot = true, cancel = false) => {
+      const button = (await page.locator("#pane-fab").boundingBox())!;
+      const x = button.x + button.width / 2;
+      const y = button.y + button.height / 2;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x, y }],
+      });
+      await page.locator("#pane-menu.on").waitFor();
+      const item = (await page.locator(selector).boundingBox())!;
+      for (let i = 1; i <= 8; i++) {
+        await cdp.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [
+            {
+              x: x + ((item.x + item.width / 2 - x) * i) / 8,
+              y: y + ((item.y + item.height / 2 - y) * i) / 8,
+            },
+          ],
+        });
+      }
+      await page.waitForFunction(
+        ({ selector, hot }) => {
+          const document = (globalThis as any).document;
+          return hot
+            ? document.querySelector(`${selector}.hot`) !== null
+            : document.querySelector("#pane-menu .hot") === null;
+        },
+        { selector, hot },
+      );
+      expect(await page.locator(`${selector}.hot`).count()).toBe(hot ? 1 : 0);
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: cancel ? "touchCancel" : "touchEnd",
+        touchPoints: [],
+      });
+    };
+    await slide("#trash-btn", true, true);
+    expect(await page.locator("#trash-btn.armed").count()).toBe(0);
+    expect(deletes).toBe(0);
+    await slide("#scroll", false);
+    expect(await page.locator("#trash-btn.armed").count()).toBe(0);
+    expect(deletes).toBe(0);
+    await slide("#takeover-btn");
+    await page
+      .locator("#takeover-btn.active:not(:disabled)")
+      .waitFor({ state: "attached" });
+    expect(pins).toBe(1);
+    await slide("#trash-btn");
+    expect(await page.locator("#trash-btn.armed").count()).toBe(1);
+    expect(deletes).toBe(0);
+    const deleted = page.waitForResponse(
+      (response) =>
+        response.url() === `${base}api/conversations/main` &&
+        response.request().method() === "DELETE",
+    );
+    await slide("#trash-btn");
+    await deleted;
+    expect(deletes).toBe(1);
+    await context.close();
+  },
+  // Regression: #2861 confirmed Delete must not leave the conversation actions menu open.
+  async function test_overflow_touch_tap_delete(browser, base) {
+    const { context, page } = await openPage(browser, {
+      viewport: { width: 412, height: 915 },
+      touch: true,
+    });
+    await page.route(`${base}api/tree*`, (route) =>
+      route.fulfill({ json: tree() }),
+    );
+    await mockConversation(page, base, "main", () => idleConv());
+    let deletes = 0;
+    await page.route(`${base}api/conversations/main`, (route) => {
+      if (route.request().method() !== "DELETE") return route.fallback();
+      deletes++;
+      return route.fulfill({ json: { ok: true } });
+    });
+    await gotoRoot(page, base);
+    const cdp = await context.newCDPSession(page);
+    const tap = async (selector: string) => {
+      const box = (await page.locator(selector).boundingBox())!;
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+    };
+    await tap("#pane-fab");
+    await page.locator("#pane-menu.on").waitFor();
+    await page.locator("#trash-btn").focus();
+    await page.keyboard.press("Escape");
+    expect(await page.locator("#pane-menu.on").count()).toBe(0);
+    await tap("#pane-fab");
+    await page.locator("#pane-backdrop").tap({ position: { x: 10, y: 500 } });
+    expect(await page.locator("#pane-menu.on").count()).toBe(0);
+    await tap("#pane-fab");
+    await tap("#trash-btn");
+    await page.locator("#trash-btn.armed").waitFor();
+    expect(await page.locator("#trash-btn.armed").count()).toBe(1);
+    expect(deletes).toBe(0);
+    const deletion = page.waitForResponse(
+      (response) =>
+        response.request().method() === "DELETE" &&
+        new URL(response.url()).pathname === "/api/conversations/main",
+    );
+    await tap("#trash-btn");
+    await (await deletion).finished();
+    expect(deletes).toBe(1);
+    expect(await page.locator("#pane-menu.on").count()).toBe(0);
+    expect(await page.locator("#pane-backdrop.on").count()).toBe(0);
+    expect(await page.locator("#pane-fab").getAttribute("aria-expanded")).toBe(
+      "false",
+    );
+    await context.close();
   },
 ];
 if (import.meta.main) await runBrowserTests([["hold-confirm", tests]]);

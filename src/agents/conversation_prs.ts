@@ -2,15 +2,11 @@
 // branch PR and PRs its tool calls created with `gh pr create`. Lookups run
 // after each run, when the Changes pane opens and when a PR is created; reads
 // never wait on GitHub and `prs_revision` marks snapshot changes.
-import type {
-  ConversationRecord,
-  ConversationStore,
-} from "./conversation_store";
+import type { ConversationRecord, ConversationStore } from "./storage";
 import type { TaskSet } from "../utils/tasks";
-import type { PrValue, WorkdirGit } from "../workdir_git";
-import { prIdentity } from "../pull_request";
+import { prIdentity, type PrValue, type PullRequests } from "../pull_request";
 
-export interface LinkedPr {
+interface LinkedPr {
   /** owner/repo, lower case. */
   repo: string;
   number: number;
@@ -70,18 +66,6 @@ export function linkedPrList(
     .filter((pr) => !seen.has(pr.url) && !!seen.add(pr.url));
 }
 
-/**
- * The PR a successful bash `command` created: a `gh pr create` command's last
- * output line that is a PR URL, as `gh pr create` prints it.
- */
-export function createdPrUrls(command: string, output: string): string[] {
-  if (!/(?:^|[;&|(\n])\s*gh\s+pr\s+create\b/u.test(command)) return [];
-  const urls = output
-    .split("\n")
-    .flatMap((line) => prIdentity(line.trim()) ?? []);
-  return urls.length ? [urls.at(-1)!.url] : [];
-}
-
 export class ConversationPrs {
   private readonly running = new Set<string>();
   /** Conversations with a lookup requested while one ran, and its reason. */
@@ -91,7 +75,7 @@ export class ConversationPrs {
   constructor(
     private readonly deps: {
       store: Pick<ConversationStore, "updatePrs" | "metadataSnapshot">;
-      git: Pick<WorkdirGit, "branchPr" | "pullRequest">;
+      prs: Pick<PullRequests, "branchPr" | "pullRequest">;
       /** The working directory the Changes pane shows, or null. */
       cwd(cid: string): Promise<string | null>;
       tasks: TaskSet;
@@ -150,7 +134,7 @@ export class ConversationPrs {
     if (!record) return;
     const cwd = await this.deps.cwd(cid);
     const branch =
-      cwd === null ? null : await this.deps.git.branchPr(cwd, reason, cid);
+      cwd === null ? null : await this.deps.prs.branchPr(cwd, reason, cid);
     const open = linkedPrs(record.prs).filter(
       (pr) => pr.source === "created" && pr.state === "open",
     );
@@ -167,7 +151,7 @@ export class ConversationPrs {
     if (!branch && !due.length) return;
     const found = new Map<string, PrValue | null>();
     for (const url of due) {
-      found.set(url, await this.deps.git.pullRequest(url, reason, cid));
+      found.set(url, await this.deps.prs.pullRequest(url, reason, cid));
       this.checked.delete(url);
       this.checked.set(url, this.deps.now());
       if (this.checked.size > CHECKED_LIMIT)

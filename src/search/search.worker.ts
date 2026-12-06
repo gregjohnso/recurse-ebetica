@@ -1,7 +1,8 @@
 // Query Workers decode ripgrep and reap aborted children without importing
 // SQLite. Standalone projection callers load their fallback writer lazily.
 import { runRipgrep } from "./query.worker";
-import type { SearchFile, SearchOptions, SearchTarget } from "./index";
+import { toReply } from "./errors";
+import type { SearchFile, SearchOptions, SearchTarget } from "./types";
 
 export type Work =
   | { op: "sync"; target: SearchTarget }
@@ -10,7 +11,7 @@ export type Work =
       files: SearchFile[];
       options: Omit<SearchOptions, "signal">;
     };
-export type Request = (Work & { id: number }) | { op: "cancel"; id: number };
+type Request = (Work & { id: number }) | { op: "cancel"; id: number };
 
 const controllers = new Map<number, AbortController>();
 declare const self: Worker;
@@ -20,7 +21,6 @@ self.onmessage = async (event: MessageEvent<Request>) => {
     controllers.get(request.id)?.abort();
     return;
   }
-  // Spec: @tla receive request
   const controller = new AbortController();
   controllers.set(request.id, controller);
   try {
@@ -33,11 +33,9 @@ self.onmessage = async (event: MessageEvent<Request>) => {
             (event, fields) => self.postMessage({ log: { event, fields } }),
           )
         : (await import("./sync.worker")).sync(request.target);
-    // Spec: @tla reply request
     self.postMessage({ id: request.id, value });
   } catch (error) {
-    // Spec: @tla reply request
-    self.postMessage({ id: request.id, error: (error as Error).message });
+    self.postMessage({ id: request.id, ...toReply(error) });
   } finally {
     controllers.delete(request.id);
   }

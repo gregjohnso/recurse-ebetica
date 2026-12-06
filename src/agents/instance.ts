@@ -2,26 +2,34 @@
 // Reject unimported state before building; agent work begins only at start().
 // Start storage, verify process cleanup, refresh spawn-workdir, then watcher.
 // Old groups must be gone before Durable resume; web app owns HTTP checks.
-import { lstat, stat } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { AgentStore } from "./agent_store";
-import { pruneEmptyOwner } from "../artifacts";
+import {
+  AgentStore,
+  assertNoUnimportedLegacyState,
+  ConversationStore,
+  SET_MODEL_MARKER,
+  ServiceBindings,
+} from "./storage";
+import {
+  ArtifactCorrupt,
+  ArtifactError,
+  pruneEmptyOwner,
+  removeArtifact as removeStoredArtifact,
+  removePublishedArtifact,
+  type ArtifactContext,
+} from "../artifacts";
 import { AgentTree } from "./agent_tree";
 import { WorktreeHolders } from "./worktree_holders";
 import { DurableHost } from "./durable/host";
 import { PiSwitchover } from "./supervisor/switchover";
 import { ParkedActions } from "./compaction";
-import {
-  assertNoUnimportedLegacyState,
-  ConversationStore,
-  SET_MODEL_MARKER,
-} from "./conversation_store";
 import { AgentTools } from "./tools";
-import { TreeLifecycle } from "./mutation_guard";
+import { TreeLifecycle } from "./lifecycle";
+import { DeferredReaps, DeferredReapSeed } from "./lifecycle/retry";
 import * as reapHistory from "./reap_history";
 import { Reconciler } from "./reconciler";
-import { DeferredReaps, DeferredReapSeed } from "./retry_schedule";
 import {
   AgentNode,
   type AgentNodeDeps,
@@ -30,6 +38,7 @@ import {
 import { AgentNodes } from "./runtime/agent_nodes";
 import { AgentTemp } from "./runtime/agent_temp";
 import { AttachmentDrafts } from "./runtime/attachment_drafts";
+import { ReplyImageNotices } from "./reply_image_notice";
 import { ConfigActions } from "./runtime/config_actions";
 import { ContextUsage } from "./runtime/context_usage";
 import {
@@ -38,8 +47,8 @@ import {
 } from "./runtime/memory_snapshot";
 import { collectionSnapshot } from "./runtime/node_files";
 import { SidebarScript, type TreeSource } from "../sidebar_script";
-import { agent } from "../web/api_v1/agent";
-import { agentContext } from "../web/api_v1/context";
+import { agent } from "../agent_metadata/index";
+import { agentContext } from "./runtime";
 import { piBinding } from "./runtime/pi/session";
 import {
   ProcessCleanupPending,
@@ -50,19 +59,11 @@ import { piRuntimeErrors } from "./runtime/runtime_factory";
 import { ConversationPrs } from "./conversation_prs";
 import { timeoutScheduler } from "./runtime/stall_timer";
 import { TurnPrep } from "./runtime/turn_prep";
-import {
-  createStoreHooks,
-  SpawnWorkdir,
-  SupervisorCreate,
-} from "./supervisor/create";
-import { deliveryStoreHooks, SupervisorDelivery } from "./supervisor/delivery";
+import { SpawnWorkdir, SupervisorCreate } from "./supervisor/create";
+import { SupervisorDelivery } from "./supervisor/delivery";
 import { SupervisorLifecycle } from "./supervisor/lifecycle";
 import { SupervisorReads } from "./supervisor/reads";
-import {
-  reapStoreHooks,
-  reapTempSeams,
-  SupervisorReap,
-} from "./supervisor/reap";
+import { reapTempSeams, SupervisorReap } from "./supervisor/reap";
 import { SupervisorRevive } from "./supervisor/revive";
 import { projectStatuses, TreeView } from "./tree_view";
 import { AnthropicAuth } from "../auth/anthropic";
@@ -107,10 +108,13 @@ import {
 import * as startupMetrics from "../observability/startup_metrics";
 import { retireConversationDetails } from "../tool_details";
 import { abortable, ignoringCancelled, TaskSet } from "../utils/tasks";
+import { modelStep } from "../utils";
+import { gitEnv } from "../git";
+import { PullRequests } from "../pull_request";
 import { WorkdirGit } from "../workdir_git";
 import { finishedNotice, PushNotifications } from "../push_notifications";
 
-export interface InstanceOptions {
+interface InstanceOptions {
   /** The state-plane configuration; its env is the ambient environment. */
   readonly config: Config;
   /** Where every runtime logger writes. */
@@ -125,7 +129,6 @@ const STORE_LEVELS: Record<string, number> = {
   projection_refreshed: INFO,
   external_key_binding_invalid: ERROR,
   projection_refresh_flush_failed: ERROR,
-  service_conversation_rollback_failed: WARNING,
 };
 
 /** Seconds from a Python-style float environment value. */
@@ -142,14 +145,6 @@ const sleepFor = (seconds: number, signal?: AbortSignal): Promise<void> =>
     : abortable(Bun.sleep(seconds * 1000), signal);
 
 const newHexId = (): string => randomUUID().replaceAll("-", "");
-
-async function isDir(path: string): Promise<boolean> {
-  try {
-    return (await stat(path)).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 /** The backend, assembled. Every member is the real implementation. */
 export async function buildInstance(options: InstanceOptions) {
@@ -195,12 +190,17 @@ export async function buildInstance(options: InstanceOptions) {
     termGraceMs: envSeconds(env, "RECURSE_PROCESS_TERM_GRACE", "2") * 1000,
     killGraceMs: envSeconds(env, "RECURSE_PROCESS_KILL_GRACE", "1") * 1000,
   });
+  const pullRequests = new PullRequests({
+    dataDir: paths.DATA_DIR,
+    env,
+    log: (event, fields) => logEvent(log.agents, INFO, event, { fields }),
+  });
   const workdirGit = new WorkdirGit({
     repoUrl: config.repoUrl,
     repoDir: paths.REPO_DIR,
     dataDir: paths.DATA_DIR,
     env,
-    log: (event, fields) => logEvent(log.agents, INFO, event, { fields }),
+    lastBranchPr: (wt, branch) => pullRequests.lastBranchPr(wt, branch),
   });
   const roots = resolveRoots(env);
   const mcpChecks = new McpChecks({
@@ -231,7 +231,7 @@ export async function buildInstance(options: InstanceOptions) {
       return roots.piAgent;
     },
     ambient: env,
-    customProviderIds: () => Object.keys(config.customModelProviders()),
+    customProviderIds: () => Object.keys(config.models.customModelProviders()),
     lifecycle: processes,
   });
   const notifiedRuns = new Map<string, string>();
@@ -254,7 +254,6 @@ export async function buildInstance(options: InstanceOptions) {
   let nodes!: AgentNodes<AgentNode, NodeStore>;
   let agentTemp!: AgentTemp;
   let treeView!: TreeView;
-  let configActions!: ConfigActions;
   let spawnWorkdir!: SpawnWorkdir;
   let tree!: AgentTree;
   let prompts!: Prompts;
@@ -272,45 +271,19 @@ export async function buildInstance(options: InstanceOptions) {
   const conversations = new ConversationStore(
     {
       dataDir: paths.DATA_DIR,
-      externalKeyDir: paths.EXTERNAL_KEY_DIR,
-      serviceBindingsDir: paths.SERVICE_BINDINGS_DIR,
       titleLockDir: paths.TITLE_LOCK_DIR,
       muteLockDir: paths.MUTE_LOCK_DIR,
     },
     agentStore,
     {
-      ...deliveryStoreHooks({
-        existing: (cid) => nodes.existing(cid),
-        node: (cid) => nodes.node(cid),
-      }),
-      ...createStoreHooks(
-        {
-          withModelGuard: (cid, fn, token) =>
-            configActions.withModelGuard(cid, fn, token),
-        },
-        { current: () => spawnWorkdir.current() } as SpawnWorkdir,
-      ),
-      ...reapStoreHooks(
-        { safeRemoveTempKey: (key) => agentTemp.safeRemoveTempKey(key) },
-        { dropNode: (cid) => nodes.dropNode(cid) },
-      ),
-      hasLiveShell: (cid) => (durableHost?.shells(cid).active_count ?? 0) > 0,
-      liveStatus: (cid) => {
-        if (
-          conversations.load(cid, { withPending: false, fields: ["backend"] })
-            ?.backend !== "durable"
-        )
-          return [null, null];
-        const live = durableHost?.metadata(cid);
-        return [live?.status ?? null, live?.active_run ?? null];
+      inbox: (cid) => nodes.existing(cid)?.inboxMessages() ?? [],
+      defaultSpawnWorkdir: () => spawnWorkdir.current(),
+      mayHaveUnreportedReply: (cid) =>
+        durableHost?.reportHolds.mayHaveUnreportedReply(cid) ?? true,
+      onRowsChanged: (cid) => {
+        if (cid === null) void treeView.rebuildAll();
+        else treeView.refresh(cid);
       },
-      // Invariant: Read lazily: the store is built before the Durable host.
-      durableSafetyOff: (cid): boolean | undefined =>
-        durableHost?.safetyReviewOff(cid),
-      treeRefresh: (entry) => treeView.refresh(entry),
-      treeInvalidate: () => treeView.invalidate(),
-      treeRebuild: (entries) => treeView.rebuildAll(entries),
-      treeDiscard: (cid) => treeView.discard(cid),
 
       log: (event, fields) => {
         if (event === "conversation_records_scanned")
@@ -320,6 +293,24 @@ export async function buildInstance(options: InstanceOptions) {
     },
     config,
   );
+  const configActions = new ConfigActions({
+    store: conversations,
+    node: (cid) => nodes.node(cid),
+    config,
+  });
+  const serviceBindings = new ServiceBindings(
+    {
+      externalKeyDir: paths.EXTERNAL_KEY_DIR,
+      serviceBindingsDir: paths.SERVICE_BINDINGS_DIR,
+    },
+    {
+      exists: (cid) => conversations.convRowExists(cid),
+      load: (cid, options) => conversations.load(cid, options),
+      neverCommitted: (cid) => conversations.neverCommitted(cid),
+      log: conversations.hooks.log,
+    },
+    () => conversations.ids(),
+  );
   retirement = new PiSessionRetirement({
     trashDir: paths.TRASH_DIR,
     sessions: backend,
@@ -328,7 +319,23 @@ export async function buildInstance(options: InstanceOptions) {
   const skills = new SkillContext(() =>
     makeSkillRegistry(config, roots.piAgent),
   );
+  function liveStatus(cid: string): [string | null, string | null] {
+    if (
+      conversations.load(cid, { withPending: false, fields: ["backend"] })
+        ?.backend !== "durable"
+    )
+      return [null, null];
+    const live = durableHost?.metadata(cid);
+    return [live?.status ?? null, live?.active_run ?? null];
+  }
+  const refreshTreeRow = (cid: string) => treeView.refresh(cid);
   treeView = new TreeView({
+    records: conversations,
+    node: (cid) => nodes.existing(cid),
+    liveStatus,
+    durableSafetyOff: (cid) => durableHost?.safetyOffActive(cid) ?? false,
+    hasLiveShell: (cid) => (durableHost?.shells(cid).active_count ?? 0) > 0,
+    logCaptureFailure: conversations.hooks.log,
     skills: {
       contextForWorkdirLoopSafe: (workdir) =>
         skills.contextForWorkdirLoopSafe(workdir),
@@ -383,20 +390,21 @@ export async function buildInstance(options: InstanceOptions) {
     },
     expireDeletedBin: () => deletedBin.expire(deletedPaths),
   });
-  agentTemp = new AgentTemp(config, {
+  agentTemp = new AgentTemp(paths, {
     conversations,
+    configActions,
     logger: log.agentTemp,
     ownerAdmits: (cid) => nodes.ownerAdmits(cid),
-    hasCollection: (conv) => collectionSnapshot(conv, config) !== null,
+    hasCollection: (conv) => collectionSnapshot(conv, paths) !== null,
     promptSidecarNames: tempSeams.promptSidecarNames,
     expireRetained: tempSeams.expireRetained,
   });
-  const drafts = new AttachmentDrafts(config, conversations, agentTemp);
+  const drafts = new AttachmentDrafts(paths, conversations, agentTemp);
   agentTemp.attachDrafts(drafts);
   const parked = new ParkedActions({
     load: (cid) => conversations.load(cid),
     admitContextAction: async (cid, action, park) => {
-      const admitted = await conversations.withSafetyGuard(cid, async () =>
+      const admitted = await configActions.withNodeGuard(cid, async () =>
         durable.owns(conversations.load(cid))
           ? { native: true, parked: null }
           : { native: false, parked: await park() },
@@ -416,7 +424,7 @@ export async function buildInstance(options: InstanceOptions) {
 
   const launch = {
     config,
-    gitEnv: () => workdirGit.gitEnv(),
+    gitEnv: () => gitEnv(env),
     roots,
     preparePiAgentDir,
     checkoutRoot: CHECKOUT_ROOT,
@@ -425,20 +433,8 @@ export async function buildInstance(options: InstanceOptions) {
   agentTools = await AgentTools.create({
     config,
     skills,
-    gitReady: async () => {
-      const local = await isDir(config.repoUrl);
-      if (
-        local &&
-        !(await stat(join(config.repoUrl, ".git")).catch(() => null))
-      )
-        return isDir(config.repoUrl);
-      return (
-        (await stat(join(paths.REPO_DIR, ".git")).catch(() => null)) !== null
-      );
-    },
-    targetIsGitRepo: async () =>
-      !(await isDir(config.repoUrl)) ||
-      (await stat(join(config.repoUrl, ".git")).catch(() => null)) !== null,
+    gitReady: () => workdirGit.ready(),
+    targetIsGitRepo: () => workdirGit.targetIsGitRepo(),
     loadConversation: async (cid) => conversations.load(cid),
     effectiveWorkdir: (conv) => conversations.effectiveWorkdir(conv),
     agentTempPath: (conv) => agentTemp.agentTempPath(conv),
@@ -454,7 +450,7 @@ export async function buildInstance(options: InstanceOptions) {
     conversationEffortLine: (conv) => agentTools.conversationEffortLine(conv),
     projectStatuses,
     effectiveWorkdir: (conv) => conversations.effectiveWorkdir(conv),
-    chatSettings: (model) => config.chatSettings(model),
+    chatSettings: (model) => config.models.chatSettings(model),
     memoryPrompt: async (cid) =>
       renderMemoryPrompt(
         await captureMemorySnapshot(
@@ -480,15 +476,10 @@ export async function buildInstance(options: InstanceOptions) {
   const turnPrep = new TurnPrep({
     conversations,
     existingNode: (cid) => nodes.existing(cid),
-    config,
+    paths,
   });
 
   const importFinalized = (): boolean | null => lifecycle.importFinal;
-  configActions = new ConfigActions({
-    store: conversations,
-    node: (cid) => nodes.node(cid),
-    config,
-  });
   const nodeDeps: AgentNodeDeps = {
     nodes: null as never,
     conversations,
@@ -497,10 +488,13 @@ export async function buildInstance(options: InstanceOptions) {
     runtime: piRuntimeErrors,
     agentStore,
     importFinalized,
-    setSafetyReviewOff: (cid, off) => durableHost!.setSafetyReviewOff(cid, off),
+    setSafetyReviewOff: (cid, off, rev, admits) =>
+      durableHost!.setSafetyReviewOff(cid, off, rev, admits),
+    durableSafetyOff: (cid) => durableHost?.safetyOffActive(cid) ?? false,
     modelChanged: (cid) => durableHost?.invalidatePromptCache(cid),
     actionRequest: (kind, cid) => parked.actionRequest(kind, cid),
     requestRun: (cid) => delivery.requestRun(cid),
+    refreshTreeRow,
     tasks,
     scheduler: timeoutScheduler,
     nodeLog: log.node,
@@ -549,7 +543,67 @@ export async function buildInstance(options: InstanceOptions) {
     })) as unknown as TreeSource[];
   };
   const sidebarScript = new SidebarScript(paths.CONFIG_DIR, sidebarRows);
+  const imageCwd = async (cid: string): Promise<string | null> => {
+    const conv = conversations.load(cid, { withPending: false });
+    if (!conv || nodes.existing(cid)?.reaping) return null;
+    return (
+      (durable.owns(conv) ? await durable.effectiveCwd(cid) : null) ??
+      conversations.effectiveWorkdir(conv)
+    );
+  };
+  const replyImageNotices = new ReplyImageNotices(imageCwd, (work) =>
+    tasks.spawn("reply_image_notice", work, shutdownController.signal),
+  );
+  const artifacts: ArtifactContext = {
+    artifactsDir: paths.ARTIFACTS_DIR,
+    trashDir: paths.TRASH_DIR,
+  };
+  const platformNote = {
+    requestLegacyRun: false,
+    source: "platform",
+    origin: "platform",
+  } as const;
+  /** Notes wait for the next turn unless startTurn asks to wake the agent. */
+  const deliverPlatformNote = (
+    owner: string,
+    text: string,
+    options?: { startTurn?: boolean },
+  ) =>
+    delivery.deliver(owner, text, {
+      ...platformNote,
+      nextTurnOnly: options?.startTurn !== true,
+    });
+  const artifactRemoval = {
+    artifacts,
+    deliverPlatformNote,
+    mutateExternalStorage: <T>(work: () => Promise<T>) =>
+      lease.mutateExternalStorage(work, []),
+  };
+  const removeArtifact = (owner: string, id: string, expected: string) =>
+    removeStoredArtifact(artifactRemoval, owner, id, expected);
   const durable: DurableHost = new DurableHost({
+    removeArtifact: async (id, actor, signal) => {
+      try {
+        return await removePublishedArtifact(
+          {
+            ...artifactRemoval,
+            deliverPlatformNote: async (owner, text) => {
+              if (owner !== actor) await deliverPlatformNote(owner, text);
+            },
+          },
+          id,
+          signal,
+        );
+      } catch (error) {
+        if (signal?.aborted && error === signal.reason)
+          throw new ArtifactError("artifact deletion cancelled");
+        if (error instanceof ArtifactError) throw error;
+        logException(log.agents, "artifact_tool_delete_failed", error, {
+          fields: { cid: actor },
+        });
+        throw new ArtifactCorrupt("artifact deletion could not be completed");
+      }
+    },
     config,
     sidebarScript,
     dataDir: paths.DATA_DIR,
@@ -558,12 +612,13 @@ export async function buildInstance(options: InstanceOptions) {
     usageLimits,
     load: (cid, fields) =>
       conversations.load(cid, { withPending: false, fields }),
+    newestSafetyRev: (cid) => conversations.newestSafety(cid)?.rev,
     uploadParts: (cid, text, attachmentIds) => {
       const conv = conversations.load(cid, { withPending: false });
       return turnPrep.uploadParts(
         text,
         cid,
-        conv === null ? null : collectionSnapshot(conv, config),
+        conv === null ? null : collectionSnapshot(conv, paths),
         attachmentIds,
       );
     },
@@ -584,7 +639,10 @@ export async function buildInstance(options: InstanceOptions) {
       }
       return [...byId.keys()].sort((a, b) => depth.get(b)! - depth.get(a)!);
     },
-    claimWorkdir: (cid, cwd, signal) => worktrees.hold(cwd, cid, signal, true),
+    claimWorkdir: async (cid, cwd, signal) => {
+      await worktrees.hold(cwd, cid, signal, true);
+    },
+    cwdChanged: (cid, cwd) => conversations.recordCwd(cid, cwd),
     // Invariant: A side conversation runs on its parent's model: the parent's
     // Harness has one compaction policy, sized to the parent's window.
     settings: (conv) =>
@@ -608,7 +666,6 @@ export async function buildInstance(options: InstanceOptions) {
       const localTmpdir = await agentTemp.agentRuntimePath(conv);
       phase("temp");
       const model = conversations.conversationSettings(conv)[0];
-      const safetyOff = Boolean(conv.safety_off);
       phase("settings");
       const workspaceRoot = await piSafetyWorkspaceRoot(safetyRoots);
       const worktreesRoot = await piSafetyWorktreesRoot(safetyRoots);
@@ -618,7 +675,6 @@ export async function buildInstance(options: InstanceOptions) {
         agentTmpdir,
         localTmpdir,
         model,
-        safetyOff,
         workspaceRoot,
         worktreesRoot,
         workdir: conversations.effectiveWorkdir(conv),
@@ -643,7 +699,7 @@ export async function buildInstance(options: InstanceOptions) {
       return snapshotRecursePrompt(
         prompts,
         conv,
-        conversations.captureDigestInputs(),
+        treeView.captureDigestInputs(),
         cwd,
         memory,
         resources,
@@ -656,11 +712,13 @@ export async function buildInstance(options: InstanceOptions) {
       (await processes.cleanupProcessObject(proc)) !== false,
     log: (event, fields, level = INFO) =>
       logEvent(log.agents, level, event, { fields }),
-    safetyChanged: (cid) => conversations.refreshTreeRow(cid),
-    rowChanged: (cid) => conversations.refreshTreeRow(cid),
+    safetyChanged: refreshTreeRow,
+    rowChanged: refreshTreeRow,
     prsCreated: (cid, urls, since) =>
       conversationPrs.recordCreated(cid, urls, since),
-    titleSettings: () => config.resolveEffortLevel(1),
+    replyFinished: (cid, text, current, report) =>
+      replyImageNotices.check(cid, { text, current, report }),
+    titleSettings: () => config.levels.resolveEffortLevel(1),
     applyTitle: (cid, title) => {
       const current = conversations.metadataSnapshot(cid);
       if (
@@ -685,7 +743,7 @@ export async function buildInstance(options: InstanceOptions) {
       await conversations.stampReply(cid, report.key, now());
       const outcome = await delivery.reportDurableRun(cid, report);
       const row = conversations.metadataSnapshot(cid);
-      if (
+      const notify =
         outcome === "done" &&
         !report.queued &&
         notifiedRuns.get(cid) !== report.key &&
@@ -702,8 +760,24 @@ export async function buildInstance(options: InstanceOptions) {
               durable.reportHolds.settled(child) &&
               nodes.pendingCount(child) === 0 &&
               durable.shells(child).active_count === 0,
-          )
+          );
+      if (
+        outcome === "done" &&
+        row &&
+        typeof row.side_of !== "string" &&
+        (report.finalText || report.replyAt !== undefined)
       ) {
+        const viewedAt = conversations.viewedAt(cid);
+        const unread =
+          !notifications.hasViewer(cid) &&
+          (viewedAt === undefined ||
+            (report.replyAt !== undefined && report.replyAt > viewedAt));
+        await conversations.finishUnread(cid, report.key, unread);
+        modelStep("ConversationRun", "Judge", durable.traceInstance(cid), {
+          state: { u: { unread, "...": 0 } },
+        });
+      }
+      if (notify) {
         notifiedRuns.delete(cid);
         notifiedRuns.set(cid, report.key);
         if (notifiedRuns.size > 1000)
@@ -713,7 +787,7 @@ export async function buildInstance(options: InstanceOptions) {
       return outcome;
     },
     promotion: (cid, state) =>
-      conversations.withConfigurationMetadataGuard(cid, async (token) => {
+      configActions.withConfigurationMetadataGuard(cid, async (token) => {
         const conv = conversations.load(cid, { withPending: false });
         if (conv === null || typeof conv.side_of !== "string") return;
         if (state === "running") {
@@ -728,7 +802,7 @@ export async function buildInstance(options: InstanceOptions) {
     // Invariant: A promoted subagent keeps the parent's model and effort,
     // which it ran on as a side conversation.
     promoted: async (cid) => {
-      await conversations.withConfigurationMetadataGuard(cid, async (token) => {
+      await configActions.withConfigurationMetadataGuard(cid, async (token) => {
         const conv = conversations.load(cid, { withPending: false });
         const parent = conv?.side_of;
         if (conv === null || typeof parent !== "string")
@@ -759,7 +833,7 @@ export async function buildInstance(options: InstanceOptions) {
       const main = conv?.side_of ?? conv?.parent;
       if (typeof main !== "string" || !main) return null;
       return delivery.deliver(main, message, {
-        start: false,
+        requestLegacyRun: false,
         source: "spawn",
         sender: from,
         ...(typeof conv?.side_of === "string" && {
@@ -777,22 +851,23 @@ export async function buildInstance(options: InstanceOptions) {
             }),
           );
     },
-    maximumContextWindow: () => config.maximumContextWindow() ?? Infinity,
-    customProviders: () => config.customModelProviders(),
+    maximumContextWindow: () => config.maximumContextWindow(),
+    customProviders: () => config.models.customModelProviders(),
     // Invariant: Only the variable the provider itself names as env_key.
     customProviderEnvValue: (provider) => {
-      const providers = config.customModelProviders();
+      const providers = config.models.customModelProviders();
       return Object.hasOwn(providers, provider)
         ? env[providers[provider]!.env_key]
         : undefined;
     },
 
-    warmSettings: () => void (config.effortLevels(), config.chatModels()),
+    warmSettings: () =>
+      void (config.levels.effortLevels(), config.models.chatModels()),
   });
   durableHost = durable;
   const conversationPrs = new ConversationPrs({
     store: conversations,
-    git: workdirGit,
+    prs: pullRequests,
     // Invariant: A conversation deleted or closing meanwhile links nothing.
     cwd: async (cid) => {
       const conv = conversations.load(cid, { withPending: false });
@@ -819,6 +894,8 @@ export async function buildInstance(options: InstanceOptions) {
   create = new SupervisorCreate({
     worktrees,
     conversations,
+    configActions,
+    serviceBindings,
     nodes,
     lifecycle: lease,
     config,
@@ -828,13 +905,14 @@ export async function buildInstance(options: InstanceOptions) {
     agentTemp,
     bumpTreeTopology: () => tree.bumpTreeTopology(),
     log: log.agents,
+    rollbackLog: log.store,
     now,
     sleep: sleepFor,
     tasks: createTasks,
-    deliverPlatformNote: (cid, content) =>
+    deliverPlatformNote: (cid, content, options) =>
       delivery.deliver(cid, content, {
         origin: "platform",
-        nextTurnOnly: true,
+        nextTurnOnly: options?.startTurn !== true,
       }),
   });
   delivery = new SupervisorDelivery({
@@ -842,6 +920,7 @@ export async function buildInstance(options: InstanceOptions) {
     conversations,
     nodes,
     agentStore,
+    refreshTreeRow,
     configActions,
     lifecycle: lease,
     buildSubmission: piRuntimeErrors.buildSubmission,
@@ -854,9 +933,10 @@ export async function buildInstance(options: InstanceOptions) {
     drainActions: (cid, signal) => tree.drainParkedPlatformActions(cid, signal),
     boundSessionFile: (sessionId, file, cwd) =>
       backend.boundSessionFile(sessionId, file, cwd),
-    noteLevelTurnFailure: (level, kind) =>
-      config.noteLevelTurnFailure(level, kind),
-    noteLevelTurnSuccess: (level) => config.noteLevelTurnSuccess(level),
+    noteLevelTurnFailure: (level, kind, model) =>
+      config.levels.noteLevelTurnFailure(level, kind, model),
+    noteLevelTurnSuccess: (level, model) =>
+      config.levels.noteLevelTurnSuccess(level, model),
     tasks,
     signal: shutdownController.signal,
     log: log.agents,
@@ -875,9 +955,9 @@ export async function buildInstance(options: InstanceOptions) {
       dataDir: () => paths.DATA_DIR,
       binding: piBinding,
     },
-    config,
+    paths,
     sessionFiles: {
-      config,
+      paths,
       boundSessionFile: (sessionId, file, cwd) =>
         backend.boundSessionFile(sessionId, file, cwd),
     },
@@ -925,6 +1005,8 @@ export async function buildInstance(options: InstanceOptions) {
   reap = new SupervisorReap({
     errors: { ProcessCleanupPending, TakenOverReapBlocked },
     conversations,
+    configActions,
+    serviceBindings,
     nodes,
     lifecycle: lease,
     tree,
@@ -1015,6 +1097,7 @@ export async function buildInstance(options: InstanceOptions) {
   });
   const switchover = new PiSwitchover({
     conversations,
+    configActions,
     durable,
     nodes,
     parked,
@@ -1041,7 +1124,7 @@ export async function buildInstance(options: InstanceOptions) {
     reconciler,
     logins: {
       importClaudeCodeLogin: () => anthropic.importClaudeCodeLogin(),
-      importCodexCliLogin: () => codex.importCodexCliLogin(),
+      removeCodexCliImport: () => codex.removeCodexCliImport(),
     },
     agentTemp,
     processes,
@@ -1067,6 +1150,7 @@ export async function buildInstance(options: InstanceOptions) {
     processes,
     mcpChecks,
     workdirGit,
+    pullRequests,
     conversationPrs,
     backend,
     lease,
@@ -1078,9 +1162,11 @@ export async function buildInstance(options: InstanceOptions) {
     openrouter,
     agentStore,
     conversations,
+    serviceBindings,
     retirement,
     skills,
     treeView,
+    liveStatus,
     sidebarRows,
     sidebarScript,
     agentTemp,
@@ -1095,6 +1181,9 @@ export async function buildInstance(options: InstanceOptions) {
     spawnWorkdir,
     create,
     delivery,
+    deliverPlatformNote,
+    artifacts,
+    removeArtifact,
     reads,
     deferredReaps,
     tree,
@@ -1104,6 +1193,7 @@ export async function buildInstance(options: InstanceOptions) {
     reconciler,
     lifecycle,
     durable,
+    imageCwd,
     switchover,
     // Invariant: Return once the watcher launches; its sequence runs detached.
     start: async (

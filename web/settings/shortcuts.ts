@@ -1,11 +1,28 @@
-// Settings > Keyboard shortcuts: the sole shortcuts reference, rendered from
-// the keymap's dispatch metadata with the live platform modifier spelling.
+// Settings > Tips & shortcuts: opens the Tips pane and renders the live
+// keyboard shortcuts reference from keymap.ts.
 import { SHORTCUT_GROUPS, formatShortcutKey } from "../keymap.js";
+import { openPane } from "../panes.js";
 import { chordLabel } from "../state.js";
+import { settingsRow } from "./layout.js";
+
+export function buildTipsLinkSection(
+  body: HTMLElement,
+  close: () => void,
+): void {
+  const group = document.createElement("div");
+  group.className = "settings-row-group";
+  group.append(
+    settingsRow("Open Tips", "Browse all tips", () => {
+      close();
+      openPane("tips");
+    }),
+  );
+  body.append(group);
+}
 
 export function buildShortcutsSection(body: HTMLElement): void {
   const host = document.createElement("div");
-  host.id = "shortcut-groups";
+  host.className = "settings-shortcuts";
   for (const group of SHORTCUT_GROUPS) {
     const section = document.createElement("section");
     section.className = "shortcut-group";

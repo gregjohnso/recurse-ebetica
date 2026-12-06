@@ -1,6 +1,49 @@
 // Settings-owned credential-store interface shared by provider login flows.
 // OAuthStore implements it; providers receive the store as an explicit input.
 
+/** Reserved auth.json marker, not a provider ID. */
+export const OPENAI_CHOICE_MARKER = "$recurse.openai-choice";
+
+/** Keep the direct Gemini key separate from any custom endpoint named google. */
+export const GEMINI_CREDENTIAL = "$recurse.gemini";
+
+/** Real Gemini keys have 39 characters; redacting a short key garbles replies. */
+export const GEMINI_MIN_KEY_LENGTH = 20;
+
+export function validCredential(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { type, access, refresh, expires, key, env } = value as Record<
+    string,
+    unknown
+  >;
+  if (type === "oauth")
+    return (
+      typeof access === "string" &&
+      access.length > 0 &&
+      typeof refresh === "string" &&
+      refresh.length > 0 &&
+      typeof expires === "number" &&
+      Number.isFinite(expires)
+    );
+  return (
+    type === "api_key" &&
+    ((typeof key === "string" && key.length > 0) ||
+      (env !== null && typeof env === "object" && Object.keys(env).length > 0))
+  );
+}
+
+/** Validate the whole Pi auth file for Settings writes and live fallback reads. */
+export function validCredentials(
+  data: unknown,
+): data is Record<string, unknown> {
+  return (
+    !!data &&
+    typeof data === "object" &&
+    !Array.isArray(data) &&
+    Object.values(data).every(validCredential)
+  );
+}
+
 export interface ProviderCredentialStore {
   /** oauth.stored_api_key: [whether a selection exists, its usable key]. */
   storedApiKey(provider: string): Promise<[boolean, string | null]>;
@@ -10,7 +53,7 @@ export interface ProviderCredentialStore {
   replaceCredentials(
     provider: string,
     credential: Record<string, unknown>,
-    opts?: { remove?: string[]; onlyIfMissing?: boolean },
+    opts?: { onlyIfMissing?: boolean },
   ): Promise<boolean>;
   /** oauth.remove_credentials. */
   removeCredentials(providers: string[]): Promise<void>;
@@ -38,9 +81,4 @@ export function pyError(name: string, message: string): Error {
   return error;
 }
 
-const PY_WHITESPACE =
-  /^[\t-\r\x1c-\x20\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r\x1c-\x20\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu;
-/** Python str.strip() with no argument. */
-export function pyStrip(value: string): string {
-  return value.replace(PY_WHITESPACE, "");
-}
+export { pyStrip } from "../utils/python-whitespace";

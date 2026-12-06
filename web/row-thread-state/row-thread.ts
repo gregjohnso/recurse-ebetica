@@ -3,6 +3,7 @@
 // Compaction stays in-session; held rows are uncapped, served pages bounded.
 // Same-instance resets replace their range, retaining settled older history.
 import type {
+  ConversationModelUsageGroup,
   MessageEntry,
   ToolStat,
   Turn,
@@ -30,9 +31,10 @@ export interface RowThread {
   // Session identity rotates on Clear, not on same-session view rebuilds.
   sessionKey?: string;
   retryNotice?: string | null;
+  latestThinking?: ViewPage["latest_thinking"];
 }
 
-export interface RowFold {
+interface RowFold {
   state: RowThread | null;
   changed: boolean;
   reset: boolean;
@@ -107,10 +109,13 @@ function rowEqual(a: ViewBlock, b: ViewBlock): boolean {
     a.role === b.role &&
     a.text === b.text &&
     a.thinking_title === b.thinking_title &&
+    a.thinking_key === b.thinking_key &&
     a.has_thinking === b.has_thinking &&
     a.origin === b.origin &&
     a.name === b.name &&
     a.args === b.args &&
+    a.ran_args === b.ran_args &&
+    a.hook_env === b.hook_env &&
     a.result === b.result &&
     a.result_truncated === b.result_truncated &&
     a.tool_output_tail === b.tool_output_tail &&
@@ -175,9 +180,7 @@ export function foldRowThread(
       }
       row = { ...rest, text: prefix + row.text };
     }
-    return Number.isFinite(row.tool_elapsed_ms)
-      ? [{ ...row, tool_received_at_ms: performance.now() }]
-      : [row];
+    return [row];
   });
   if (gap)
     return {
@@ -213,6 +216,7 @@ export function foldRowThread(
         rows: [...prefix, ...fresh],
         sessionKey: page.session,
         retryNotice: page.retry_notice,
+        latestThinking: page.latest_thinking,
       },
       changed: true,
       reset: true,
@@ -221,7 +225,11 @@ export function foldRowThread(
   if (
     prev.revision === page.revision &&
     direction === "newer" &&
-    (page.retry_notice === undefined || page.retry_notice === prev.retryNotice)
+    (page.retry_notice === undefined ||
+      page.retry_notice === prev.retryNotice) &&
+    (page.latest_thinking === undefined ||
+      JSON.stringify(page.latest_thinking) ===
+        JSON.stringify(prev.latestThinking))
   )
     return { state: prev, changed: false, reset: false };
   // Invariant: An older window can carry rows never held even when nothing
@@ -255,8 +263,7 @@ export function foldRowThread(
     return {
       state: changed
         ? {
-            instanceId: prev.instanceId,
-            revision: prev.revision,
+            ...prev,
             rows,
             sessionKey: page.session ?? prev.sessionKey,
             retryNotice:
@@ -280,6 +287,9 @@ export function foldRowThread(
       sessionKey: page.session ?? prev.sessionKey,
       retryNotice:
         page.retry_notice !== undefined ? page.retry_notice : prev.retryNotice,
+      latestThinking: stale
+        ? prev.latestThinking
+        : (page.latest_thinking ?? prev.latestThinking),
     },
     changed: true,
     reset: false,
@@ -330,7 +340,7 @@ function stripSenderLines(lines: string[]): string[] {
   return rest;
 }
 
-export function stripRowEnvelope(text: string): string {
+function stripRowEnvelope(text: string): string {
   const bare = text.replace(DELIVERY_TRAILER, "");
   const head = bare.match(ORIGIN_TAG_HEAD);
   if (head?.[0])
@@ -363,6 +373,7 @@ interface UsageAcc {
   costReported: boolean;
   partial: boolean;
   scopes: Map<string, { cost?: number; partial: boolean }>;
+  groups: Map<string, ConversationModelUsageGroup>;
   calls: number;
   replies: number;
 }
@@ -378,6 +389,7 @@ function emptyAcc(): UsageAcc {
     costReported: false,
     partial: false,
     scopes: new Map(),
+    groups: new Map(),
     calls: 0,
     replies: 0,
   };
@@ -385,6 +397,27 @@ function emptyAcc(): UsageAcc {
 
 function validCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function addUsageGroup(
+  groups: UsageAcc["groups"],
+  selector: string,
+  usage: TurnUsage,
+  calls: number,
+): void {
+  const group = groups.get(selector) ?? {
+    selector,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    calls: 0,
+    costPartial: true,
+  };
+  for (const field of ["input", "output", "cacheRead", "cacheWrite"] as const)
+    group[field] += usage[field];
+  group.calls += calls;
+  groups.set(selector, group);
 }
 
 function addRowUsage(
@@ -408,6 +441,8 @@ function addRowUsage(
   acc.cacheWrite += cacheWrite;
   acc.calls += 1;
   const report = usage as TurnUsage;
+  if (report.selectorPartial === false && report.selectors?.length === 1)
+    addUsageGroup(acc.groups, report.selectors[0]!, report, 1);
   const cost = report.cost;
   const validCost =
     typeof cost === "number" && Number.isFinite(cost) && cost >= 0;
@@ -438,6 +473,19 @@ function summedUsage(acc: UsageAcc, partial: boolean): TurnUsageTotal | null {
     }
     costPartial ||= scope.partial || scope.cost === undefined;
   }
+  const groups = [...acc.groups.values()].map((group) => ({ ...group }));
+  if (
+    groups.length === 1 &&
+    groups[0]!.calls === acc.calls &&
+    (["input", "output", "cacheRead", "cacheWrite"] as const).every(
+      (field) => groups[0]![field] === acc[field],
+    )
+  ) {
+    Object.assign(
+      groups[0]!,
+      costReported ? { cost, costPartial } : { costPartial: true },
+    );
+  }
   return {
     input: acc.input,
     output: acc.output,
@@ -445,6 +493,7 @@ function summedUsage(acc: UsageAcc, partial: boolean): TurnUsageTotal | null {
     cacheWrite: acc.cacheWrite,
     calls: acc.calls,
     replies: acc.replies,
+    model_groups: groups,
     partial: partial || acc.partial || acc.calls < acc.replies,
     ...(costReported ? { cost } : null),
     costPartial,
@@ -562,6 +611,11 @@ function mergeAcc(finalized: UsageAcc, pending: UsageAcc): UsageAcc {
     if (scopes.has(id)) partial = true;
     else scopes.set(id, entry);
   }
+  const groups = new Map(
+    [...finalized.groups].map(([key, value]) => [key, { ...value }]),
+  );
+  for (const group of pending.groups.values())
+    addUsageGroup(groups, group.selector, group, group.calls);
   return {
     input: finalized.input + pending.input,
     output: finalized.output + pending.output,
@@ -575,6 +629,7 @@ function mergeAcc(finalized: UsageAcc, pending: UsageAcc): UsageAcc {
       finalized.calls < finalized.replies ||
       pending.calls < pending.replies,
     scopes,
+    groups,
     calls: finalized.calls + pending.calls,
     replies: finalized.replies + pending.replies,
   };
@@ -591,6 +646,8 @@ function applyRunTotal(build: TurnBuild, total: RunTotal): void {
   // Invariant: A marker-only run still made at least one provider call, which
   // also keeps the meter rendering for estimate-free turns.
   if (pend.calls === 0) fin.calls += 1;
+  for (const group of pend.groups.values())
+    addUsageGroup(fin.groups, group.selector, group, group.calls);
   Object.assign(pend, emptyAcc());
   fin.input += total.input;
   fin.output += total.output;
@@ -638,6 +695,7 @@ interface TurnBuild {
   requestModelTimeMs?: number;
   requestThinking?: string | null;
   requestThinkingEntryId?: string;
+  requestThinkingKey?: string;
   requestHasThinking?: boolean;
   requestLiveThinking?: boolean;
   requestThinkingElapsedMs?: number;
@@ -805,6 +863,9 @@ export function rowsToTurns(
                   cacheRead: total.cacheRead,
                   cacheWrite: total.cacheWrite,
                   cost: total.total,
+                  ...(total.model
+                    ? { selectors: [total.model], selectorPartial: false }
+                    : {}),
                 },
                 false,
               );
@@ -824,6 +885,42 @@ export function rowsToTurns(
             lastClosed = null;
           }
         }
+        return;
+      }
+      if (row.role === "hook-context") {
+        // Invariant: Run-start text from hooks rides the input it was added
+        // ahead of (the run's first input, else the newest); with none
+        // loaded it is its own marker, so it is never hidden.
+        const hook: MessageEntry = {
+          kind: "system",
+          offset: row.offset ?? -1,
+          role: "marker",
+          marker: "hook-context",
+          content: row.text,
+          id: `row:${row.id}`,
+          detail: noticeBody(row) ?? "",
+        };
+        const users = build?.turn.segments.flatMap((segment) => segment.user);
+        const anchor = (row.meta as { input?: unknown } | null)?.input;
+        const input =
+          users?.find((user) => user.id === `row:${String(anchor)}`) ??
+          users?.at(-1);
+        if (input) {
+          input.hook_context = [...(input.hook_context ?? []), hook];
+          return;
+        }
+        turns.push({
+          turn_id: `row:${row.id}`,
+          cursor: index,
+          started_at: null,
+          ended_at: null,
+          open: false,
+          status: "marker",
+          summary: null,
+          segments: [],
+          partial: false,
+          system: hook,
+        });
         return;
       }
       if (row.role === "shell-notice") {
@@ -897,14 +994,17 @@ export function rowsToTurns(
         });
         return;
       }
-      // Invariant: Only compaction markers render here: the backend tags its
-      // pending/failure rows with meta.compact_marker, and anything else
-      // (bg-shell prose, monitor output, other extensions) stays dropped. Usage
-      // and shell notices are consumed above.
+      // Only compaction and known legacy notices render here. Arbitrary
+      // custom entries stay hidden; legacy notices get no compaction actions.
       const compactMarker =
         (row.meta as { compact_marker?: unknown } | null)?.compact_marker ===
         true;
-      if (row.role !== "compaction" && !compactMarker) return;
+      if (
+        row.role !== "compaction" &&
+        row.role !== "legacy-notice" &&
+        !compactMarker
+      )
+        return;
       if (build) {
         finishTurn(build, turns);
         build = null;
@@ -947,7 +1047,13 @@ export function rowsToTurns(
           },
         });
       }
-      if (visibleAssistant(active.current.assistant)) {
+      const prose = visibleAssistant(active.current.assistant);
+      if (prose) {
+        if (prose.id && prose.id === active.requestThinkingEntryId) {
+          prose.thinking = undefined;
+          prose.has_thinking = undefined;
+          prose.live_thinking = undefined;
+        }
         active.current = emptySegment();
         active.turn.segments.push(active.current);
       }
@@ -994,10 +1100,12 @@ export function rowsToTurns(
                 : row.args || undefined))
             : (detailStreaming ?? undefined),
         call_id: callId,
+        artifact_id: row.artifact_id,
         timing: row.timing ?? undefined,
         model_time_ms: active.requestModelTimeMs,
         thinking: active.requestThinking,
         thinking_entry_id: active.requestThinkingEntryId,
+        thinking_key: active.requestThinkingKey,
         has_thinking: active.requestHasThinking,
         live_thinking: active.requestLiveThinking,
         thinking_elapsed_ms: active.requestThinkingElapsedMs,
@@ -1006,10 +1114,15 @@ export function rowsToTurns(
         preparing:
           row.offset === -1 && row.live === true && row.running !== true,
         stat: rowStat(row.stat),
+        published_files:
+          row.name === "publish" || row.name === "codemode"
+            ? (row.files?.length ?? 0)
+            : undefined,
         calls: row.calls,
       });
       active.requestThinking = undefined;
       active.requestThinkingEntryId = undefined;
+      active.requestThinkingKey = undefined;
       active.requestHasThinking = undefined;
       active.requestLiveThinking = undefined;
       active.requestThinkingElapsedMs = undefined;
@@ -1027,6 +1140,7 @@ export function rowsToTurns(
       active.requestModelTimeMs = row.model_time_ms ?? undefined;
       active.requestThinking = row.thinking_title;
       active.requestThinkingEntryId = `row:${row.id}`;
+      active.requestThinkingKey = row.thinking_key;
       active.requestHasThinking = row.has_thinking === true;
       active.requestLiveThinking = row.live_thinking === true;
       active.requestThinkingElapsedMs =
@@ -1076,6 +1190,7 @@ export function rowsToTurns(
           id: `row:${row.id}`,
           content: row.text,
           thinking: row.thinking_title,
+          thinking_key: row.thinking_key,
           has_thinking: row.has_thinking,
           live_thinking: row.live_thinking === true,
           thinking_elapsed_ms: row.thinking_elapsed_ms,
@@ -1095,7 +1210,9 @@ export function rowsToTurns(
           ? `${held.content}\n\n${row.text}`
           : row.text;
         held.id = `row:${row.id}`;
+        held.offset = row.offset ?? -1;
         held.thinking = row.thinking_title;
+        held.thinking_key = row.thinking_key;
         held.has_thinking = row.has_thinking;
         held.live_thinking = row.live_thinking === true;
         held.thinking_elapsed_ms = row.thinking_elapsed_ms;
@@ -1156,7 +1273,8 @@ export function rowsToTurns(
         offset: row.offset ?? -1,
         role: "user",
         id: `row:${row.id}`,
-        content: stripRowEnvelope(row.text),
+        content: row.text_is_authored ? row.text : stripRowEnvelope(row.text),
+        ...(row.text_is_authored ? { text_is_authored: true } : {}),
       };
       if (origin) entry.origin = origin;
       if (typeof row.sender === "string" && row.sender) entry.from = row.sender;

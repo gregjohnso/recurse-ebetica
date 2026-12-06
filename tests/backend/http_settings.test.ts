@@ -1,6 +1,7 @@
 import { seedPiModelList } from "./pi_model_list_fixture";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -24,9 +25,11 @@ import { ISOLATED_PATH_ENV } from "../../src/local_roots";
 import { ShellRegistry } from "../../src/pi_bg_shell";
 import { ProcessLifecycle } from "../../src/process_lifecycle";
 import { RecurseUpdates } from "../../src/recurse_update";
+import { TaskSet } from "../../src/utils/tasks";
 import { Router } from "../../src/web/router";
 import { registerSettingsRoutes } from "../../src/web/settings";
 import { UsageLimits } from "../../src/extensions/extra/usage-limits/usage-limits.ts";
+import { captureFixture } from "./fixture_subprocess";
 import { Refs, runRefCases, type RefCase } from "./http_refs";
 import { serveOpen } from "./http_open_app";
 import corpus from "./fixtures/http_settings/cases.json";
@@ -34,6 +37,7 @@ import seed from "./fixtures/http_settings/seed.json";
 
 type Rec = Record<string, unknown>;
 type SettingsCase = RefCase & {
+  capture?: "native";
   current: {
     status: number;
     body?: unknown;
@@ -132,12 +136,25 @@ describe("corpus", () => {
     seedPiModelList(config.paths.CONFIG_DIR);
     for (const [name, doc] of Object.entries(seed.settings))
       writeFileSync(join(config.paths.CONFIG_DIR, name), JSON.stringify(doc));
+    const marksPath = config.paths.AVAILABLE_MODELS_FILE;
+    const legacyMarks = JSON.stringify({
+      version: 1,
+      providers: {},
+      turn_marks: {
+        1: {
+          model: "anthropic/claude-opus-5-5",
+          reason: "provider server error",
+        },
+      },
+    });
+    writeFileSync(marksPath, legacyMarks);
     const shellState = join(root, "shell-state");
     mkdirSync(shellState, { recursive: true });
     const store = new OAuthStore({
       piAgentDir: async () => agent,
       ambient,
-      customProviderIds: () => Object.keys(config.customModelProviders()),
+      customProviderIds: () =>
+        Object.keys(config.models.customModelProviders()),
       lifecycle: new ProcessLifecycle({
         registry: new ShellRegistry({
           enabled: true,
@@ -153,7 +170,6 @@ describe("corpus", () => {
     const common = {
       store,
       ambient,
-      home: ambient.HOME,
       nowMs: () => NOW * 1000,
       randomBytes: tokenBytes,
     };
@@ -167,7 +183,7 @@ describe("corpus", () => {
     });
     const muse = new MuseAuth({
       store,
-      config,
+      models: config.models,
       env: ambient,
       userAgent: "recurse-fixture/1",
       timeoutMs: 30_000,
@@ -184,45 +200,58 @@ describe("corpus", () => {
       codex,
       muse,
       openrouter,
-      customProviderNames: () => Object.keys(config.customModelProviders()),
+      customProviderNames: () =>
+        Object.keys(config.models.customModelProviders()),
       storedApiKey: (name) => store.storedApiKey(name),
     });
     await snapshot.refresh();
-    const updates = new RecurseUpdates({
-      sourceRoot: root,
-      cacheFile: join(root, "update-check.json"),
-      release: { version: "0.1.0", commit: null },
+    const checkTasks = new TaskSet();
+    const checkSpawns: string[] = [];
+    const serveSettings = (
+      dataDir: string,
+      overrides: Partial<ConstructorParameters<typeof RecurseUpdates>[0]>,
+    ) => {
+      const router = new Router();
+      registerSettingsRoutes(router, {
+        config,
+        anthropic,
+        codex,
+        muse,
+        openrouter,
+        credentials: store,
+        providers: snapshot,
+        usageLimits: new UsageLimits(join(agent, "usage-limits.json")),
+        piAgentDir: async () => agent,
+        mutateExternalStorage: (work) => work(),
+        modelUpdates: {
+          status: () => {
+            throw new Error("not in the recorded corpus");
+          },
+          start: () => {
+            throw new Error("not in the recorded corpus");
+          },
+        },
+        recurseUpdates: new RecurseUpdates({
+          sourceRoot: root,
+          cacheFile: join(dataDir, "update-check.json"),
+          release: { version: "0.1.0", commit: null },
+          env: {},
+          send: () => {
+            throw new Error("a refused installation must not update");
+          },
+          spawn: (name, work) => {
+            checkSpawns.push(name);
+            return checkTasks.spawn(name, work);
+          },
+          ...overrides,
+        }),
+      });
+      return serveOpen(router, dataDir);
+    };
+    const data = join(root, "data");
+    const { running } = await serveSettings(data, {
       env: { RECURSE_ISOLATED_ROOT: root },
-      send: () => {
-        throw new Error("isolated installs must not update");
-      },
-      spawn: async () => {
-        throw new Error("isolated installs must not check for updates");
-      },
     });
-    const router = new Router();
-    registerSettingsRoutes(router, {
-      config,
-      anthropic,
-      codex,
-      muse,
-      openrouter,
-      credentials: store,
-      providers: snapshot,
-      usageLimits: new UsageLimits(join(agent, "usage-limits.json")),
-      piAgentDir: async () => agent,
-      mutateExternalStorage: (work) => work(),
-      modelUpdates: {
-        status: () => {
-          throw new Error("not in the recorded corpus");
-        },
-        start: () => {
-          throw new Error("not in the recorded corpus");
-        },
-      },
-      recurseUpdates: updates,
-    });
-    const { running } = await serveOpen(router, join(root, "data"));
     const refs = new Refs();
     refs.put("fake", fake.url);
     const expectedFiles: Rec = {
@@ -235,26 +264,59 @@ describe("corpus", () => {
       ...seed.expected_files,
       "pi-agent/auth.json": seed.auth,
     };
+    const authPath = join(agent, "auth.json");
+    const authBytes = () => readFileSync(authPath).toString("base64");
+    let authBeforeStatus: string | undefined;
     let checked = 0;
+    const capturePath = process.env.RECURSE_CAPTURE_HTTP_SETTINGS;
+    const captures: unknown[] = [];
     try {
       const problems = await runRefCases(
         running.port,
         corpus.cases as unknown as SettingsCase[],
         refs,
         {
-          setup: (spec) => {
+          setup: async (spec) => {
             fake.responses.push(...((spec.reply ?? []) as [number, string][]));
             for (const [rel, text] of Object.entries(
               (spec.files ?? {}) as Record<string, string>,
             )) {
               mkdirSync(dirname(join(root, rel)), { recursive: true });
-              writeFileSync(join(root, rel), text);
+              writeFileSync(join(root, rel), text, { mode: 0o600 });
             }
             for (const rel of (spec.remove ?? []) as string[])
               unlinkSync(join(root, rel));
+            if (spec.unchanged_auth) authBeforeStatus = authBytes();
+            if (spec.openai_environment === true)
+              ambient.OPENAI_API_KEY = "test-ambient-openai-key";
+            if (spec.openai_environment === false)
+              delete ambient.OPENAI_API_KEY;
           },
           expect: (item, got) => {
-            const current = (item as SettingsCase).current;
+            const { current, capture } = item as SettingsCase;
+            if (capturePath) {
+              if (capture === "native")
+                captures.push({
+                  name: item.name,
+                  status: got.status,
+                  body: (got.body as { json: unknown }).json,
+                  files: Object.fromEntries(
+                    Object.keys(current.files ?? {}).map((rel) => [
+                      rel,
+                      readJson(join(root, rel)),
+                    ]),
+                  ),
+                  requests: [...fake.requests],
+                });
+              fake.requests.length = 0;
+              fake.responses.length = 0;
+              checked++;
+              return null;
+            }
+            if (authBeforeStatus !== undefined) {
+              expect(authBytes() === authBeforeStatus, item.name).toBe(true);
+              authBeforeStatus = undefined;
+            }
             expect(got.status, item.name).toBe(current.status);
             Object.assign(expectedFiles, current.files);
             for (const [rel, want] of Object.entries(expectedFiles)) {
@@ -274,10 +336,10 @@ describe("corpus", () => {
             const value = body as Rec;
             const publicText = JSON.stringify(got.body);
             for (const credential of Object.values(
-              readJson(join(agent, "auth.json")),
-            ) as Rec[])
+              readJson(authPath) ?? {},
+            ) as (Rec | null)[])
               for (const key of ["key", "access", "refresh"])
-                if (typeof credential[key] === "string")
+                if (typeof credential?.[key] === "string")
                   expect(publicText, item.name).not.toContain(
                     credential[key] as string,
                   );
@@ -316,23 +378,143 @@ describe("corpus", () => {
         },
       );
       expect(problems).toEqual([]);
-      expect(checked).toBe(82);
-      const url = `http://127.0.0.1:${running.port}/api/settings/update`;
-      const status = await fetch(url);
-      expect(status.status).toBe(200);
-      expect(await status.json()).toMatchObject({
-        skipped: "Updates are unavailable in test installations.",
-        checking: false,
-        checked_at: null,
+      if (capturePath)
+        await Bun.write(capturePath, JSON.stringify(captures, null, 2));
+      expect(checked).toBe(97);
+      expect(readFileSync(marksPath, "utf8")).toBe(legacyMarks);
+      const expectUpdatesRefused = async (base: string, reason: string) => {
+        const url = `${base}/api/settings/update`;
+        const status = await fetch(url);
+        expect(status.status).toBe(200);
+        expect(await status.json()).toMatchObject({
+          skipped: reason,
+          checking: false,
+          checked_at: null,
+        });
+        for (const endpoint of [url, `${url}/check`]) {
+          const response = await fetch(endpoint, { method: "POST" });
+          expect(response.status).toBe(409);
+          expect(await response.json()).toMatchObject({ detail: reason });
+        }
+      };
+      await expectUpdatesRefused(
+        running.url,
+        "Updates are unavailable in test installations.",
+      );
+      expect(checkSpawns).toEqual([]);
+      expect(existsSync(join(data, "update-check.json"))).toBe(false);
+      for (const [dir, overrides, reason] of [
+        [
+          "self-deploy-off",
+          { env: { RECURSE_SELF_DEPLOY: "off" } },
+          "Updates are managed outside Settings.",
+        ],
+        [
+          "unsupervised",
+          { send: null },
+          "Update this installation manually, then restart Recurse.",
+        ],
+      ] as const) {
+        const { running: refused } = await serveSettings(
+          join(root, dir),
+          overrides,
+        );
+        try {
+          await expectUpdatesRefused(refused.url, reason);
+          expect(checkSpawns).toEqual([]);
+        } finally {
+          await refused.close();
+        }
+      }
+      const checkout = join(root, "no-channel-checkout");
+      mkdirSync(checkout);
+      for (const args of [
+        ["init", "-q"],
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "commit",
+          "--allow-empty",
+          "-qm",
+          "Untagged checkout",
+        ],
+      ]) {
+        const git = await captureFixture(["git", ...args], { cwd: checkout });
+        expect(git.exitCode, git.stderr.toString()).toBe(0);
+      }
+      copyFileSync(
+        join(import.meta.dir, "../../install.sh"),
+        join(checkout, "install.sh"),
+      );
+      const { running: channelLess } = await serveSettings(
+        join(root, "no-channel"),
+        { sourceRoot: checkout },
+      );
+      try {
+        const check = await fetch(
+          `${channelLess.url}/api/settings/update/check`,
+          { method: "POST" },
+        );
+        expect(check.status).toBe(202);
+        await checkTasks.drain();
+        await expectUpdatesRefused(
+          channelLess.url,
+          "No update channel configured. Update this installation manually.",
+        );
+        expect(checkSpawns).toEqual(["recurse-update-check"]);
+      } finally {
+        await channelLess.close();
+      }
+      const idleUrl = `http://127.0.0.1:${running.port}/api/settings/idle-compaction`;
+      expect(await (await fetch(idleUrl)).json()).toEqual({
+        enabled: false,
+        minimum_tokens: 120000,
       });
-      const apply = await fetch(url, { method: "POST" });
-      expect(apply.status).toBe(409);
-      expect(await apply.json()).toMatchObject({
-        detail: "Updates are unavailable in test installations.",
+      const setIdle = (body: unknown) =>
+        fetch(idleUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const enabled = await setIdle({ enabled: true, minimum_tokens: 140000 });
+      expect(enabled.status).toBe(200);
+      expect(await enabled.json()).toEqual({
+        enabled: true,
+        minimum_tokens: 140000,
       });
-      expect(existsSync(join(root, "update-check.json"))).toBe(false);
+      for (const minimum_tokens of [
+        0,
+        -1,
+        31999,
+        120000.5,
+        "120000",
+        null,
+        Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        expect((await setIdle({ enabled: true, minimum_tokens })).status).toBe(
+          422,
+        );
+      }
+      expect(
+        (await setIdle({ enabled: "yes", minimum_tokens: 120000 })).status,
+      ).toBe(422);
+      expect(
+        readJson(join(config.paths.CONFIG_DIR, "idle-compaction.json")),
+      ).toEqual({ enabled: true, minimum_tokens: 140000 });
+      const disabled = await setIdle({ enabled: false });
+      expect(await disabled.json()).toEqual({
+        enabled: false,
+        minimum_tokens: 140000,
+      });
+      const reloaded = new Config({ env });
+      expect(reloaded.compactIdleConversations()).toBe(false);
+      expect(reloaded.idleCompactionMinimumTokens()).toBe(140000);
+      await reloaded.close();
     } finally {
       await running.close();
+      await checkTasks.drain();
       fake.server.stop(true);
     }
   }, 120_000);

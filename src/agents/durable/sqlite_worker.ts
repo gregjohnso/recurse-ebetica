@@ -3,6 +3,7 @@
 // await worker exit. WAL/NORMAL survives process crashes, not power loss.
 // Open costs separate queue, dispatch/startup, execution and reply delivery.
 import {
+  CURRENT_SQLITE_SCHEMA_VERSION,
   SqliteStorage,
   type SqliteDatabase,
   type SqliteExecutor,
@@ -10,7 +11,13 @@ import {
 } from "@earendil-works/pi-durable/storage/sqlite";
 import { resolve } from "node:path";
 import { stat } from "node:fs/promises";
-import { slowSpan } from "../../observability/slow_span";
+import {
+  awaitedReplyBytes,
+  awaitedSpan,
+  slowSpan,
+  workerReply,
+} from "../../observability/slow-span";
+import { modelStep } from "../../utils";
 import type { SearchTarget, SyncStats } from "../../search";
 import type {
   NativeOpenCosts,
@@ -18,7 +25,7 @@ import type {
   ThreadRequest,
 } from "./sqlite_thread.worker.ts";
 
-export type SqliteOpenCosts = Partial<NativeOpenCosts> & {
+type SqliteOpenCosts = Partial<NativeOpenCosts> & {
   migration_ms: number;
   metadata_ms: number;
   queue_ms: number;
@@ -27,7 +34,6 @@ export type SqliteOpenCosts = Partial<NativeOpenCosts> & {
   reply_ms: number;
 };
 
-// Spec: @tla workers
 const THREAD_URL = new URL("./sqlite_thread.worker.ts", import.meta.url).href;
 
 interface Thread {
@@ -39,6 +45,8 @@ interface Thread {
     PromiseWithResolvers<unknown> & {
       costs?: SqliteOpenCosts;
       dispatched: number;
+      op: ThreadRequest["op"];
+      replyBytes?: (bytes: number) => void;
     }
   >;
   dead: Error | null;
@@ -72,10 +80,22 @@ export class SqliteWorker {
       tail: Promise.resolve(),
     };
     thread.worker.onmessage = (event: MessageEvent<ThreadReply>) => {
-      const reply = event.data;
+      const reply = slowSpan(
+        "sqlite_reply_decode",
+        undefined,
+        () => event.data,
+      );
       const waiter = thread.waiting.get(reply.id);
       if (!waiter) return;
       thread.waiting.delete(reply.id);
+      if (reply.payload) {
+        waiter.replyBytes?.(reply.payload.string_bytes);
+        workerReply(
+          `sqlite_${waiter.op}`,
+          reply.payload.string_bytes,
+          reply.payload.sent,
+        );
+      }
       if (waiter.costs && reply.timing) {
         const { received, finished } = reply.timing;
         waiter.costs.dispatch_ms += Math.max(0, received - waiter.dispatched);
@@ -94,12 +114,14 @@ export class SqliteWorker {
     thread.worker.onerror = (event) =>
       this.stop(thread, event.message || "error");
     thread.worker.addEventListener("close", () => {
+      modelStep("StoreLifecycle", "CloseOwner", thread.path);
       this.stop(thread, "exited");
       if (this.threads.get(thread.path) === thread)
         this.threads.delete(thread.path);
       exited.resolve();
     });
     this.threads.set(path, thread);
+    modelStep("StoreLifecycle", "OpenOwner", path);
     return thread;
   }
 
@@ -108,7 +130,9 @@ export class SqliteWorker {
     thread.dead = new Error(`SQLite worker died: ${cause}`);
     for (const waiter of thread.waiting.values()) waiter.reject(thread.dead);
     thread.waiting.clear();
-    thread.worker.terminate();
+    slowSpan("sqlite_worker_terminate", undefined, () =>
+      thread.worker.terminate(),
+    );
   }
 
   async release(thread: Thread, closeFailed = false): Promise<void> {
@@ -126,14 +150,17 @@ export class SqliteWorker {
   ): Promise<unknown> {
     if (thread.dead) return Promise.reject(thread.dead);
     const id = this.nextId++;
-    // Spec: @tla dispatch {request, scope:thread.worker, path:thread.path, id}
     const waiter = {
       ...Promise.withResolvers<unknown>(),
       costs,
       dispatched: costs ? performance.timeOrigin + performance.now() : 0,
+      op: request.op,
+      replyBytes: awaitedReplyBytes(),
     };
     try {
-      thread.worker.postMessage({ ...request, id, measureRequest: !!costs });
+      slowSpan("sqlite_request_clone", undefined, () =>
+        thread.worker.postMessage({ ...request, id, measureRequest: !!costs }),
+      );
     } catch (error) {
       // Invariant: A parameter that cannot be cloned never reaches the Worker.
       return Promise.reject(error);
@@ -164,7 +191,6 @@ export class SqliteWorker {
     const thread = previous ?? this.start(key);
     thread.connections++;
     const connection = this.nextConnection++;
-    // Spec: @tla admit tlaConn(thread,connection)
     try {
       const open = () =>
         this.request(
@@ -180,7 +206,7 @@ export class SqliteWorker {
           costs,
         );
       const native = await this.enqueue(thread, open, costs);
-      // Spec: @tla open tlaConn(thread,connection)
+      modelStep("StoreLifecycle", "ReadOwner", key);
       if (costs) Object.assign(costs, native);
       return new WorkerSqliteDatabase(
         this,
@@ -192,7 +218,6 @@ export class SqliteWorker {
       );
     } catch (error) {
       await this.release(thread);
-      // Spec: @tla close tlaConn(thread,connection)
       throw error;
     }
   }
@@ -355,6 +380,10 @@ export class WorkerSqliteDatabase extends Executor implements SqliteDatabase {
         const result = await callback(handle);
         active = false;
         await this.direct("exec", "COMMIT");
+        if (!this.readOnly) {
+          modelStep("StoreLifecycle", "BeginWrite", this.thread.path);
+          modelStep("StoreLifecycle", "Commit", this.thread.path);
+        }
         return result;
       } catch (error) {
         active = false;
@@ -401,10 +430,49 @@ export class WorkerSqliteDatabase extends Executor implements SqliteDatabase {
         failed = false;
       } finally {
         await this.owner.release(this.thread, failed);
-        // Spec: @tla close tlaConn(this.thread,this.connection)
       }
     });
   }
+}
+
+/** A read-only connection cannot run Pi's open-time migration, whose
+ * CREATE/INSERT OR IGNORE fail under query_only. Its transaction instead
+ * requires the current schema (view.ts falls back on the error) and skips the
+ * writes, no-ops at that schema; Pi's open closes the database on failure. */
+function withoutMigrationWrites(
+  database: WorkerSqliteDatabase,
+): SqliteDatabase {
+  let migrated = false;
+  return new Proxy(database, {
+    get(target, key) {
+      if (key === "transaction" && !migrated) {
+        migrated = true;
+        return async <T>(
+          callback: (transaction: SqliteExecutor) => Promise<T>,
+        ) => {
+          const row = await target.get<{ version: number }>(
+            "SELECT version FROM durable_schema WHERE singleton = 1",
+          );
+          if (row?.version !== CURRENT_SQLITE_SCHEMA_VERSION)
+            throw Object.assign(
+              new Error(
+                "Durable SQLite storage requires migration before read-only open",
+              ),
+              { code: "PI_SQLITE_MIGRATION_REQUIRED" },
+            );
+          return callback({
+            exec: async () => {},
+            run: async () => {},
+            runCounted: async () => 0,
+            get: (sql, ...params) => target.get(sql, ...params),
+            all: (sql, ...params) => target.all(sql, ...params),
+          });
+        };
+      }
+      const value = Reflect.get(target, key, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 /** Open file-backed Durable storage at `path` whose SQL runs on `worker`. */
@@ -415,6 +483,7 @@ export async function openWorkerSqliteStorage(
   onCosts?: (costs: SqliteOpenCosts) => void,
   readOnly = false,
   nativeReadOnly = readOnly,
+  diagnosticCid?: string,
 ): Promise<SqliteStorage> {
   const costs = onCosts
     ? {
@@ -434,7 +503,33 @@ export async function openWorkerSqliteStorage(
     nativeReadOnly,
   );
   try {
-    return await SqliteStorage.open(database, { readOnly });
+    const open = () =>
+      SqliteStorage.open(
+        readOnly ? withoutMigrationWrites(database) : database,
+      );
+    const storage = await (diagnosticCid
+      ? awaitedSpan("pi_storage_open", diagnosticCid, open)
+      : open());
+    if (!diagnosticCid) return storage;
+    const methods = new Map<PropertyKey, unknown>();
+    return new Proxy(storage, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (
+          typeof value !== "function" ||
+          key === "constructor" ||
+          !Object.hasOwn(SqliteStorage.prototype, key)
+        )
+          return value;
+        if (!methods.has(key))
+          methods.set(key, (...args: unknown[]) =>
+            awaitedSpan(`pi_${String(key)}`, diagnosticCid, () =>
+              Promise.resolve(Reflect.apply(value, target, args)),
+            ),
+          );
+        return methods.get(key);
+      },
+    });
   } finally {
     database.finishOpenTiming();
     if (costs) onCosts?.(costs);

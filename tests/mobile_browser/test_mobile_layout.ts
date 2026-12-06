@@ -1,77 +1,155 @@
 import { expect } from "bun:test";
+import { expect as browserExpect } from "playwright/test";
 import {
-  PNG_1X1,
-  assertArtifactVersionMenuEscape,
-  captureErrors,
   closeWithRoutes,
-  gotoRoot,
-  mockConversation,
+  openPage,
   postFixture,
-  routeArtifacts,
+  rootAgentId,
   runBrowserTests,
-  visibleAndUncovered,
+  screenshot,
   type BrowserTest,
+} from "./harness";
+import { mockConversation, turn } from "./conversation_mock";
+import {
+  gotoRoot,
   startNewAgent,
   openSettingsPanel,
   showAgentList,
   waitForLayout,
-  splitDockTab,
-} from "./common";
+  MERMAID_DIAGRAM,
+} from "./app_page";
+import { expectHitCorners, visibleAndUncovered } from "./page_checks";
+import { routeArtifacts } from "./artifact_support";
+import { PNG_1X1 } from "./server/media";
+import { standalonePhone } from "./standalone";
 
-async function layerAt(page: any, at: string | [number, number]) {
-  const [x, y] = Array.isArray(at)
-    ? at
-    : await page.locator(at).evaluate((el: any) => {
-        const r = el.getBoundingClientRect();
-        return [r.x + r.width / 2, r.y + r.height / 2];
-      });
-  return page.evaluate(
-    `document.elementFromPoint(${x}, ${y})?.closest("#sidebar, #topbar, #panes, #pane-backdrop, #pane-menu")?.id`,
-  );
-}
-
-const turn = (id: string, user: string, assistant: string) => ({
-  turn_id: id,
-  cursor: 100,
-  started_at: 1,
-  ended_at: 2,
-  open: false,
-  status: "done",
-  summary: null,
-  segments: [
-    {
-      user: [
-        {
-          id: `${id}-u`,
-          kind: "user",
-          offset: 101,
-          role: "user",
-          content: user,
-          ts: 1,
-        },
-      ],
-      tools: [],
-      summary: null,
-      assistant: {
-        id: `${id}-a`,
-        kind: "assistant",
-        offset: 102,
-        role: "assistant",
-        content: assistant,
-        attachments: [],
-      },
-    },
-  ],
-});
 export const tests: BrowserTest[] = [
-  // Feature: #2991 installed fullscreen apps keep controls below the display cutout.
+  // Regression: #3246 rendering a diagram during navigation must not squeeze the phone conversation.
+  async function test_phone_switch_keeps_full_width_while_diagram_loads(
+    browser,
+    base,
+  ) {
+    const { demo } = await postFixture(base, "seed-theme-surfaces");
+    try {
+      for (const width of [390, 430]) {
+        const { context, page } = await openPage(browser, {
+          viewport: { width, height: width === 390 ? 844 : 932 },
+          touch: true,
+          deviceScaleFactor: 3,
+        });
+        const cdp = await context.newCDPSession(page);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+        let release!: () => void;
+        let requested!: () => void;
+        const held = new Promise<void>((resolve) => (release = resolve));
+        const loading = new Promise<void>((resolve) => (requested = resolve));
+        await page.route(/\/static\/flowDiagram-[^/]+\.js$/, async (route) => {
+          requested();
+          await held;
+          await route.continue();
+        });
+        try {
+          await gotoRoot(page, base);
+          await page
+            .locator("#input")
+            .fill(`Reply only Phone width ready ${width}`);
+          await page.locator("#send").click();
+          await page
+            .getByText(`Phone width ready ${width}`, { exact: true })
+            .waitFor();
+          await page.locator("#menu-btn").click();
+          await page.locator("html.phone-list").waitFor();
+          await page.evaluate(() => {
+            const browser = globalThis as any;
+            browser.__phoneWidths = [];
+            browser.__samplePhoneWidths = true;
+            const sample = () => {
+              if (!browser.__samplePhoneWidths) return;
+              if (
+                !browser.document.documentElement.classList.contains(
+                  "phone-list",
+                )
+              )
+                browser.__phoneWidths.push({
+                  viewport: browser.innerWidth,
+                  widths: ["#main", "#scroll", "#messages"].map(
+                    (selector) =>
+                      browser.document
+                        .querySelector(selector)
+                        .getBoundingClientRect().width,
+                  ),
+                });
+              browser.requestAnimationFrame(sample);
+            };
+            browser.requestAnimationFrame(sample);
+          });
+          await page.locator(`.agent[data-id="${demo}"]`).click();
+          await loading;
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                const browser = globalThis as any;
+                browser.requestAnimationFrame(() =>
+                  browser.requestAnimationFrame(() => resolve()),
+                );
+              }),
+          );
+          await screenshot(page, `mobile-layout/phone-diagram-${width}`);
+          release();
+          await page
+            .locator(`#messages .mermaid-done ${MERMAID_DIAGRAM}`)
+            .waitFor();
+          await page.locator("#menu-btn").click();
+          await page.locator("html.phone-list").waitFor();
+          await page.locator(`.agent[data-id="${rootAgentId()}"]`).click();
+          await waitForLayout(page);
+          const frames = await page.evaluate(() => {
+            const browser = globalThis as any;
+            browser.__samplePhoneWidths = false;
+            return browser.__phoneWidths as Array<{
+              viewport: number;
+              widths: number[];
+            }>;
+          });
+          console.log("Phone width trace:", JSON.stringify({ width, frames }));
+          expect(frames.length).toBeGreaterThan(0);
+          expect(
+            frames.filter((frame) =>
+              frame.widths.some((value) => value < frame.viewport - 1),
+            ),
+          ).toEqual([]);
+        } finally {
+          release();
+          await closeWithRoutes(context);
+        }
+      }
+    } finally {
+      expect(
+        (await fetch(`${base}api/conversations/${demo}`, { method: "DELETE" }))
+          .ok,
+      ).toBeTrue();
+      await browserExpect
+        .poll(async () => {
+          const tree = (await (
+            await fetch(`${base}api/tree`)
+          ).json()) as Array<{ id: string }>;
+          return tree.some((agent) => agent.id === demo);
+        })
+        .toBe(false);
+    }
+  },
+  // Regression: #3512 #2991 installed apps avoid fullscreen cutout jumps and keep controls clear of safe areas.
   async function test_fullscreen_safe_area(browser, base) {
-    const context = await browser.newContext({
+    const { context, page } = await openPage(browser, {
       viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
+      touch: true,
     });
-    const page = await context.newPage();
+    const dockRequests: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/^\/static\/(?:host-[^/]+\.js|dockview\.css)$/.test(path))
+        dockRequests.push(path);
+    });
     await gotoRoot(page, base);
     const manifest = await page
       .locator('link[rel="manifest"]')
@@ -79,12 +157,13 @@ export const tests: BrowserTest[] = [
     expect(
       (await (await page.request.get(new URL(manifest!, base).href)).json())
         .display,
-    ).toBe("fullscreen");
+    ).toBe("standalone");
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", {
       insets: { top: 60, bottom: 24 },
     });
     await page.locator(".agent").first().waitFor();
+    await page.locator("#pane-fab.on").waitFor();
     expect(
       await page
         .locator("#topbar")
@@ -114,6 +193,8 @@ export const tests: BrowserTest[] = [
     await page
       .locator("dialog.settings-sheet[open] .settings-sheet-close")
       .click();
+    expect(await page.locator("#dock, #dockview-css").count()).toBe(0);
+    expect(dockRequests).toEqual([]);
     await page.setViewportSize({ width: 915, height: 412 });
     await cdp.send("Emulation.setSafeAreaInsetsOverride", {
       insets: { left: 60, right: 0, top: 0, bottom: 24 },
@@ -147,203 +228,79 @@ export const tests: BrowserTest[] = [
     ).toBeGreaterThanOrEqual(60);
     await context.close();
   },
-  // Regression: #2505 the sidebar and fonts can be ready before the first conversation view loads.
-  async function test_fresh_mobile_and_desktop(browser, base) {
-    for (const [name, viewport, isMobile, hasTouch] of [
-      ["phone", { width: 390, height: 844 }, true, true],
-      ["desktop", { width: 1280, height: 800 }, false, false],
-    ] as const) {
-      const context = await browser.newContext({
-        viewport,
-        isMobile,
-        hasTouch,
+  // Feature: #3704 Home Screen controls stay outside the status bar and cutouts.
+  async function test_standalone_status_bar_clears_controls(_browser, base) {
+    const { page, session, close } = await standalonePhone(base);
+    const top = 60;
+    try {
+      await session.send("Emulation.setSafeAreaInsetsOverride", {
+        insets: { top },
       });
-      const page = await context.newPage();
-      const errors = captureErrors(page);
-      await routeArtifacts(page, base);
       await gotoRoot(page, base);
-      await page.locator(".agent").first().waitFor();
-      await page.evaluate(async () => {
-        await (globalThis as any).document.fonts.ready;
+      expect(
+        await page.evaluate<boolean>(
+          "matchMedia('(display-mode: standalone)').matches",
+        ),
+      ).toBe(true);
+      await browserExpect(
+        page.locator('meta[name="apple-mobile-web-app-status-bar-style"]'),
+      ).toHaveAttribute("content", "black-translucent");
+      const menu = page.getByRole("button", { name: "Back to agents" });
+      await browserExpect(menu).toBeVisible();
+      expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual(top);
+      await expectHitCorners(menu);
+      await screenshot(page, "standalone-phone");
+
+      await menu.click();
+      const firstRow = page.locator("#agent-list .agent").first();
+      const snooze = page.getByRole("menuitem", { name: "Snooze" });
+      await firstRow.scrollIntoViewIfNeeded();
+      const row = (await firstRow.boundingBox())!;
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: row.x + 50, y: row.y + row.height / 2 }],
       });
-      await page.waitForFunction(
-        "!document.querySelector('#thread-loading').classList.contains('on') && !document.querySelector('#messages').classList.contains('stale')",
-      );
-      await visibleAndUncovered(page, "#conv-title");
-      await visibleAndUncovered(page, "#messages");
-      await visibleAndUncovered(page, "#input");
-      await page.locator("#input").fill("hello stays visible");
-      await visibleAndUncovered(page, "#input");
-      expect(await page.locator("#input").inputValue()).toBe(
-        "hello stays visible",
-      );
-      if (name === "desktop") {
-        const imageBytes = Buffer.from(
-          "89504e470d0a1a0a7175657565642d696d6167652d65786163742d6279746573",
-          "hex",
-        );
-        await page.evaluate(() => {
-          const browser = globalThis as any;
-          const realFetch = browser.fetch.bind(browser);
-          browser.fetch = (input: any, init: any) => {
-            const url = typeof input === "string" ? input : input.url;
-            if (url === "/api/attachments")
-              return new browser.Promise((resolve: any) => {
-                const file = init.body.get("file");
-                file.arrayBuffer().then((buffer: ArrayBuffer) => {
-                  browser.__uploadedAttachment = {
-                    name: file.name,
-                    type: file.type,
-                    bytes: Array.from(new browser.Uint8Array(buffer)),
-                  };
-                });
-                browser.__releaseAttachmentUpload = () =>
-                  resolve(
-                    new browser.Response(
-                      JSON.stringify({
-                        id: "queued-image.png",
-                        url: "/api/attachments/queued-image.png",
-                        filename: "queued-image.png",
-                        is_image: true,
-                      }),
-                      {
-                        status: 200,
-                        headers: { "Content-Type": "application/json" },
-                      },
-                    ),
-                  );
-              });
-            return realFetch(input, init);
-          };
-        });
-        await page.locator("#file-input").setInputFiles({
-          name: "queued-image.png",
-          mimeType: "image/png",
-          buffer: imageBytes,
-        });
-        await page.waitForFunction("document.querySelector('#send').disabled");
-        await page.locator("#input").fill("");
-        expect(await page.locator("#send").getAttribute("aria-label")).toBe(
-          "Send message",
-        );
-        expect(await page.locator("#send.stop").count()).toBe(0);
-        await page.waitForFunction("window.__uploadedAttachment");
-        expect(
-          await page.evaluate(() => (globalThis as any).__uploadedAttachment),
-        ).toEqual({
-          name: "queued-image.png",
-          type: "image/png",
-          bytes: Array.from(imageBytes),
-        });
-        expect(
-          await page.locator(".attach-chip.uploading img").getAttribute("alt"),
-        ).toBe("queued-image.png");
-        await page.evaluate("window.__releaseAttachmentUpload() ");
-        await page.waitForFunction("!document.querySelector('#send').disabled");
-        expect(
-          await page
-            .locator(".attach-chip:not(.uploading) img")
-            .getAttribute("src"),
-        ).toBe("/api/attachments/queued-image.png");
-      } else {
-        expect(await page.locator("#panes").isVisible()).toBeFalse();
-        expect(await page.locator("#pane-fab.attention").count()).toBe(0);
-        expect(await page.locator("#pane-fab").isVisible()).toBeTrue();
-        await page.locator("#input").blur();
-        const trigger = await page.locator("#pane-fab").evaluate((element) => {
-          const browser = globalThis as any;
-          const rect = element.getBoundingClientRect();
-          const style = browser.getComputedStyle(element);
-          const box = browser.document
-            .querySelector("#new-top")
-            .getBoundingClientRect();
-          return {
-            width: rect.width,
-            height: rect.height,
-            left: rect.left,
-            right: rect.right,
-            padding: style.padding,
-            borderWidth: style.borderWidth,
-            background: style.backgroundColor,
-            boxRight: box.right,
-            label: element.getAttribute("aria-label"),
-            hasPopup: element.getAttribute("aria-haspopup"),
-          };
-        });
-        expect(trigger.width).toBeGreaterThanOrEqual(44);
-        expect(trigger.height).toBeGreaterThanOrEqual(44);
-        expect(trigger.padding).toBe("0px");
-        expect(trigger.borderWidth).toBe("0px");
-        expect(trigger.background).toBe("rgba(0, 0, 0, 0)");
-        expect(trigger.boxRight).toBeLessThanOrEqual(trigger.left);
-        expect(trigger.right).toBeLessThanOrEqual(viewport.width);
-        expect(trigger.label).toBe("More actions");
-        expect(trigger.hasPopup).toBe("menu");
-        await page.locator("#pane-fab").focus();
-        expect(
-          await page.locator("#pane-fab").evaluate((element) => {
-            const browser = globalThis as any;
-            return {
-              width: browser.getComputedStyle(element).outlineWidth,
-              style: browser.getComputedStyle(element).outlineStyle,
-            };
-          }),
-        ).toEqual({ width: "2px", style: "solid" });
-        await page.locator("#menu-btn").click();
-        await page.waitForFunction(
-          "document.querySelector('.agent')?.getBoundingClientRect().left >= 0",
-        );
-        await visibleAndUncovered(page, ".agent");
-        await page.locator(".agent").first().click();
-        await page.waitForFunction(
-          "!document.querySelector('#sidebar')?.classList.contains('open')",
-        );
-        await page.locator("#pane-fab").click();
-        expect(
-          await page.locator("#pane-fab").getAttribute("aria-expanded"),
-        ).toBe("true");
-        const menu = await page.locator("#pane-menu").boundingBox();
-        expect(menu && menu.x + menu.width <= viewport.width - 12).toBeTrue();
-        await page
-          .locator("#pane-backdrop")
-          .click({ position: { x: 1, y: 1 } });
-        await page.evaluate("document.documentElement.dir = 'rtl'");
-        await page.locator("#pane-fab").click();
-        const rtlMenu = await page.locator("#pane-menu").boundingBox();
-        expect(rtlMenu && rtlMenu.x >= 12).toBeTrue();
-        const item = page.locator('.pane-menu-item[data-pane="report"]');
-        expect(await item.getAttribute("role")).toBe("menuitem");
-        expect((await item.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-        await item.click();
-        await page.locator(".pane-col.mobile-active").waitFor();
-        expect(await page.locator(".pane-title").innerText()).toBe("Artifacts");
-        await assertArtifactVersionMenuEscape(page);
-        await page.locator(".pane-head .x").click();
-        expect(await page.locator("#panes").isVisible()).toBeFalse();
-        await visibleAndUncovered(page, "#input");
+      await snooze.waitFor();
+      await session.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      });
+      expect(
+        (await page.locator("#hold-menu").boundingBox())!.y,
+      ).toBeGreaterThanOrEqual(top);
+      await snooze.click();
+      const dialog = page.getByRole("dialog", { name: "Snooze until" });
+      await dialog.waitFor();
+      expect((await dialog.boundingBox())!.y).toBeGreaterThanOrEqual(top);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await gotoRoot(page, base);
+
+      const width = 1280;
+      const right = 60;
+      await session.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: true,
+      });
+      await session.send("Emulation.setSafeAreaInsetsOverride", {
+        insets: { top, right, left: right },
+      });
+      for (const id of ["chat", "explorer"]) {
+        if (id === "explorer")
+          await page.locator('.rail-btn[data-pane="explorer"]').click();
+        const fullscreen = page.locator(`#dock button.fs[data-pane="${id}"]`);
+        await fullscreen.click();
+        await browserExpect(fullscreen).toHaveAccessibleName("Exit fullscreen");
+        const box = (await fullscreen.boundingBox())!;
+        expect(box.y).toBeGreaterThanOrEqual(top);
+        expect(box.x + box.width).toBeLessThanOrEqual(width - right);
+        await screenshot(page, `standalone-wide-${id}`);
+        await fullscreen.click();
       }
-      if (name === "desktop") {
-        expect(
-          await page
-            .locator("#sidebar")
-            .evaluate((element) => (element as any).inert),
-        ).toBeFalse();
-        const trashShown = await page.locator("#trash-btn").isVisible();
-        await page.locator(trashShown ? "#trash-btn" : "#settings-btn").focus();
-        await page.keyboard.press("Tab");
-        expect(
-          await page.evaluate(
-            "document.activeElement?.closest('#sidebar') === null",
-          ),
-        ).toBeTrue();
-        await splitDockTab(page, "Artifacts");
-        await page.locator('.pane-col[data-pane="report"]').waitFor();
-        await assertArtifactVersionMenuEscape(page);
-        await visibleAndUncovered(page, ".agent");
-        await visibleAndUncovered(page, "#input");
-      }
-      expect(errors).toEqual([]);
-      await context.close();
+    } finally {
+      await close();
     }
   },
   // Feature: #2354 touch attachment controls keep image previews accessible.
@@ -357,9 +314,8 @@ export const tests: BrowserTest[] = [
         { length: 80 },
         (_, i) => `Entry ${i}: ${"long-token-".repeat(90)}`,
       ).join("\n\n") +
-      "\n\n| column | value |\n| --- | --- |\n| wide | " +
-      "cell-".repeat(120) +
-      " |";
+      "\n\n| Review | Revisions | Delivery |\n| --- | --- | --- |\n" +
+      "| Check the totals against the source files. | Save a copy of the report before editing. | Share the reviewed report with the requester. |";
     const thread = {
       id: "main",
       title: "Mobile shell agent",
@@ -368,17 +324,20 @@ export const tests: BrowserTest[] = [
       kind: null,
       msg_count: 2,
       window_cursor: 0,
-      turns: [turn("mobile-shell", "Keep the shell visible", content)],
+      turns: [
+        turn("mobile-shell", "Keep the shell visible", content, {
+          cursor: 100,
+          rowIds: { user: "mobile-shell-u", assistant: "mobile-shell-a" },
+          usage: null,
+        }),
+      ],
     };
     const branchThread = { ...thread, id: "branch", title: "Branch agent" };
     const leafThread = { ...thread, id: "leaf", title: "Leaf agent" };
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
+      touch: true,
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     await routeArtifacts(page, base);
     await page.route(`${base}api/tree`, async (route) =>
       route.fulfill({
@@ -641,8 +600,6 @@ export const tests: BrowserTest[] = [
     expect(
       Boolean(finder && finder.x >= 0 && finder.x + finder.width <= 390),
     ).toBeTrue();
-    const topbar = (await page.locator("#topbar").boundingBox())!;
-    expect(finder!.y).toBeCloseTo(topbar.y + topbar.height, 0);
     expect(
       await page.evaluate(() => {
         const browser = globalThis as any;
@@ -680,11 +637,11 @@ export const tests: BrowserTest[] = [
     expect(errors).toEqual([]);
     await closeWithRoutes(context);
 
-    const desktop = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-    });
-    const desktopPage = await desktop.newPage();
-    const desktopErrors = captureErrors(desktopPage);
+    const {
+      context: desktop,
+      page: desktopPage,
+      errors: desktopErrors,
+    } = await openPage(browser, { viewport: { width: 1280, height: 800 } });
     await routeArtifacts(desktopPage, base);
     await desktopPage.route(`${base}api/tree`, (route) =>
       route.fulfill({
@@ -769,180 +726,12 @@ export const tests: BrowserTest[] = [
     await desktop.unrouteAll({ behavior: "ignoreErrors" });
     await desktop.close();
   },
-  async function test_restored_mobile_selection_survives_stale_generation(
-    browser,
-    base,
-  ) {
-    const rememberedId = "remembered-mobile-agent";
-    const served = await (await fetch(base)).text();
-    const stale = served
-      .replaceAll("browser-e2e-current", "browser-e2e-old")
-      .replaceAll(
-        "/static/app.js?v=browser-e2e-old",
-        "/static/app.js?v=browser-e2e-current",
-      )
-      .replace(
-        "/static/app.css?v=browser-e2e-old",
-        "/static/app.css?v=browser-e2e-current",
-      );
-    const runtimeVersion = String(
-      ((await (await fetch(`${base}api/version`)).json()) as any).version,
-    );
-    const rememberedConv = {
-      id: rememberedId,
-      title: "Remembered mobile agent",
-      parent: "main",
-      status: "idle",
-      kind: null,
-      turns: [
-        turn("remembered", "Say something", "Remembered thread is visible."),
-      ],
-      msg_count: 2,
-      window_cursor: 0,
-      draft: null,
-      pending: [],
-      model: "anthropic/claude-opus-5",
-      backend: "pi",
-    };
-    for (const [name, options] of [
-      [
-        "phone",
-        {
-          viewport: { width: 390, height: 844 },
-          isMobile: true,
-          hasTouch: true,
-        },
-      ],
-      [
-        "desktop-site-coarse",
-        {
-          viewport: { width: 1280, height: 800 },
-          isMobile: false,
-          hasTouch: true,
-        },
-      ],
-    ] as const) {
-      const context = await browser.newContext(options);
-      await context.addInitScript(
-        `localStorage.setItem('recurse.lastAgent', ${JSON.stringify(rememberedId)});`,
-      );
-      const page = await context.newPage();
-      const errors = captureErrors(page);
-      let roots = 0;
-      let firstShell = true;
-      page.on("request", (request) => {
-        if (request.url().split("?")[0] === base) roots++;
-      });
-      await page.route(`${base}**`, async (route) => {
-        if (route.request().url().split("?")[0] === base && firstShell) {
-          firstShell = false;
-          return route.fulfill({
-            status: 200,
-            body: stale,
-            contentType: "text/html",
-          });
-        }
-        return route.continue();
-      });
-      await page.route(`${base}api/tree`, async (route) => {
-        const response = await route.fetch();
-        const nodes = (await response.json()) as any[];
-        nodes.push({
-          id: rememberedId,
-          parent: "main",
-          title: "Remembered mobile agent",
-          kind: null,
-          status: "idle",
-          updated: 1,
-          children: 0,
-          queued: 0,
-          preview: "",
-          description: null,
-          muted: false,
-          safety_off: false,
-          safety_off_active: false,
-          skill_context: "browser-restored-mobile",
-        });
-        return route.fulfill({ json: nodes });
-      });
-      await mockConversation(page, base, rememberedId, () => rememberedConv);
-      await page.goto(base, { waitUntil: "domcontentloaded" });
-      await page.waitForURL(`${base}?_recurse_generation=${runtimeVersion}**`);
-      await page.locator(`.agent[data-id="${rememberedId}"]`).waitFor();
-      if (name === "phone") {
-        await page.locator("#sidebar.open").waitFor();
-        await page.locator(`.agent[data-id="${rememberedId}"]`).click();
-      }
-      await page
-        .locator("#conv-title")
-        .filter({ hasText: "Remembered mobile agent" })
-        .waitFor();
-      await page
-        .locator("#messages")
-        .filter({ hasText: "Remembered thread is visible." })
-        .waitFor();
-      await page.waitForFunction("location.search === ''");
-      await visibleAndUncovered(page, "#messages");
-      await visibleAndUncovered(page, "#input");
-      expect(
-        await page
-          .locator(`.agent[data-id="${rememberedId}"].selected`)
-          .count(),
-      ).toBe(1);
-      expect(roots).toBe(2);
-      if (name === "desktop-site-coarse")
-        expect(
-          await page.evaluate("matchMedia('(pointer: coarse)').matches"),
-        ).toBeTrue();
-      expect(errors).toEqual([]);
-      await closeWithRoutes(context);
-    }
-  },
-  async function test_phone_back_closes_pane_before_returning_to_list(
-    browser,
-    base,
-  ) {
-    const fixture = await postFixture(base, "seed-files-pane");
-    const context = await browser.newContext({
-      viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const page = await context.newPage();
-    const fab = page.locator("#pane-fab");
-    await page.goto(`${base}#agent=${fixture.demo}`);
-    await page.locator("#pane-fab.on").waitFor();
-    await fab.click();
-    await page.locator('#pane-menu [data-pane="files"]').click();
-    await page.locator("#panes.overlay .files-card").first().waitFor();
-    expect(await layerAt(page, [206, 600])).toBe("panes");
-    expect(await layerAt(page, "#menu-btn")).toBe("topbar");
-    await fab.click();
-    await page.locator("#pane-menu.on").waitFor();
-    expect(await layerAt(page, '#pane-menu [data-pane="files"]')).toBe(
-      "pane-menu",
-    );
-    await fab.click();
-    await page.locator("#pane-menu.on").waitFor({ state: "detached" });
-    await page.goBack();
-    await page.locator("#panes.on").waitFor({ state: "detached" });
-    await visibleAndUncovered(page, "#input");
-    expect(await layerAt(page, "#menu-btn")).toBe("topbar");
-    expect(await layerAt(page, "#pane-fab")).toBe("topbar");
-    await page.locator("#menu-btn").click();
-    await page.locator("#sidebar.open").waitFor();
-    expect(await layerAt(page, [100, 600])).toBe("sidebar");
-    expect(await layerAt(page, [400, 600])).toBe("sidebar");
-    await context.close();
-  },
   async function test_reduced_motion_stops_control_transitions(browser, base) {
-    const context = await browser.newContext({
+    const { context, page } = await openPage(browser, {
       viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
+      touch: true,
       reducedMotion: "no-preference",
     });
-    const page = await context.newPage();
     await gotoRoot(page, base);
     await page.locator(".agent").first().waitFor();
     const durations = (): Promise<string[]> =>
@@ -962,13 +751,10 @@ export const tests: BrowserTest[] = [
   },
   // Feature: #2279 touch Send and general controls provide 44px targets.
   async function test_phone_tap_targets_stay_44px(browser, base) {
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 412, height: 915 },
-      isMobile: true,
-      hasTouch: true,
+      touch: true,
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     await gotoRoot(page, base);
     await page.locator(".agent").first().waitFor();
     const short = async (selector: string, rows = false) => {
@@ -987,25 +773,12 @@ export const tests: BrowserTest[] = [
     for (const selector of ["#menu-btn", "#pane-fab"])
       misses.push(...(await short(selector)));
     await page.locator("#input").fill("A message");
-    for (const selector of ["#attach", "#send"]) {
-      const hits = await page.locator(selector).evaluate((element) => {
-        const document = (globalThis as any).document;
-        const box = element.getBoundingClientRect();
-        return [-21, 21].flatMap((x) =>
-          [-21, 21].map((y) =>
-            element.contains(
-              document.elementFromPoint(
-                box.x + box.width / 2 + x,
-                box.y + box.height / 2 + y,
-              ),
-            ),
-          ),
-        );
+    const corners = ["#attach", "#send"];
+    for (const selector of [...corners, "#model-row.on #model-trigger"])
+      await expectHitCorners(page.locator(selector), 44, {
+        label: selector,
+        scroll: false,
       });
-      expect(hits).toEqual([true, true, true, true]);
-    }
-    expect(await page.locator("#menu-btn").isVisible()).toBeTrue();
-    expect(await page.locator("#pane-fab").isVisible()).toBeTrue();
     await page.locator("#send").tap();
     await page
       .locator(".msg.assistant .content", { hasText: "Acknowledged." })
@@ -1026,55 +799,6 @@ export const tests: BrowserTest[] = [
     await page.locator("#pane-menu.on .pane-menu-item").first().waitFor();
     misses.push(...(await short("#pane-menu.on .pane-menu-item", true)));
     expect(misses).toEqual([]);
-    expect(errors).toEqual([]);
-    await context.close();
-  },
-  async function test_optional_chrome_cannot_abort_boot(browser, base) {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-    const servedResponse = await fetch(base);
-    const served = await servedResponse.text();
-    const marker = '<script type="module" src="/static/app.js';
-    const removal = `<script>
-      for (const id of ["connection-status", "connection-announcement",
-        "agent-finder", "agent-menu", "agent-finder-query", "agent-finder-status",
-        "pane-announcer", "key-mode", "shortcut-groups"])
-        document.getElementById(id)?.remove();
-    </script>`;
-    const shell = served.replace(marker, removal + marker);
-    const page = await context.newPage();
-    const errors = captureErrors(page);
-    await page.route(`${base}**`, async (route) => {
-      const url = route.request().url().split("?")[0];
-      if (url === base)
-        return route.fulfill({
-          status: 200,
-          body: shell,
-          contentType: "text/html",
-        });
-      return route.continue();
-    });
-    await gotoRoot(page, base);
-    await page.locator(".agent").first().waitFor();
-    for (const selector of [
-      "#connection-status",
-      "#agent-finder",
-      "#pane-announcer",
-      "#key-mode",
-    ])
-      expect(await page.locator(selector).count()).toBe(0);
-    await page.waitForFunction(
-      "!document.querySelector('#messages')?.classList.contains('stale')",
-    );
-    await visibleAndUncovered(page, "#messages");
-    await visibleAndUncovered(page, "#input");
-    await page.locator("#input").fill("core shell stays visible");
-    expect(await page.locator("#input").inputValue()).toBe(
-      "core shell stays visible",
-    );
     expect(errors).toEqual([]);
     await context.close();
   },
@@ -1212,13 +936,10 @@ export const tests: BrowserTest[] = [
         },
       ],
     };
-    const context = await browser.newContext({
+    const { context, page, errors } = await openPage(browser, {
       viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
+      touch: true,
     });
-    const page = await context.newPage();
-    const errors = captureErrors(page);
     await mockConversation(page, base, "main", () => thread);
     await gotoRoot(page, base);
     await page
@@ -1243,12 +964,11 @@ export const tests: BrowserTest[] = [
   async function test_phone_thread_drag_hides_keyboard(browser, base) {
     for (const width of [390, 1280]) {
       const { agent } = await postFixture(base, "seed-scroll-pin");
-      const context = await browser.newContext({
+      const { context, page } = await openPage(browser, {
         viewport: { width, height: 844 },
         isMobile: width === 390,
         hasTouch: true,
       });
-      const page = await context.newPage();
       try {
         await page.goto(`${base}#agent=${agent}`);
         const input = page.locator("#input");
@@ -1262,7 +982,7 @@ export const tests: BrowserTest[] = [
           top: el.scrollTop,
           height: el.scrollHeight,
         }));
-        await postFixture(base, "scroll-pin-release");
+        await postFixture(base, "release", { agent, gate: "reply" });
         await page.getByText("First paragraph 10.", { exact: false }).waitFor();
         await waitForLayout(page);
         expect(
@@ -1312,10 +1032,8 @@ export const tests: BrowserTest[] = [
         ).toBeTrue();
         await input.fill(draft);
         await input.evaluate((el: any) => el.setSelectionRange(7, 7));
-        const shots =
-          width === 390 && process.env.RECURSE_BROWSER_SCREENSHOT_DIR;
-        if (shots)
-          await page.screenshot({ path: `${shots}/keyboard-before.png` });
+        if (width === 390)
+          await screenshot(page, "mobile-layout/keyboard-before");
         await drag("#scroll");
         expect(
           await input.evaluate((el) => el === el.ownerDocument.activeElement),
@@ -1330,8 +1048,8 @@ export const tests: BrowserTest[] = [
             el.selectionEnd,
           ]),
         ).toEqual([7, 7]);
-        if (shots)
-          await page.screenshot({ path: `${shots}/keyboard-after.png` });
+        if (width === 390)
+          await screenshot(page, "mobile-layout/keyboard-after");
         await waitForLayout(page);
         await input.tap();
         expect(
@@ -1346,7 +1064,7 @@ export const tests: BrowserTest[] = [
         ).toBeTrue();
         expect(await input.inputValue()).toBe(draft);
         for (let i = 0; i < 4; i++)
-          await postFixture(base, "scroll-pin-release");
+          await postFixture(base, "release", { agent, gate: "reply" });
         await page.getByText("Scroll pin finished.", { exact: true }).waitFor();
       } finally {
         await context.request.delete(`${base}api/conversations/${agent}`);

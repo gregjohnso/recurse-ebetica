@@ -3,12 +3,11 @@
 // disposes. Before the first composer owner, uploads report visible failure.
 import { state } from "./state.js";
 import { $, inputEl } from "./dom.js";
+import { backendFor, resolveUrl } from "./backends/backend.js";
 import {
-  backendFor,
   conversationId,
   parseConversationId,
-  resolveUrl,
-} from "./backends/backend.js";
+} from "./backends/conversation-id/index.js";
 
 const ownerBackend = (owner: AttachmentOwner) => backendFor(owner.id);
 import { CLOSE_ICON, COPY_ERROR_ICON } from "./icons.js";
@@ -19,7 +18,7 @@ import {
   type AttachmentSelection,
 } from "./attachment-flow.js";
 import { canSnapshotMessage } from "./composer/send.js";
-import { setComposerSendState } from "./composer/action.js";
+import { setComposerSendState } from "./composer/index.js";
 import { conversationUiState } from "./conversation-ui-state/store.js";
 import { previewTargetFor } from "./image-preview.js";
 import { setDrawingUploadCapture } from "./image-preview/drawing.js";
@@ -31,13 +30,13 @@ function invalidateOwnedFiles(id: string): void {
   void import("./files.js").then((m) => m.invalidateFiles(id));
 }
 
-export interface ReadyAttachment {
+interface ReadyAttachment {
   url: string;
   isImage: boolean;
   filename: string;
 }
 
-export interface RecoverableAttachment extends ReadyAttachment {
+interface RecoverableAttachment extends ReadyAttachment {
   owner: AttachmentOwner;
   uiOwnerId: string;
 }
@@ -210,7 +209,7 @@ function renderAttachments(): void {
         open.appendChild(img);
         open.onclick = () =>
           void import("./files.js").then((m) =>
-            m.showFileInPane(owner.id, fileId),
+            m.enlargeFileImage(owner.id, fileId),
           );
         chip.appendChild(open);
       } else {
@@ -459,7 +458,9 @@ function addFiles(files: FileList | File[] | null): boolean {
 
 // Returns this owner's send-safe snapshot, then clears without release: these
 // stable URLs are about to become message content and are no longer unsent.
-export function takeAttachmentsForSend(): ReadyAttachment[] | null {
+export function takeAttachmentsForSend(
+  consume = true,
+): ReadyAttachment[] | null {
   const ownerState = attachmentStates.get(activeOwnerId);
   const entries = ownerState?.entries || [];
   if (entries.some((entry) => entry.status !== "ready" || !entry.url))
@@ -469,6 +470,7 @@ export function takeAttachmentsForSend(): ReadyAttachment[] | null {
     isImage: entry.isImage,
     filename: entry.filename,
   }));
+  if (!consume) return ready;
   // Invariant: A text-only draft may already hold an empty upload lease after
   // its last chip was removed. Sending consumes that lease too; an empty send
   // does not.

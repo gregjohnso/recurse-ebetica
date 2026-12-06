@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { open, readFile, rename, unlink } from "node:fs/promises";
 import { keyedLabel } from "../backends/label";
 import type { RelayRequest } from "./relay_inbox";
+import { modelStep } from "../utils";
 
 const PER_LABEL = 20;
 const TOTAL = 200;
@@ -17,7 +18,7 @@ interface Route {
   /** The label the home polls with; absent in older files (the address). */
   label?: string;
 }
-export interface QueueRoute {
+interface QueueRoute {
   address: string;
   name: string;
   key: string | null;
@@ -26,6 +27,20 @@ export interface QueueRoute {
 interface QueueFile {
   labels: Record<string, Route>;
   requests: RelayRequest[];
+}
+
+/** Drop the requests `gone` selects, recording each for its home's trace. */
+function drop(file: QueueFile, gone: (request: RelayRequest) => boolean) {
+  for (const request of file.requests.filter(gone))
+    modelStep(
+      "RemoteRelay",
+      "Drop",
+      file.labels[request.label]?.key ?? undefined,
+      {
+        params: { m: request.id },
+      },
+    );
+  file.requests = file.requests.filter((request) => !gone(request));
 }
 
 export class RelayQueue {
@@ -138,9 +153,7 @@ export class RelayQueue {
       for (const label of labels) {
         const before = file.labels[address(label)];
         if (before && (before.label !== label || shared.has(address(label))))
-          file.requests = file.requests.filter(
-            (r) => r.label !== address(label),
-          );
+          drop(file, (r) => r.label === address(label));
         delete file.labels[address(label)];
         if (shared.has(address(label))) continue;
         file.labels[address(label)] = { name, key, label };
@@ -157,12 +170,12 @@ export class RelayQueue {
     await this.change((file) => {
       file.requests.push(request);
       const mine = file.requests.filter((r) => r.label === request.label);
-      const drop = new Set([
+      const old = new Set([
         ...mine.slice(0, -PER_LABEL),
         ...file.requests.slice(0, -TOTAL),
       ]);
-      dropped = [...drop].map((r) => r.id);
-      file.requests = file.requests.filter((r) => !drop.has(r));
+      dropped = [...old].map((r) => r.id);
+      drop(file, (r) => old.has(r));
       return true;
     });
     return dropped;

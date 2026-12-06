@@ -1,7 +1,7 @@
 // Desktop "type to compose" policy. Keep the keyboard classification and text
 // insertion pure so the exclusions can be regression-tested without a browser
 // DOM; app.ts supplies the live focus/dialog/composer state.
-export interface TypeToComposeKey {
+interface TypeToComposeKey {
   key: string;
   defaultPrevented: boolean;
   isComposing: boolean;
@@ -11,9 +11,10 @@ export interface TypeToComposeKey {
   altKey: boolean;
 }
 
-export interface TypeToComposeContext {
+interface TypeToComposeContext {
   desktop: boolean;
   composerFocused: boolean;
+  paneFocused: boolean;
   composerAvailable: boolean;
   textEditorFocused: boolean;
   textSelected: boolean;
@@ -37,6 +38,7 @@ export function shouldTypeToCompose(
   return (
     context.desktop &&
     !context.composerFocused &&
+    !context.paneFocused &&
     context.composerAvailable &&
     !context.textEditorFocused &&
     !context.textSelected &&
@@ -49,26 +51,6 @@ export function shouldTypeToCompose(
     !event.altKey &&
     isVisibleTextKey(event.key)
   );
-}
-
-// Inputs, textareas, selects, contenteditable regions (including an explicitly
-// contenteditable="false" island), and ARIA textboxes own their keystrokes.
-// Walk ancestors because key events can originate from a child of an editable
-// host.
-export function isTextEditorTarget(target: EventTarget | null): boolean {
-  let element = target as HTMLElement | null;
-  while (element && typeof element === "object") {
-    const tag =
-      typeof element.tagName === "string" ? element.tagName.toLowerCase() : "";
-    if (tag === "input" || tag === "textarea" || tag === "select") return true;
-    if (element.isContentEditable) return true;
-    if (typeof element.getAttribute === "function") {
-      if (element.getAttribute("contenteditable") !== null) return true;
-      if (element.getAttribute("role") === "textbox") return true;
-    }
-    element = element.parentElement;
-  }
-  return false;
 }
 
 // A dialog owns even non-editing key presses made inside it. App.ts separately
@@ -91,7 +73,7 @@ export function isDialogTarget(target: EventTarget | null): boolean {
   return false;
 }
 
-export interface TextInsertion {
+interface TextInsertion {
   value: string;
   caret: number;
 }

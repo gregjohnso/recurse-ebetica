@@ -1,23 +1,19 @@
 type HTMLElement = any;
-declare const document: any;
 declare const innerWidth: number;
 declare const requestAnimationFrame: any;
 import { expect } from "bun:test";
-import { tree as fixtureTree } from "./fixtures";
-import { seedRevealThread } from "./thread_helpers";
 import {
-  captureErrors,
+  tree as fixtureTree,
   conversationRead,
   fixtureRows,
-  gotoRoot,
   mockConversation,
-  postFixture,
   summary,
-  visibleAndUncovered,
-  waitForLayout,
   turn,
-  type BrowserTest,
-} from "./common";
+} from "./conversation_mock";
+import { recordJumpHighlight, seedRevealThread } from "./thread_helpers";
+import { captureErrors, postFixture, type BrowserTest } from "./harness";
+import { gotoRoot, waitForLayout } from "./app_page";
+import { visibleAndUncovered } from "./page_checks";
 
 export const liveTests: BrowserTest[] = [
   async function test_running_tail_renders_latest_reply(browser, base) {
@@ -151,7 +147,7 @@ export const liveTests: BrowserTest[] = [
           status: 200,
           contentType: "text/event-stream",
           body:
-            `retry: 3000\n\n` +
+            `retry: 100\n\n` +
             `id: receipts:${eventRevision}\n` +
             "event: snapshot\n" +
             `data: ${JSON.stringify({ status: "ready", instance_id: "receipts", revision: eventRevision, blocks: currentRows, older: false, newer: false })}\n\n`,
@@ -513,15 +509,15 @@ export const liveTests: BrowserTest[] = [
       await mockConversation(page, base, "main", () => thread);
       await gotoRoot(page, base);
       await page
-        .locator('#live-bar .working .live-label[title="Thinking"]')
+        .locator('#status-bar .working .status-bar-label[title="Thinking"]')
         .waitFor();
       const contents = page.locator(".turn.current .msg.assistant > .content");
       expect(await contents.allInnerTexts()).toEqual([
         "The provider response is complete.",
       ]);
-      const workLabel = page.locator("#live-bar .working .live-label");
+      const workLabel = page.locator("#status-bar .working .status-bar-label");
       expect(await workLabel.getAttribute("title")).toBe("Thinking");
-      const chip = page.locator("#live-bar .shell-chip");
+      const chip = page.locator("#status-bar .shell-chip");
       expect(await chip.count()).toBe(1);
       expect((await chip.innerText()).trim()).toBe("1");
       expect(await chip.getAttribute("aria-label")).toBe(
@@ -714,7 +710,7 @@ export const liveTests: BrowserTest[] = [
         route.fulfill({ json: thread }),
       );
       await gotoRoot(page, base);
-      const label = page.locator(".working .live-label");
+      const label = page.locator(".working .status-bar-label");
       await label.waitFor();
       expect(await label.innerText()).toBe("Thinking");
       expect(await label.getAttribute("title")).toBe("Thinking");
@@ -733,7 +729,7 @@ export const liveTests: BrowserTest[] = [
       await page
         .locator('.agent[data-id="main"]')
         .evaluate((element) => (element as HTMLElement).click());
-      await page.locator("#live-bar .working").waitFor({ state: "detached" });
+      await page.locator("#status-bar .working").waitFor({ state: "detached" });
       expect(await page.locator(".turn-foot .turn-summary").count()).toBe(0);
       const hidden = page.locator(".activity-group-summary .turn-summary");
       await hidden.filter({ hasText: "Ran 2 commands" }).waitFor();
@@ -842,6 +838,25 @@ export const liveTests: BrowserTest[] = [
         const series = boundary.locator(".turn-series-toggle").first();
         await series.click();
         expect(await series.getAttribute("aria-expanded")).toBe("true");
+        const tool = boundary.locator(".turn-tool").first();
+        await tool.locator(".turn-tool-head").click();
+        expect(await tool.locator(".tool-payload pre").last().innerText()).toBe(
+          "read ok",
+        );
+        const agent = new URLSearchParams(
+          new URL(page.url()).hash.slice(1),
+        ).get("agent");
+        const view = await page.request.get(
+          `${base}api/conversations/${agent}/view?limit=100`,
+        );
+        expect(view.status()).toBe(200);
+        const call = (await view.json()).blocks.find(
+          (row: { name?: string }) => row.name === "read",
+        );
+        const details = await page.request.get(
+          `${base}api/conversations/${agent}/tool-details/${call.artifact_id}`,
+        );
+        expect(details.status()).toBe(200);
         expect(errors).toEqual([]);
       } finally {
         await context.close();
@@ -893,9 +908,7 @@ export const liveTests: BrowserTest[] = [
         await page
           .locator('.agent[data-id="main"]')
           .evaluate((element) => (element as HTMLElement).click());
-        await page
-          .locator("#conv-status.running")
-          .waitFor({ state: "attached" });
+        await page.locator("#conv-status.running").waitFor();
         expect(await row.innerText()).toBe(reply);
         expect(await row.locator(".reveal-chunk").count()).toBe(0);
         await page.locator("#input").fill("status update please");
@@ -932,7 +945,7 @@ export const liveTests: BrowserTest[] = [
       }
     }
   },
-  async function test_queued_panel_shows_for_admitted_undispatched_send(
+  async function test_queued_status_bar_shows_for_admitted_undispatched_send(
     browser,
     base,
   ) {
@@ -960,7 +973,7 @@ export const liveTests: BrowserTest[] = [
       const errors = captureErrors(page);
       await mockConversation(page, base, "main", () => thread);
       await gotoRoot(page, base);
-      const queued = page.locator(".live-panel-box.is-queued", {
+      const queued = page.locator(".status-bar-box.is-queued", {
         hasText: "Queued",
       });
       await queued.waitFor();
@@ -988,14 +1001,14 @@ export const liveTests: BrowserTest[] = [
         .locator('.agent[data-id="main"]')
         .evaluate((element) => (element as HTMLElement).click());
       await page.locator(".pending-failure").waitFor();
-      expect(await page.locator(".live-panel-box.is-queued").count()).toBe(0);
+      expect(await page.locator(".status-bar-box.is-queued").count()).toBe(0);
       expect(await page.locator(".pending-failure").count()).toBe(1);
       expect(errors).toEqual([]);
     } finally {
       await context.close();
     }
   },
-  async function test_interrupted_turn_hides_error_and_keeps_one_live_panel(
+  async function test_interrupted_turn_hides_error_and_keeps_one_status_bar(
     browser,
     base,
   ) {
@@ -1055,9 +1068,9 @@ export const liveTests: BrowserTest[] = [
       await gotoRoot(page, base);
       await page.getByText("Stopped", { exact: true }).waitFor();
       expect(await page.locator(".error-note").count()).toBe(0);
-      expect(await page.locator(".live-panel").count()).toBe(1);
-      expect(await page.locator(".live-panel-box.is-waiting").count()).toBe(0);
-      expect(await page.locator(".live-panel-box.is-queued").count()).toBe(1);
+      expect(await page.locator(".status-bar").count()).toBe(1);
+      expect(await page.locator(".status-bar-box.is-waiting").count()).toBe(0);
+      expect(await page.locator(".status-bar-box.is-queued").count()).toBe(1);
       expect((await page.locator(".shell-chip").innerText()).trim()).toBe("2");
       expect(
         await page.locator(".shell-chip").getAttribute("aria-label"),
@@ -1071,15 +1084,15 @@ export const liveTests: BrowserTest[] = [
       await page.reload();
       await page.getByText("Stopped", { exact: true }).waitFor();
       expect(await page.locator(".error-note").count()).toBe(0);
-      expect(await page.locator(".live-panel").count()).toBe(1);
-      expect(await page.locator(".live-panel-box.is-waiting").count()).toBe(0);
-      expect(await page.locator(".live-panel-box.is-queued").count()).toBe(1);
+      expect(await page.locator(".status-bar").count()).toBe(1);
+      expect(await page.locator(".status-bar-box.is-waiting").count()).toBe(0);
+      expect(await page.locator(".status-bar-box.is-queued").count()).toBe(1);
     } finally {
       await context.close();
     }
   },
-  // Regression: #3065 wait for full streamed paragraphs before measuring scroll preservation. (also #2976 short replies add no space; long replies stop at the send.)
-  async function test_send_pins_message_and_live_bar_stays_visible(
+  // Regression: #3229 wait for settled scrolling and full streamed paragraphs before measuring preservation (also #3065; #2976 short replies add no space; long replies stop at the send; #3285 scripted scrolls release the pin).
+  async function test_send_pins_message_and_status_bar_stays_visible(
     browser,
     base,
   ) {
@@ -1107,7 +1120,7 @@ export const liveTests: BrowserTest[] = [
         expect(
           await shortPage.locator("#scroll").evaluate((scroll: any) => {
             const content = document
-              .querySelector("#messages")
+              .querySelector("#messages")!
               .getBoundingClientRect().height;
             return {
               top: scroll.scrollTop,
@@ -1117,8 +1130,11 @@ export const liveTests: BrowserTest[] = [
           }),
         ).toEqual({ top: 0, extra: 0 });
         for (let part = 0; part < 4; part += 1)
-          await postFixture(base, "scroll-pin-release");
-        await shortPage.locator("#live-bar").waitFor({ state: "hidden" });
+          await postFixture(base, "release", {
+            agent: empty.agent,
+            gate: "reply",
+          });
+        await shortPage.locator("#status-bar").waitFor({ state: "hidden" });
         expect(shortErrors).toEqual([]);
         await shortPage.close();
         const page = await context.newPage();
@@ -1149,17 +1165,17 @@ export const liveTests: BrowserTest[] = [
             ).findLast((element: any) =>
               element.textContent.includes("Queued while working."),
             ) as any;
-            const scroll = document.querySelector("#scroll");
+            const scroll = document.querySelector("#scroll")!;
             return {
               scrollTop: scroll.scrollTop,
               extraSpace:
                 scroll.scrollHeight -
                 Math.max(
                   scroll.clientHeight,
-                  document.querySelector("#messages").getBoundingClientRect()
+                  document.querySelector("#messages")!.getBoundingClientRect()
                     .height +
                     parseFloat(
-                      document.defaultView.getComputedStyle(scroll)
+                      document.defaultView!.getComputedStyle(scroll)
                         .paddingBottom,
                     ),
                 ),
@@ -1169,15 +1185,15 @@ export const liveTests: BrowserTest[] = [
               scroll: box("#scroll"),
               sent: sent?.getBoundingClientRect(),
               queued: queued?.getBoundingClientRect(),
-              bar: box("#live-bar .working"),
+              bar: box("#status-bar .working"),
               composer: box("#composer"),
               jump: document
-                .querySelector("#scroll-btn")
+                .querySelector("#scroll-btn")!
                 .classList.contains("visible"),
             };
           });
         const releaseParagraph = async (label: string) => {
-          await postFixture(base, "scroll-pin-release");
+          await postFixture(base, "release", { agent, gate: "reply" });
           await page
             .getByText(
               `${label} paragraph 10. ${"The reply keeps streaming below the message. ".repeat(5)}`.trim(),
@@ -1190,16 +1206,57 @@ export const liveTests: BrowserTest[] = [
         expect(short.padding).toBe(false);
         expect(Math.abs(short.extraSpace)).toBeLessThanOrEqual(1);
         expect(short.fromBottom).toBeLessThanOrEqual(1);
-        expect(short.sent.top - short.scroll.top).toBeGreaterThan(40);
+        expect(short.sent.top - short.scroll!.top).toBeGreaterThan(40);
         await releaseParagraph("First");
         const pinned = await geometry();
         expect(
-          Math.abs(pinned.sent.top - pinned.scroll.top),
+          Math.abs(pinned.sent.top - pinned.scroll!.top),
         ).toBeLessThanOrEqual(1);
         expect(pinned.fromBottom).toBeGreaterThan(0);
         expect(pinned.jump).toBe(true);
-        expect(pinned.bar.top).toBeGreaterThanOrEqual(pinned.scroll.bottom);
-        expect(pinned.bar.bottom).toBeLessThanOrEqual(pinned.composer.top);
+        expect(pinned.bar!.top).toBeGreaterThanOrEqual(pinned.scroll!.bottom);
+        expect(pinned.bar!.bottom).toBeLessThanOrEqual(pinned.composer!.top);
+        if (mobile) {
+          const edges = () =>
+            page.evaluate(() => {
+              const box = (selector: string) =>
+                document.querySelector(selector)!.getBoundingClientRect();
+              return {
+                barTop: box("#status-bar .status-bar-box").top,
+                bar: box("#status-bar .status-bar-box").bottom,
+                staged: box("#attachments"),
+                composer: box("#composer").top,
+              };
+            });
+          await visibleAndUncovered(page, "#status-bar .status-bar-head");
+          await visibleAndUncovered(page, "#input");
+          const fused = await edges();
+          expect(fused.composer - fused.bar).toBeLessThanOrEqual(1);
+          await page.locator("#file-input").setInputFiles({
+            name: "notes.txt",
+            mimeType: "text/plain",
+            buffer: Buffer.from("Staged while the turn runs."),
+          });
+          await page
+            .locator("#attachments .attach-chip:not(.uploading):not(.failed)")
+            .waitFor();
+          await waitForLayout(page);
+          const withAttachment = await edges();
+          expect(withAttachment.staged.height).toBeGreaterThan(0);
+          expect(withAttachment.staged.bottom).toBeLessThanOrEqual(
+            withAttachment.barTop,
+          );
+          expect(
+            Math.abs(withAttachment.composer - withAttachment.bar),
+          ).toBeLessThanOrEqual(1);
+          await visibleAndUncovered(page, "#status-bar .status-bar-head");
+          await visibleAndUncovered(page, "#input");
+          await page.locator("#attachments .attach-chip .rm").click();
+          await page
+            .locator("#attachments .attach-chip")
+            .waitFor({ state: "detached" });
+          await waitForLayout(page);
+        }
         await releaseParagraph("Second");
         const held = await geometry();
         expect(held.scrollTop).toBe(pinned.scrollTop);
@@ -1209,6 +1266,13 @@ export const liveTests: BrowserTest[] = [
         const x = Math.round(box.x + box.width / 2);
         const y = Math.round(box.y + box.height / 2);
         if (mobile) {
+          await page.locator("#scroll").evaluate((element) => {
+            element.addEventListener(
+              "scrollend",
+              () => (element.dataset.testTouchScrollEnded = "true"),
+              { once: true },
+            );
+          });
           const cdp = await context.newCDPSession(page);
           const touch = (
             type: "touchStart" | "touchMove" | "touchEnd",
@@ -1221,12 +1285,18 @@ export const liveTests: BrowserTest[] = [
           await touch("touchStart", -200);
           for (let dy = -180; dy <= 200; dy += 20) await touch("touchMove", dy);
           await touch("touchEnd", 200);
+          await page.waitForFunction(
+            () =>
+              document.querySelector<HTMLElement>("#scroll")!.dataset
+                .testTouchScrollEnded === "true",
+          );
         } else {
-          await page.mouse.move(x, y);
-          await page.mouse.wheel(0, -400);
+          await page.evaluate(() => {
+            document.querySelector("#scroll")!.scrollTop -= 400;
+          });
         }
         await page.waitForFunction(
-          (top) => document.querySelector("#scroll").scrollTop < top - 200,
+          (top) => document.querySelector("#scroll")!.scrollTop < top - 200,
           held.scrollTop,
         );
         await waitForLayout(page);
@@ -1235,7 +1305,7 @@ export const liveTests: BrowserTest[] = [
         const grown = await geometry();
         expect(grown.scrollTop).toBe(reading.scrollTop);
         expect(grown.sent.top).toBe(reading.sent.top);
-        expect(grown.bar.top).toBeGreaterThanOrEqual(grown.scroll.bottom);
+        expect(grown.bar!.top).toBeGreaterThanOrEqual(grown.scroll!.bottom);
 
         await page.locator("#input").fill("Queued while working.");
         await page.locator("#send").click();
@@ -1246,15 +1316,16 @@ export const liveTests: BrowserTest[] = [
         expect((await geometry()).scrollTop).toBe(reading.scrollTop);
         await page.locator("#scroll-btn.visible").click();
         await page.waitForFunction(() => {
-          const scroll = document.querySelector("#scroll");
+          const scroll = document.querySelector("#scroll")!;
           return (
             scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2
           );
         });
+        await waitForLayout(page);
         const latest = await geometry();
-        expect(latest.queued.top).toBeGreaterThanOrEqual(latest.scroll.top);
-        expect(latest.queued.bottom).toBeLessThanOrEqual(latest.scroll.bottom);
-        expect(latest.queued.bottom).toBeLessThanOrEqual(latest.bar.top);
+        expect(latest.queued.top).toBeGreaterThanOrEqual(latest.scroll!.top);
+        expect(latest.queued.bottom).toBeLessThanOrEqual(latest.scroll!.bottom);
+        expect(latest.queued.bottom).toBeLessThanOrEqual(latest.bar!.top);
         await page.locator("#input").fill("Queued at the bottom.");
         await page.locator("#send").click();
         await page
@@ -1265,8 +1336,8 @@ export const liveTests: BrowserTest[] = [
           Math.abs((await geometry()).scrollTop - latest.scrollTop),
         ).toBeLessThanOrEqual(1);
 
-        await postFixture(base, "scroll-pin-release");
-        await page.locator("#live-bar").waitFor({ state: "hidden" });
+        await postFixture(base, "release", { agent, gate: "reply" });
+        await page.locator("#status-bar").waitFor({ state: "hidden" });
         await page.evaluate(() => {
           const input = document.querySelector("#input") as any;
           for (const text of ["Rapid one.", "Rapid two."]) {
@@ -1279,7 +1350,7 @@ export const liveTests: BrowserTest[] = [
           hasText: "Rapid two.",
         });
         await rapid.waitFor();
-        await page.locator("#live-bar").waitFor({ state: "hidden" });
+        await page.locator("#status-bar").waitFor({ state: "hidden" });
         await waitForLayout(page);
         const scrollBox = (await page.locator("#scroll").boundingBox())!;
         const rapidBox = (await rapid.boundingBox())!;
@@ -1311,12 +1382,12 @@ export const liveTests: BrowserTest[] = [
         const queuedHandoffTop = (await geometry()).scrollTop;
         holding = false;
         for (const resolve of waiting) resolve();
-        await postFixture(base, "scroll-pin-release");
+        await postFixture(base, "release", { agent, gate: "reply" });
         const handoff = page.locator("#messages .msg.user[data-row-id]", {
           hasText: "Continue.",
         });
         await handoff.nth(1).waitFor({ state: "attached" });
-        await page.locator("#live-bar").waitFor({ state: "hidden" });
+        await page.locator("#status-bar").waitFor({ state: "hidden" });
         await waitForLayout(page);
         expect((await geometry()).scrollTop).toBe(queuedHandoffTop);
         expect(errors).toEqual([]);
@@ -1324,5 +1395,95 @@ export const liveTests: BrowserTest[] = [
         await context.close();
       }
     }
+  },
+  // Regression: #3316 a jump that scrolls nothing leaves the thread following.
+  async function test_still_jump_keeps_following(browser, base) {
+    const { demo } = await postFixture(base, "seed-files-auto-open");
+    for (let n = 0; n < 4; n += 1)
+      await postFixture(base, "republish-auto-open");
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 420 },
+    });
+    const errors = captureErrors(page);
+    await page.goto(`${base}#agent=${demo}`, { waitUntil: "domcontentloaded" });
+    const rows = page.locator("#messages [data-row-id]");
+    await rows.last().waitFor();
+    const highlight = page.locator(".file-jump-target");
+    for (let jump = 0; jump < 2; jump += 1) {
+      if (!(await page.locator('.pane-col[data-pane="files"]').count()))
+        await page.locator('.rail-btn[data-pane="files"]').click();
+      await page
+        .locator('.pane-col[data-pane="files"] .files-card')
+        .first()
+        .getByRole("button")
+        .first()
+        .click();
+      await page
+        .locator(".pane-col.file-tab:visible")
+        .getByRole("button", { name: "Jump to message" })
+        .click();
+      await highlight.waitFor({ state: "attached" });
+      await highlight.waitFor({ state: "detached" });
+    }
+    await page.setViewportSize({ width: 1280, height: 640 });
+    await waitForLayout(page);
+    const before = await rows.count();
+    await postFixture(base, "republish-auto-open");
+    await page.waitForFunction(
+      (count) =>
+        document.querySelectorAll("#messages [data-row-id]").length > count,
+      before,
+    );
+    await waitForLayout(page);
+    expect(
+      await rows.last().evaluate((row) => {
+        const box = row.getBoundingClientRect();
+        const view = document.querySelector("#scroll")!.getBoundingClientRect();
+        return box.bottom > view.top && box.top < view.bottom;
+      }),
+    ).toBe(true);
+    expect(errors).toEqual([]);
+  },
+  // Regression: #3318 a jump re-aims when images above its row load mid-jump.
+  async function test_jump_reaims_past_loading_images(browser, base) {
+    const { demo } = await postFixture(base, "seed-jump-images");
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 1400 },
+    });
+    const errors = captureErrors(page);
+    await page.goto(`${base}#agent=${demo}`, { waitUntil: "domcontentloaded" });
+    await page.locator("#messages [data-row-id]").last().waitFor();
+    await page.locator('.rail-btn[data-pane="files"]').click();
+    await page
+      .locator('.pane-col[data-pane="files"] .files-card')
+      .filter({ has: page.getByText("0.md", { exact: true }) })
+      .getByRole("button")
+      .first()
+      .click();
+    const highlighted = await recordJumpHighlight(page);
+    await page
+      .locator(".pane-col.file-tab:visible")
+      .getByRole("button", { name: "Jump to message" })
+      .click();
+    const row = page.locator(`[data-row-id="${await highlighted()}"]`);
+    await row
+      .and(page.locator(".file-jump-target"))
+      .waitFor({ state: "detached" });
+    await waitForLayout(page);
+    expect(
+      await page
+        .locator("#messages img")
+        .evaluateAll((images) =>
+          images.map((image) => (image as HTMLImageElement).complete),
+        ),
+    ).toEqual([true, true, true]);
+    const offCentre = await row.evaluate((el) => {
+      const scroll = document.querySelector("#scroll")!;
+      const box = el.getBoundingClientRect();
+      const view = scroll.getBoundingClientRect();
+      return box.top - view.top - (scroll.clientHeight - box.height) / 2;
+    });
+    expect(Math.abs(offCentre)).toBeLessThanOrEqual(1);
+    expect(errors).toEqual([]);
   },
 ];

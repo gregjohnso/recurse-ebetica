@@ -1,7 +1,7 @@
-// Discovery adds the bundled settings skill and the Agent Skills folders Pi's
-// SDK loader skips: .agents/skills from cwd up to the Git root (or filesystem
-// root), nearest first, then ~/.agents/skills. Pi keeps a name's first skill.
-// Autocomplete and fresh request-boundary resources share this discovery.
+// Pi parses skills from its agent-dir and cwd/.pi defaults, ~/.agents/skills,
+// and .agents/skills from cwd through the Git root (or filesystem root).
+// Keep discovery shared by autocomplete and fresh request-boundary resources.
+// Pi's first-name-wins defaults precede these extra paths and bundled settings.
 import { loadSkills } from "@earendil-works/pi-coding-agent";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -12,34 +12,32 @@ export const RECURSE_SETTINGS_SKILL = fileURLToPath(
   new URL("../../skills/recurse-settings/SKILL.md", import.meta.url),
 );
 
-export interface SkillInfo {
+interface SkillInfo {
   name: string;
   description: string;
 }
 
-export interface ListSkillsOptions {
+interface ListSkillsOptions {
   cwd: string;
   skillPaths?: readonly string[];
   home?: string;
 }
 
-/** A working folder's Agent Skills folders; one stat per ancestor. */
+/** Supply Pi's Agent Skills search locations without replacing its parser. */
 export async function skillPathsForWorkdir(
   cwd: string,
   home = homedir(),
 ): Promise<string[]> {
-  const user = join(home, ".agents", "skills");
-  const paths: string[] = [];
+  const paths = [join(home, ".agents", "skills")];
   let dir = resolve(cwd);
   while (true) {
-    const skills = join(dir, ".agents", "skills");
-    if (skills !== user) paths.push(skills);
+    paths.push(join(dir, ".agents", "skills"));
     if (await stat(join(dir, ".git")).catch(() => null)) break;
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  return [...paths, user];
+  return paths;
 }
 
 export async function listSkills(

@@ -1,7 +1,8 @@
 // Async copy feedback is imperative because code-copy buttons live inside
 // sanitized markdown. Track the initiating control and render scope so delayed
 // writes and older timers cannot update a reused control.
-export interface CopyFeedbackAttempt {
+
+interface CopyFeedbackAttempt {
   control: object;
   scope: string;
   token: symbol;

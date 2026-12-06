@@ -9,22 +9,20 @@ import {
   McpError,
   McpAbortError,
   toLlmContent,
+  createMcpToolName,
+  mcpNamespace,
 } from "@earendil-works/pi-mcp";
 import type { ChildProcess } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import type { OwnedProcess } from "../../../process_lifecycle.ts";
-import { slowSpan } from "../../../observability/slow_span";
+import { slowSpan } from "../../../observability/slow-span";
 import {
   McpOAuthCredentialStore,
   McpServerConnection,
 } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/runtime.js";
 import { FileAuthStorageBackend } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
 import type { McpServerEntry } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/config.js";
-import {
-  createMcpToolDefinition,
-  createMcpToolName,
-} from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js";
-import { mcpNamespace } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/core/mcp-servers.js";
+import { createMcpToolDefinition } from "../../../../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/tools.js";
 import {
   getConfigValueEnvVarNames,
   isCommandConfigValue,
@@ -56,7 +54,7 @@ type Session = {
   connections: Map<string, Slot>;
   abort: AbortController;
 };
-export const MCP_AUTH_FILE_NAME = "mcp-auth.json";
+const MCP_AUTH_FILE_NAME = "mcp-auth.json";
 /** Pi OAuth credentials for servers in `configPath`'s mcp.json. */
 export const mcpCredentials = (configPath: string) =>
   new McpOAuthCredentialStore(
@@ -126,11 +124,14 @@ class OwnedStdio extends StdioTransport {
     try {
       await super.close();
     } finally {
-      if (this.proc) {
-        if (!(await this.host.release(this.proc)))
-          throw new Error("MCP server process groups survived");
-        this.procs.delete(this.proc);
-      }
+      await this.releaseProcess();
+    }
+  }
+  private async releaseProcess() {
+    if (this.proc) {
+      if (!(await this.host.release(this.proc)))
+        throw new Error("MCP server process groups survived");
+      this.procs.delete(this.proc);
     }
   }
 }
@@ -181,7 +182,7 @@ export class McpServers {
         .map((status) =>
           status.state === "failed"
             ? `MCP server ${status.name} unavailable: ${status.reason}.`
-            : `MCP server ${status.name} needs sign-in; the operator signs in under Settings > MCPs.`,
+            : `MCP server ${status.name} needs sign-in; the operator signs in under Settings > Agents > MCP servers.`,
         )
         .join("\n");
     } catch {

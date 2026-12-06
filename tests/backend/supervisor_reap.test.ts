@@ -16,9 +16,9 @@ import {
   type DoomedScan,
   type ReapDeps,
 } from "../../src/agents/supervisor";
-import { DeferredReaps } from "../../src/agents/retry_schedule";
+import { DeferredReaps } from "../../src/agents/lifecycle/retry/retry_schedule";
 import { archiveLiveRecord } from "../../src/agents/reap_history";
-import { TreeLifecycle } from "../../src/agents/mutation_guard";
+import { TreeLifecycle } from "../../src/agents/lifecycle/mutation_guard";
 import { flockExclusive } from "../../src/utils/flock";
 import { until } from "./fixtures/durable_host/host";
 import { buildConversationsApp } from "./http_conversations_app";
@@ -99,6 +99,8 @@ function setup(spec: Json, overrides: Partial<ReapDeps> = {}) {
   const deps: ReapDeps = {
     errors: { ProcessCleanupPending, TakenOverReapBlocked },
     conversations: world.conversations,
+    configActions: world.configActions,
+    serviceBindings: world.serviceBindings,
     nodes,
     lifecycle: { guardAsync: (_s, _c, fn) => fn({} as never, null) },
     tree: {
@@ -247,7 +249,11 @@ test("delete then immediate HTTP create waits for the real reap lease", async ()
       claimAttachmentDraft: async () => {},
       transferAttachmentDraft: async () => {},
     },
-    agentTemp: { ...env.deps.agentTemp, ensureAgentTemp: async () => env.root },
+    agentTemp: {
+      ...env.deps.agentTemp,
+      ensureAgentTemp: async () => env.root,
+      safeRemoveTempKey: async () => true,
+    },
     bumpTreeTopology: () => {},
     deliverPlatformNote: (cid, content) => env.deps.deliver(cid, content, {}),
     sleep: async () => {},
@@ -312,7 +318,7 @@ test("an unexpected failure parks the root once and re-raises", async () => {
   );
 });
 
-// Regression: #0 a failed live archive hid its error code behind a stale status.
+// Regression: #3165 a failed live archive hid its error code behind stale status.
 test("a failed live archive names its error code, then a retry archives and deletes", async () => {
   const stale =
     "Deletion requested; the backend is removing this agent. | Reap deferred (live-archive failed); uncommitted turn dropped.";

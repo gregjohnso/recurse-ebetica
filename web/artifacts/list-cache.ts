@@ -1,11 +1,9 @@
 // Artifacts-pane list cache. This module owns fetching and invalidating the
 // per-agent artifact list, including the stale-selection retry and the
-// out-of-band rediscovery bound.
-import {
-  backendFor,
-  parseConversationId,
-  type Backend,
-} from "../backends/backend.js";
+// out-of-band rediscovery bound. Closed-list completion updates availability
+// for the visible selected conversation without waiting for its next poll.
+import { backendFor, type Backend } from "../backends/backend.js";
+import { parseConversationId } from "../backends/conversation-id/index.js";
 import type { ArtifactInfo } from "./model.js";
 import { artifactListUrl, normalizeArtifactList } from "./model.js";
 import {
@@ -13,10 +11,11 @@ import {
   shouldPreserveArtifactView,
   stableArtifactView,
 } from "./pane-state.js";
-import { fetchPaneData } from "../panes.js";
-import { renderShell } from "./pane.js";
-import { showArtifact } from "./artifact-detail.js";
+import { fetchPaneData, syncPanes } from "../panes.js";
+import { phoneListEntry } from "../phone-nav.js";
 import { DRAFT, state } from "../state.js";
+import { reviewedVersion } from "../document-review.js";
+import { commentKey, keepUnsentSelection } from "./selection-comments.js";
 import { ARTIFACTS_REFRESH_EVENT, UI_REFRESH_EVENT } from "../ui-events.js";
 import {
   ARTIFACTS_PANE_ID,
@@ -77,6 +76,19 @@ export function errorText(prefix: string, response?: Response): string {
   return response ? `${prefix} (${response.status})` : prefix;
 }
 
+/** The server's own sentence for a 503 (such as "Install git to use
+ * Artifacts."), else errorText. */
+export async function failureText(
+  prefix: string,
+  response: Response,
+): Promise<string> {
+  if (response.status === 503) {
+    const detail = (await response.json().catch(() => null))?.detail;
+    if (typeof detail === "string") return detail;
+  }
+  return errorText(prefix, response);
+}
+
 export async function refreshList(
   agentId: string,
   invalidate = false,
@@ -105,17 +117,32 @@ export async function refreshList(
     !artifactMount.current?._rs.revalidating &&
     stableArtifactView(artifactMount.current?._rs ?? null, agentId);
   if (artifactMount.current?._rs.agentId === agentId && !preserveBeforeFetch)
-    renderShell(artifactMount.current);
+    artifactMount.current.renderShell();
+  const selected = preserveBeforeFetch
+    ? artifactMount.current?._rs.selId
+    : null;
   const pending = (async () => {
     try {
-      const response = await backendFor(agentId).api(artifactListUrl(agentId), {
-        signal: controller.signal,
-      });
+      const response = await backendFor(agentId).api(
+        artifactListUrl(agentId, selected),
+        { signal: controller.signal },
+      );
       if (!response.ok)
         throw new Error(errorText("Couldn’t load artifacts", response));
-      const next = normalizeArtifactList(await response.json());
+      const result = (await response.json()) as {
+        deleted_selected?: unknown;
+      } | null;
+      const next = normalizeArtifactList(result);
+      const deleted = result?.deleted_selected === selected ? selected : null;
+      if (deleted) {
+        contentCache.invalidateArtifact(agentId, deleted);
+        const pane = artifactMount.current;
+        if (pane?._rs.agentId === agentId && pane._rs.selId === deleted)
+          keepUnsentSelection(pane);
+      }
       const preserve =
         artifactMount.current?._rs.agentId === agentId &&
+        artifactMount.current._rs.selId !== deleted &&
         !artifactMount.current._rs.revalidating &&
         shouldPreserveArtifactView(
           artifactViewSnapshot(artifactMount.current._rs, agentId),
@@ -129,6 +156,10 @@ export async function refreshList(
       } else {
         cache.list = next;
         cache.loaded = true;
+        // Spec: What a list read finds counts as reviewed when first seen.
+        for (const item of next)
+          if (item.version)
+            reviewedVersion(commentKey(agentId, item.id)!, item.version);
       }
     } catch (err) {
       // Invariant: An abandoned background probe learned nothing. Leave this
@@ -153,9 +184,17 @@ export async function refreshList(
         artifactMount.current?._rs.agentId === agentId &&
         !cache.selectionStale
       ) {
-        renderShell(artifactMount.current);
-        void showArtifact(artifactMount.current);
+        artifactMount.current.renderShell();
+        void artifactMount.current.showArtifact();
       }
+      if (
+        !controller.signal.aborted &&
+        artifactMount.current?._rs.agentId !== agentId &&
+        state.selectedId === agentId &&
+        !document.hidden &&
+        !phoneListEntry()
+      )
+        syncPanes();
     }
   })();
   cache.pending = pending;

@@ -1,98 +1,119 @@
-// Phone row-swipe trays: Mail-style round actions beside a row slid aside.
-// One tray at a time, fixed over the row's untransformed place; sidebar.ts owns
-// the gesture, the row's transform and the repaint after the tray closes.
-import { html, nothing, render } from "lit";
+// Paints one touch tray inside its row so list scrolling and clipping stay native.
+import { html, render } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type { HoldItem } from "./hold.js";
 
-export type TraySide = "left" | "right";
-/** Horizontal room each round action takes, in CSS pixels. */
-export const TRAY_ACTION_WIDTH = 72;
+export type SwipeDirection = "left" | "right";
+export interface SwipeItem extends HoldItem {
+  key: string;
+  full: boolean;
+  showLabel: boolean;
+}
 
-let host: HTMLElement | null = null;
-let open = false;
+const TARGET_WIDTH = 44;
+const ACTION_GAP = 8;
+const MAX_LABEL_WIDTH = 80;
+const MAX_ACTIONS = 3;
 
-export const trayWidth = (items: readonly HoldItem[]): number =>
-  items.length * TRAY_ACTION_WIDTH;
-
-/** Whether a tray is held open (not merely shown during a drag). */
-export const trayOpen = (): boolean => open;
-
-export const trayContains = (node: EventTarget | null): boolean =>
-  !!host && node instanceof Node && host.contains(node);
-
-/** Show `items` on `side` of `rect` (the row's place), `width` px revealed;
- * `held` keeps it open after lifting; `close` runs before an action. */
-export function paintTray(
-  rect: DOMRect,
-  side: TraySide,
-  items: readonly HoldItem[],
-  width: number,
-  held: boolean,
-  close: () => void,
-  full: HoldItem | null = null,
-): void {
-  if (!host) {
-    host = document.createElement("div");
-    host.className = "swipe-tray";
-    document.body.append(host);
-  }
-  open = held;
-  host.dataset.side = side;
-  host.classList.toggle("full", !!full);
-  host.classList.toggle("settle", held);
-  host.classList.remove("closing");
-  // Spec: Buttons grow in as the row reveals them, fully shown at the tray.
-  host.style.setProperty(
-    "--reveal",
-    String(Math.min(1, width / Math.max(1, trayWidth(items)))),
-  );
-  host.hidden = false;
-  Object.assign(host.style, {
-    top: `${rect.top}px`,
-    height: `${rect.height}px`,
-    width: `${Math.max(0, width)}px`,
-    left: `${side === "left" ? rect.left : rect.right - width}px`,
-  });
-  render(
-    html`${items.map(
-      (item) =>
-        html`<button
-          type="button"
-          class=${item === full ? "swipe-action armed" : "swipe-action"}
-          data-action=${item.label}
-          aria-label=${item.label}
-          @click=${(event: Event) => {
-            const anchor = (
-              event.currentTarget as HTMLElement
-            ).getBoundingClientRect();
-            close();
-            item.run(anchor);
-          }}
-        >
-          <span class="swipe-action-icon" aria-hidden="true"
-            >${unsafeHTML(item.icon)}</span
-          >
-          <span class="swipe-action-label">${item.label}</span>
-        </button>`,
-    )}`,
-    host,
+/** Keep the fixed badges and some of the title visible even at maximum stretch. */
+function revealRoom(row: HTMLElement): number {
+  const title = row.querySelector<HTMLElement>(".row1 > .title")!;
+  const body = getComputedStyle(title.parentElement!);
+  return (
+    Math.floor(
+      title.offsetWidth +
+        parseFloat(body.marginLeft) +
+        parseFloat(body.marginRight),
+    ) - 24
   );
 }
 
-let hideTimer = 0;
-/** Hide the tray, fading it out while the row springs back when `animate`. */
-export function hideTray(animate = false): void {
-  open = false;
-  if (!host) return;
-  clearTimeout(hideTimer);
-  const shown = host;
-  const finish = () => {
-    shown.hidden = true;
-    shown.classList.remove("full", "settle", "closing");
-    render(nothing, shown);
+export function makeSwipeTray(
+  row: HTMLElement,
+  direction: SwipeDirection,
+  items: SwipeItem[],
+  choose: (item: SwipeItem, anchor: DOMRect) => void,
+) {
+  const room = revealRoom(row);
+  const slot = TARGET_WIDTH + ACTION_GAP;
+  const shown = items.slice(
+    0,
+    Math.max(0, Math.min(MAX_ACTIONS, Math.floor(room / slot))),
+  );
+  if (!shown.length) return null;
+  const labels = shown.filter((item) => item.showLabel).length;
+  const baseWidth = shown.length * slot;
+  const labelWidth = labels
+    ? Math.min(
+        MAX_LABEL_WIDTH,
+        TARGET_WIDTH + Math.floor((room - baseWidth) / labels),
+      )
+    : TARGET_WIDTH;
+  const width = baseWidth + labels * (labelWidth - TARGET_WIDTH);
+  const tray = document.createElement("div");
+  tray.className = "swipe-tray";
+  row.dataset.swipeDirection = direction;
+  tray.setAttribute("role", "group");
+  tray.setAttribute("aria-label", "Swipe actions");
+  render(
+    html`${shown.map(
+      (item) =>
+        html`<button
+          type="button"
+          class=${`icon-btn lg${item.danger ? " swipe-danger" : ""}${item.showLabel ? " swipe-labelled" : ""}`}
+          style=${item.showLabel ? `width:${labelWidth}px` : ""}
+          title=${item.label}
+          aria-label=${item.label}
+          @click=${(event: Event) => {
+            event.stopPropagation();
+            choose(
+              item,
+              (event.currentTarget as HTMLElement).getBoundingClientRect(),
+            );
+          }}
+        >
+          <span class="swipe-pill" aria-hidden="true"
+            >${item.showLabel ? item.label : unsafeHTML(item.icon)}</span
+          >
+        </button>`,
+    )}`,
+    tray,
+  );
+  tray.inert = true;
+  row.append(tray);
+  row.dataset.swiping = "drag";
+  const moveTo = (distance: number) =>
+    row.style.setProperty("--swipe-size", `${distance}px`);
+  return {
+    width,
+    element: tray,
+    move: (distance: number, armed: boolean) => {
+      tray.classList.toggle("swipe-full", armed);
+      moveTo(Math.min(room, distance));
+    },
+    settle: () => {
+      row.dataset.swiping = "open";
+      tray.classList.remove("swipe-full");
+      moveTo(width);
+      const settling = row
+        .getAnimations()
+        .filter(
+          (a) =>
+            a instanceof CSSTransition &&
+            a.transitionProperty === "--swipe-size",
+        );
+      if (!settling.length) tray.inert = false;
+      else
+        void Promise.allSettled(settling.map((a) => a.finished)).then(() => {
+          tray.inert = false;
+        });
+    },
+    close: () => {
+      const focused = tray.contains(document.activeElement);
+      tray.remove();
+      delete row.dataset.swiping;
+      row.style.removeProperty("--swipe-size");
+      if (focused) row.focus({ preventScroll: true });
+    },
   };
-  if (!animate || shown.hidden) return finish();
-  shown.classList.add("closing");
-  hideTimer = setTimeout(finish, 120) as unknown as number;
 }

@@ -3,9 +3,8 @@
 // cannot leave the colored marker saying one thing and its text saying another.
 import type { TreeNode } from "./types.js";
 
-export type AgentStateKey =
+type AgentStateKey =
   | "idle"
-  | "needs-input"
   | "running"
   | "working"
   | "waiting"
@@ -17,13 +16,13 @@ export type AgentStateKey =
   | "deleting"
   | "unknown";
 
-export interface AgentStatePresentation {
+interface AgentStatePresentation {
   key: AgentStateKey;
   label: string;
   description: string;
 }
 
-export const RESTART_PARKED_DESCRIPTION = "Interrupted by a server restart";
+const RESTART_PARKED_DESCRIPTION = "Interrupted by a server restart";
 export const RESTART_PARKED_STATUS = "interrupted by a server restart";
 
 const STATES: Record<
@@ -33,10 +32,6 @@ const STATES: Record<
   idle: {
     label: "Idle",
     description: "Idle",
-  },
-  "needs-input": {
-    label: "Needs input",
-    description: "Finished a turn you have not looked at yet",
   },
   running: {
     label: "Running",
@@ -86,19 +81,11 @@ export function presentAgentState(
   restartParked?: boolean,
   takenOver = false,
   stopPending = false,
-  unseenReply = false,
 ): AgentStatePresentation {
   let key =
-    typeof status === "string" &&
-    KNOWN.has(status) &&
-    (status as string) !== "needs-input"
-      ? (status as Exclude<
-          AgentStateKey,
-          "queued" | "taken-over" | "needs-input"
-        >)
+    typeof status === "string" && KNOWN.has(status)
+      ? (status as Exclude<AgentStateKey, "queued" | "taken-over">)
       : "unknown";
-  if (unseenReply && key === "idle")
-    return { key: "needs-input", ...STATES["needs-input"] };
   if (stopPending && (key === "running" || key === "interrupting"))
     key = "interrupting";
   if (takenOver && key === "idle")

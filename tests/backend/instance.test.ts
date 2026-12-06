@@ -35,9 +35,10 @@ import { Config } from "../../src/config";
 import { RECURSE_SETTINGS_SKILL } from "../../src/coding_backend/skills";
 import type { RuntimeLogRecord } from "../../src/observability/runtime_logging";
 import { Cancelled } from "../../src/utils/tasks";
-import { TreeLifecycleBusy } from "../../src/agents/mutation_guard";
+import { TreeLifecycleBusy } from "../../src/agents/lifecycle/mutation_guard";
+import { TakenOverReapBlocked } from "../../src/agents/runtime/pi_protocol";
 import { seedPiModelList } from "./pi_model_list_fixture";
-import { AuthStorage } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
+import { FileSignIns } from "../../src/agents/durable/pi_files.ts";
 import { buildConversationsApp } from "./http_conversations_app";
 import { conversationEvents } from "../../src/web/conversation_events";
 
@@ -69,11 +70,17 @@ async function world(): Promise<{ root: string; env: Record<string, string> }> {
 }
 
 const logs: string[] = [];
-async function build(env: Record<string, string>): Promise<Instance> {
+async function build(
+  env: Record<string, string>,
+  config = new Config({ env }),
+): Promise<Instance> {
   const instance = await buildInstance({
-    config: new Config({ env }),
+    config,
     sink: {
-      write: (r: RuntimeLogRecord) => void logs.push(`${r.name} ${r.message}`),
+      write: (r: RuntimeLogRecord) =>
+        void logs.push(
+          [r.name, r.message, r.exception].filter(Boolean).join(" "),
+        ),
     },
   });
   live.push(instance);
@@ -244,8 +251,13 @@ text(await tools.publish({paths:[${JSON.stringify(source)}]}));
       return fauxAssistantMessage("Artifact is ready.");
     },
   ]);
+  const { rev } = instance.conversations.writeSafety(
+    cid,
+    true,
+    Date.now() / 1000,
+  )!;
   const opened = await instance.durable.open(cid);
-  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT, rev);
   await instance.delivery.deliver(
     cid,
     "Create a report Artifact and revise it",
@@ -289,8 +301,8 @@ text(await tools.publish({paths:[${JSON.stringify(source)}]}));
   );
 });
 
-// Feature: #2892 settings and Artifacts are discovered on demand through Pi codemode.
-test("settings and Artifacts stay out of initial requests and remain discoverable and callable", async () => {
+// Feature: #2892 settings and Artifacts remain discoverable and callable through Pi codemode.
+test("settings and Artifacts have native schemas and remain discoverable and callable from scripts", async () => {
   const { root, env } = await world();
   seedPiModelList(join(root, "data", "config"));
   const instance = await build(env);
@@ -340,8 +352,13 @@ test("settings and Artifacts stay out of initial requests and remain discoverabl
       return fauxAssistantMessage("Settings are available on demand.");
     },
   ]);
+  const { rev } = instance.conversations.writeSafety(
+    cid,
+    true,
+    Date.now() / 1000,
+  )!;
   const opened = await instance.durable.open(cid);
-  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT, rev);
   await instance.delivery.deliver(
     cid,
     "List effort levels and follow the device theme",
@@ -357,17 +374,19 @@ test("settings and Artifacts stay out of initial requests and remain discoverabl
   expect((await instance.agentTools.skillsFor(cid))?.[0]).toContainEqual(
     expect.objectContaining({ name: "recurse-settings" }),
   );
-  expect(initial).not.toContain('"name":"recurse_settings"');
+  expect(initial).toContain('"name":"recurse_settings"');
   expect(initial).not.toContain("### `recurse_settings`");
-  expect(initial).not.toContain('"name":"artifact"');
+  expect(initial).toContain('"name":"artifact"');
   expect(initial).not.toContain("### `artifact`");
-  expect(initial).not.toContain("Ghostty palette file");
+  expect(initial).toContain("Ghostty palette file");
   expect(discovered).toContain("recurse_settings");
   expect(discovered).toContain("artifact");
   expect(described).toContain("Ghostty palette file");
-  expect(described).toContain("including the level-1 safety reviewer");
   expect(described).toContain(
-    "Change Recurse settings; read the recurse-settings skill first.",
+    "Existing agents keep their recorded model and reasoning. The level-1 safety reviewer and automatic naming still follow the current ladder.",
+  );
+  expect(described).toContain(
+    "View or change Recurse settings. set_level applies to new agents and agents whose level is chosen again.",
   );
   expect(described).toContain("set_level");
   expect(described).toContain("from_file");
@@ -378,8 +397,8 @@ test("settings and Artifacts stay out of initial requests and remain discoverabl
   expect(JSON.stringify(capture.request)).toContain("describeTool");
 });
 
-// Feature: #0 Agent Skills load from the working folder's parents up to the Git root and from the user's folder.
-test("skills in parent folders reach the request and nearer folders win a name clash", async () => {
+// Regression: #3677 Skill commands display only authored text; #3164 Pi's skill locations reach requests.
+test("Agent Skills locations load for roots and children and refresh between requests", async () => {
   const { root, env } = await world();
   const repo = join(root, "target");
   const nested = join(repo, "src", "nested");
@@ -389,24 +408,31 @@ test("skills in parent folders reach the request and nearer folders win a name c
     stderr: "pipe",
   });
   expect(await git.exited).toBe(0);
-  const put = (dir: string, name: string, description: string) => {
+  const locations = [
+    [join(root, ".agents", "skills"), "outside-repo"],
+    [join(env.HOME!, ".agents", "skills"), "user-agents"],
+    [join(repo, ".agents", "skills"), "repo-agents"],
+    [join(repo, "src", ".agents", "skills"), "ancestor-agents"],
+    [join(nested, ".agents", "skills"), "cwd-agents"],
+    [join(nested, ".pi", "skills"), "cwd-pi"],
+    [join(root, "settings", "pi-agent", "skills"), "user-pi"],
+    [join(repo, ".claude", "skills"), "claude-only"],
+  ];
+  const put = (
+    dir: string,
+    name: string,
+    description = `Use ${name} for its workflow.`,
+  ) => {
     mkdirSync(join(dir, name), { recursive: true });
     writeFileSync(
       join(dir, name, "SKILL.md"),
       `---\nname: ${name}\ndescription: ${description}\n---\nFull instructions for ${name}.\n`,
     );
   };
-  const found = [
-    [join(repo, ".agents", "skills"), "repo-skill"],
-    [join(repo, "src", ".agents", "skills"), "parent-skill"],
-    [join(nested, ".agents", "skills"), "cwd-skill"],
-    [join(env.HOME!, ".agents", "skills"), "user-skill"],
-  ];
-  for (const [dir, name] of found) put(dir!, name!, `Use ${name}.`);
-  put(join(root, ".agents", "skills"), "outside-repo", "Use outside-repo.");
-  put(join(repo, ".agents", "skills"), "shared", "Repo copy of shared.");
-  put(join(nested, ".agents", "skills"), "shared", "Nearest copy of shared.");
-  put(join(env.HOME!, ".agents", "skills"), "shared", "User copy of shared.");
+  for (const [dir, name] of locations) put(dir!, name!);
+  put(join(env.HOME!, ".claude", "skills"), "user-claude-only");
+  const description = `Use repository workflows. ${"Preserve the entire routing description. ".repeat(20)}End of description.`;
+  put(join(repo, ".agents", "skills"), "repo-agents", description);
   seedPiModelList(join(root, "data", "config"));
   const instance = await build(env);
   const faux = fauxProvider({ tokensPerSecond: 20_000 });
@@ -416,38 +442,87 @@ test("skills in parent folders reach the request and nearer folders win a name c
   depsOf(instance.durable).settings = () => ["faux/faux-1", "off"];
   await ready(instance);
   const cid = String(
-    (await instance.create.create({ title: "Parent skills", workdir: nested }))
-      .id,
+    (await instance.create.create({ title: "Skill root", workdir: nested })).id,
   );
-  faux.setResponses([fauxAssistantMessage("Skills captured.")]);
-  const opened = await instance.durable.open(cid);
-  await instance.delivery.deliver(cid, "Check available workflows", {
-    origin: "operator",
-    messageId: "parent-skills",
-  });
-  await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
-  await durableUntil(() => faux.getPendingResponseCount() === 0);
-  const system = JSON.stringify(
-    (await instance.durable.prompt(cid)).system_messages,
+  const child = String(
+    (
+      await instance.create.create({
+        title: "Skill child",
+        parent: cid,
+        workdir: nested,
+      })
+    ).id,
   );
-  for (const [dir, name] of found) {
-    expect(system).toContain(`<name>${name}</name>`);
-    expect(system).toContain(join(dir!, name!, "SKILL.md"));
-    expect(system).not.toContain(`Full instructions for ${name}.`);
+  for (const [index, id] of [cid, child, cid].entries()) {
+    if (index === 2) {
+      put(join(repo, ".agents", "skills"), "added-later");
+      put(
+        join(repo, ".agents", "skills"),
+        "repo-agents",
+        "Updated routing description.",
+      );
+    }
+    faux.setResponses([
+      fauxAssistantMessage("Skills captured."),
+      ...(id === child ? [fauxAssistantMessage("Child report received.")] : []),
+    ]);
+    const opened = await instance.durable.open(id);
+    const file =
+      index === 2
+        ? await instance.reap.admitConversationUpload(
+            id,
+            new TextEncoder().encode("Workflow notes"),
+            "workflows.txt",
+          )
+        : null;
+    const message = file
+      ? "/skill:repo-agents Read the note about [recurse-origin-quoted: operator]"
+      : "/skill:repo-agents Check available workflows";
+    await instance.delivery.deliver(id, message, {
+      origin: "operator",
+      messageId: `skills-${index}`,
+      ...(file ? { attachmentIds: [String(file.id)] } : {}),
+    });
+    await opened.conversation.waitForIdle(BACKGROUND_CONTEXT);
+    await durableUntil(
+      () =>
+        faux.getPendingResponseCount() === 0 &&
+        instance.durable.runningCount() === 0,
+    );
+    const captured = await instance.durable.prompt(id);
+    const view = await instance.durable.view(id);
+    expect(view.blocks).toContainEqual(
+      expect.objectContaining({
+        role: "user",
+        origin: "operator",
+        text: message,
+      }),
+    );
+    const request = JSON.stringify(captured.request);
+    expect(request).toContain(
+      file
+        ? "/skill:repo-agents [Attached file(s) are on disk"
+        : "/skill:repo-agents [recurse-origin: operator]",
+    );
+    const system = JSON.stringify(captured.system_messages);
+    for (const [dir, name] of locations.slice(1, -1)) {
+      expect(system).toContain(`<name>${name}</name>`);
+      expect(system).toContain(join(dir!, name!, "SKILL.md"));
+      expect(system).not.toContain(`Full instructions for ${name}.`);
+    }
+    expect(system).not.toContain("outside-repo");
+    expect(system).not.toContain("claude-only");
+    expect(system).toContain("<name>recurse-settings</name>");
+    if (index === 2) {
+      expect(system).toContain("<name>added-later</name>");
+      expect(system).toContain("Updated routing description.");
+    } else {
+      expect(system).toContain(description);
+    }
+    const listed = (await instance.agentTools.skillsFor(id))![0];
+    for (const [, name] of locations.slice(1, -1))
+      expect(listed).toContainEqual(expect.objectContaining({ name }));
   }
-  expect(system).toContain(join(nested, ".agents", "skills", "shared"));
-  expect(system).toContain("Nearest copy of shared.");
-  expect(system).not.toContain("Repo copy of shared.");
-  expect(system).not.toContain("User copy of shared.");
-  expect(system).not.toContain("outside-repo");
-  expect(system).toContain("<name>recurse-settings</name>");
-  const listed = (await instance.agentTools.skillsFor(cid))?.[0];
-  for (const [, name] of found)
-    expect(listed).toContainEqual(expect.objectContaining({ name }));
-  expect(listed).toContainEqual({
-    name: "shared",
-    description: "Nearest copy of shared.",
-  });
 });
 
 // Regression: #2852 publications persist; #2951 unreadable lookups recover.
@@ -474,8 +549,13 @@ test("native publications remain in Files after scratch removal and restart", as
     ),
     fauxAssistantMessage("Published the report."),
   ]);
+  const { rev } = instance.conversations.writeSafety(
+    cid,
+    true,
+    Date.now() / 1000,
+  )!;
   const opened = await instance.durable.open(cid);
-  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT, rev);
   await instance.delivery.deliver(cid, "Publish the report", {
     origin: "operator",
     messageId: "publish",
@@ -590,8 +670,13 @@ test("failed publication scans once and delayed views use current run state", as
   const cid = String(
     (await instance.create.create({ title: "Failed publication" })).id,
   );
+  const { rev } = instance.conversations.writeSafety(
+    cid,
+    true,
+    Date.now() / 1000,
+  )!;
   const opened = await instance.durable.open(cid);
-  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+  await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT, rev);
   const host = instance.durable as any;
   const scan = host.publishedFiles;
   let attempts = 0;
@@ -901,8 +986,18 @@ test("a child's report waits while its subagents work, then wakes the parent onc
     }
 
     const s = await family("shell");
+    const { rev } = instance.conversations.writeSafety(
+      s.grandchild,
+      true,
+      Date.now() / 1000,
+    )!;
     const opened = await instance.durable.open(s.grandchild);
-    await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+    await setSafetyReviewOff(
+      opened.conversation,
+      true,
+      BACKGROUND_CONTEXT,
+      rev,
+    );
     await send(s.grandchild, "SHELL", s.child);
     expect(await onlyReport(s)).toBe(
       "(turn started by an agent message)\nchild reply",
@@ -956,6 +1051,32 @@ test("Durable owners are wired and start() runs startup in order", async () => {
   await instance.shutdown();
 });
 
+// Regression: #3628 Legacy holds still block agent-initiated deletion.
+test("startup preserves a legacy hold against agent-initiated deletion", async () => {
+  const { env } = await world();
+  const instance = await build(env);
+  const fields = { backend: "durable", model_choice_version: 1 };
+  for (const row of [
+    { ...fields, id: "caller" },
+    { ...fields, id: "held", parent: "caller", pinned: true },
+    { ...fields, id: "released", pinned: true, taken_over: false },
+  ]) {
+    instance.agentStore.enqueueMetadata(row.id, row);
+    expect(await instance.agentStore.flush(row.id)).toBe(true);
+  }
+  await ready(instance);
+
+  await expect(
+    instance.reap.requestReap("held", "caller"),
+  ).rejects.toBeInstanceOf(TakenOverReapBlocked);
+  expect(instance.conversations.load("held")).toMatchObject({
+    taken_over: true,
+  });
+  expect(instance.conversations.load("released")).toMatchObject({
+    taken_over: false,
+  });
+});
+
 // Regression: #3031 Deletion awaits recoverable legacy tool-detail retirement.
 test("consumer seams reach their owners", async () => {
   const { root, env } = await world();
@@ -994,6 +1115,65 @@ test("consumer seams reach their owners", async () => {
   expect(existsSync(ownerDir)).toBe(false);
 });
 
+// Regression: #3752 a move during a reap returned 200, then the reap deleted the moved-out agent or left a moved-in agent under a deleted parent.
+test("moves out of or into a subtree being deleted are refused while its reap waits on a process", async () => {
+  const { env } = await world();
+  env.RECURSE_PROCESS_TERM_GRACE = "60";
+  const instance = await build(env);
+  await ready(instance);
+  const id = async (title: string, parent: string | null = null) =>
+    String((await instance.create.create({ title, parent })).id);
+  const doomed = await id("doomed");
+  const leaving = await id("leaving", doomed);
+  const cold = await id("cold", doomed);
+  const arriving = await id("arriving");
+  const [stubborn] = await instance.processes.spawnTracked(
+    [
+      process.execPath,
+      "-e",
+      "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000);",
+    ],
+    "pi-rpc",
+    { cid: doomed, spawn: { stdout: "pipe" } },
+  );
+  const reader = (stubborn.stdout as ReadableStream<Uint8Array>).getReader();
+  expect(new TextDecoder().decode((await reader.read()).value)).toContain(
+    "ready",
+  );
+  reader.releaseLock();
+  const deleting = instance.reap.reap(doomed);
+  const deferred = (cid: string) =>
+    instance.conversations.load(cid, { withPending: false })?.reap_deferred ===
+    true;
+  try {
+    await until(() => [doomed, leaving, cold].every(deferred));
+    const moveOut = await instance.tree.requestReparent(leaving, null);
+    const moveIn = await instance.tree.requestReparent(arriving, cold);
+    process.kill(stubborn.pid, "SIGKILL");
+    expect((await deleting).sort()).toEqual([doomed, leaving, cold].sort());
+    const parent = String(instance.conversations.load(arriving)?.parent ?? "");
+    expect({
+      moveOut,
+      moveIn,
+      arrivingParentExists:
+        parent === "" || instance.conversations.load(parent) !== null,
+    }).toEqual({
+      moveOut: {
+        ok: false,
+        error: `'${leaving}' is being deleted and cannot be moved.`,
+      },
+      moveIn: {
+        ok: false,
+        error: `'${cold}' is being deleted; choose another target.`,
+      },
+      arrivingParentExists: true,
+    });
+  } finally {
+    stubborn.kill("SIGKILL");
+    await deleting.catch(() => undefined);
+  }
+});
+
 async function timed<T>(fn: () => Promise<T> | T): Promise<[T, number]> {
   const started = performance.now();
   const value = await fn();
@@ -1003,37 +1183,76 @@ async function timed<T>(fn: () => Promise<T> | T): Promise<[T, number]> {
 test("warmOpen builds the shared Models and Settings' catalog, so the first open builds neither", async () => {
   const { root, env } = await world();
   seedPiModelList(join(root, "data", "config"));
-  const instance = await build(env);
+  const warnings: string[] = [];
+  const instance = await build(
+    env,
+    new Config({ env, warn: (event) => warnings.push(event) }),
+  );
   await ready(instance);
   const cid = String((await instance.create.create({ title: "warm" })).id);
   const list = join(root, "data", "config", "pi-model-list.json");
   const catalog = JSON.parse(readFileSync(list, "utf8"));
-  catalog.models[0].name += " (refreshed)";
+  catalog.models = Array.from(
+    { length: 2_001 },
+    (_, index) => catalog.models[index % catalog.models.length],
+  );
   writeFileSync(list, JSON.stringify(catalog));
-  const config = Config.prototype as unknown as Record<string, () => unknown>;
+  const models = instance.config.models;
+  const buildsBeforeWarm = models.catalogBuildCount;
   const spies = [
     // test-check-allow: T3 Call-through counts real credential store construction.
-    spyOn(AuthStorage, "createLazy"),
-    // test-check-allow: T3 Call-through counts real Settings catalog file reads.
-    spyOn(config, "readPiModelList"),
-    // test-check-allow: T3 Call-through counts real catalog policy construction.
-    spyOn(config, "routePolicy"),
+    spyOn(FileSignIns, "create"),
   ];
   try {
     await instance.durable.warmOpen();
-    expect(spies.map((spy) => spy.mock.calls.length > 0)).toEqual([
-      true,
-      true,
-      true,
-    ]);
+    expect(spies.map((spy) => spy.mock.calls.length > 0)).toEqual([true]);
+    expect(warnings).toEqual(["pi_model_list_truncated"]);
+    expect(models.catalogBuildCount).toBe(buildsBeforeWarm + 1);
     for (const spy of spies) spy.mockClear();
-    await instance.config.writeAvailableModels();
     await instance.durable.open(cid);
-    expect(spies.map((spy) => spy.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(spies.map((spy) => spy.mock.calls.length)).toEqual([0]);
+    expect(warnings).toEqual(["pi_model_list_truncated"]);
+    expect(models.catalogBuildCount).toBe(buildsBeforeWarm + 1);
   } finally {
     for (const spy of spies) spy.mockRestore();
   }
 }, 60_000);
+
+test("cancelling native Artifact deletion before the storage lease leaves it published", async () => {
+  const { env } = await world();
+  const instance = await build(env);
+  await ready(instance);
+  const owner = String((await instance.create.create({ title: "Owner" })).id);
+  const created = await artifacts.create(instance.artifacts, {
+    owner,
+    title: "Keep this document",
+  });
+  const id = String(created.id);
+  const path = join(String(created.repo_path), "index.md");
+  await Bun.write(path, "# Keep this document\n");
+  await artifacts.publish(instance.artifacts, owner, id);
+
+  const controller = new AbortController();
+  let deletion!: Promise<{ complete: boolean }>;
+  await instance.lease.guardAsync(
+    "hold_before_artifact_delete",
+    owner,
+    async () => {
+      deletion = instance.durable.deps.removeArtifact!(
+        id,
+        owner,
+        controller.signal,
+      );
+      controller.abort();
+    },
+  );
+  await expect(deletion).rejects.toThrow("artifact deletion cancelled");
+  expect(
+    await artifacts.hasDeletionReceipt(instance.artifacts, owner, id),
+  ).toBe(false);
+  expect(await Bun.file(path).text()).toBe("# Keep this document\n");
+  expect(await artifacts.resolveOwner(instance.artifacts, id)).toBe(owner);
+});
 
 // Regression: #2460 external create admission was unbounded and held its lease.
 test("FI-1: an external lease delays no tree, view or Stop request", async () => {
@@ -1097,7 +1316,7 @@ test("parallel native Settings level edits both persist", async () => {
   depsOf(instance.durable).settings = () => ["faux/faux-1", "off"];
   await ready(instance);
   const edits = [1, 2].map((level) => {
-    const entry = instance.config.effortLevels()[level]!;
+    const entry = instance.config.levels.effortLevels()[level]!;
     return {
       level,
       model: entry.model,
@@ -1110,8 +1329,18 @@ test("parallel native Settings level edits both persist", async () => {
     const cid = String(
       (await instance.create.create({ title: edit.marker })).id,
     );
+    const { rev } = instance.conversations.writeSafety(
+      cid,
+      true,
+      Date.now() / 1000,
+    )!;
     const opened = await instance.durable.open(cid);
-    await setSafetyReviewOff(opened.conversation, true, BACKGROUND_CONTEXT);
+    await setSafetyReviewOff(
+      opened.conversation,
+      true,
+      BACKGROUND_CONTEXT,
+      rev,
+    );
     conversations.push({ cid, opened, edit });
   }
   let release!: () => void;
@@ -1159,7 +1388,7 @@ test("parallel native Settings level edits both persist", async () => {
         model: edit.model,
         reasoning: edit.reasoning,
       });
-      expect(instance.config.effortLevels()[edit.level]!.reasoning).toBe(
+      expect(instance.config.levels.effortLevels()[edit.level]!.reasoning).toBe(
         edit.reasoning,
       );
     }

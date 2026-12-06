@@ -8,9 +8,6 @@ export const PEN_ICON = outline(
   '<path d="m16 3 5 5-12 12-6 1 1-6Z M14 5l5 5"/>',
 );
 
-export const DOWNGRADE_ICON = outline(
-  '<path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/>',
-);
 export const PROMOTE_ICON = outline(
   '<path d="M12 15V3m-5 5 5-5 5 5M5 21h14"/>',
 );
@@ -22,9 +19,6 @@ export const SHARE_ICON = outline(
 );
 export const TAKE_CONTROL_ICON = outline(
   `<path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5"/>${PADLOCK_BODY}`,
-);
-export const HAND_BACK_ICON = outline(
-  `<path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v.5"/>${PADLOCK_BODY}`,
 );
 export const UP_ICON = outline('<path d="m15 18-6-6 6-6"/>');
 export const ALERT_ICON =
@@ -50,9 +44,6 @@ export const FILES_ICON = outline(
 export const EXPLORER_ICON = outline(
   '<path d="M15 2H8a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7zM15 2v5h5M3 7v13a2 2 0 0 0 2 2h10"/>',
 );
-export const AGENTS_ICON = outline(
-  '<rect x="3" y="3" width="7" height="6" rx="1"/><rect x="14" y="9" width="7" height="5" rx="1"/><rect x="14" y="17" width="7" height="5" rx="1"/><path d="M6.5 9v10.5H14M6.5 11.5H14"/>',
-);
 export const CHANGES_ICON = outline(
   '<path d="M6 3v12M18 9a9 9 0 0 1-9 9"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>',
 );
@@ -62,18 +53,15 @@ export const SIDE_ICON = outline(
 export const ARTIFACTS_ICON = outline(
   '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6"/>',
 );
+export const TIPS_ICON = outline(
+  '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5M9 18h6M10 22h4"/>',
+);
 export const TERMINAL_ICON = outline(
   '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
 );
 // Settings categories and the phone list's chevron.
 export const SETTINGS_CATEGORY_ICONS = {
-  account: outline(
-    '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
-  ),
-  appearance: outline(
-    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>',
-  ),
-  auth: outline(
+  providers: outline(
     '<circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M16 7l3 3M13.5 9.5l2 2"/>',
   ),
   models: outline(
@@ -82,12 +70,16 @@ export const SETTINGS_CATEGORY_ICONS = {
   agents: outline(
     '<path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0zM12 17v4"/>',
   ),
-  keyboard: outline(
-    '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>',
+  appearance: outline(
+    '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>',
   ),
-  status: outline(
-    '<circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><path d="M11 7h9M11 17h9"/>',
+  remotes: outline(
+    '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
   ),
+  account: outline(
+    '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
+  ),
+  tips: TIPS_ICON,
 };
 export const CHEVRON_RIGHT_ICON = outline('<path d="m9 6 6 6-6 6"/>');
 export const PERSON_ICON =
@@ -136,6 +128,7 @@ export const FILE_DELETE_ICON = line(
 
 // Sidebar status tags: taken over by the operator, safety review off.
 export const NEEDS_INPUT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9"/></svg>`;
+export const TAKEN_OVER_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8" stroke-dasharray="3.2 2.4"/></svg>`;
 export const SAFETY_OFF_ICON = `<svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 16H3z"/><path d="M12 10v4"/><path d="M12 17h.01"/></svg>`;
 
 // Reply attachments: download, file.
@@ -147,9 +140,6 @@ export const ARTIFACT_HISTORY_ICON = `<svg viewBox="0 0 24 24" fill="none" strok
 export const ARTIFACT_DOWNLOAD_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>`;
 export const ARTIFACT_DELETE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5"/><path d="M14 11v5"/></svg>`;
 
-// New-agent draft greeting.
-export const NEW_AGENT_ICON = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
-
 // Sidebar action icons, keyed by the action names sidebar scripts use.
 const ICON_PATHS: Record<string, string> = {
   archive:
@@ -160,6 +150,10 @@ const ICON_PATHS: Record<string, string> = {
   unpin: '<path d="M12 17v5M9 3h6l-1 7 4 4H6l4-4zM3 3l18 18"/>',
   restore: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/>',
   tag: '<path d="M3 12V3h9l9 9-9 9zM7.5 7.5h.01"/>',
+  new: '<path d="M12 5v14M5 12h14"/>',
+  read: '<path d="M3 9l9-6 9 6v12H3zM3 9l9 6 9-6"/>',
+  unread:
+    '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
 };
 export const actionIcon = (name: string): string =>
   outline(ICON_PATHS[name] ?? ICON_PATHS.tag);

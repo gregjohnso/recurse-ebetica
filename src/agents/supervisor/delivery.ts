@@ -10,16 +10,15 @@ import {
   type RuntimeLogger,
 } from "../../observability/runtime_logging";
 import { Cancelled, checkAbort, type TaskSet } from "../../utils/tasks";
-import { AgentClosed } from "../agent_store";
 import {
+  AgentClosed,
   validLevel,
   type ConversationRecord,
   type ConversationStore,
-} from "../conversation_store";
-import type { TreeLifecycle } from "../mutation_guard";
+} from "../storage";
+import type { TreeLifecycle } from "../lifecycle";
 import type { AgentNode, NodeStore } from "../runtime/agent_node";
 import type { AgentNodes } from "../runtime/agent_nodes";
-import type { ConversationStoreHooks } from "../conversation_store";
 import type { ConfigActions } from "../runtime/config_actions";
 import { promptTokens } from "../runtime/context_usage";
 import { resolveTurnDelivery } from "../runtime/turn_report";
@@ -40,12 +39,12 @@ import {
 /** Composer idempotency keys, as the HTTP boundary validates them. */
 export const CLIENT_KEY_RE = /^[A-Za-z0-9._-]{1,64}$/;
 /** Cap for the settle report's session-tail read, matching the reply view. */
-export const TURN_REPORT_SESSION_MAX_BYTES = 128 * 1024 * 1024;
-export const TURN_TAIL_WAIT_SECONDS = 15.0;
-export const TURN_TAIL_RETRY_SECONDS = 0.25;
-export const TURN_TAIL_RETRY_MAX_SECONDS = 2.0;
+const TURN_REPORT_SESSION_MAX_BYTES = 128 * 1024 * 1024;
+const TURN_TAIL_WAIT_SECONDS = 15.0;
+const TURN_TAIL_RETRY_SECONDS = 0.25;
+const TURN_TAIL_RETRY_MAX_SECONDS = 2.0;
 
-export interface DurableDelivery {
+interface DurableDelivery {
   owns(conv: JsonObject | null | undefined): boolean;
   /** The request id, or null when the conversation is being deleted. */
   send(
@@ -56,6 +55,7 @@ export interface DurableDelivery {
       note?: boolean;
       attachmentIds?: readonly string[];
       interrupt?: boolean;
+      onInterrupt?: (interrupted: boolean) => void;
     },
   ): Promise<string | null>;
   // Withdraw queued input by request ID; false once in the transcript.
@@ -63,27 +63,25 @@ export interface DurableDelivery {
   readonly reportHolds: Pick<ReportHolds, "holders">;
 }
 
-export interface DeliveryDeps {
+interface DeliveryDeps {
   durable?: DurableDelivery;
   conversations: Pick<
     ConversationStore,
-    | "convRowExists"
-    | "projectionReady"
-    | "load"
-    | "save"
-    | "refreshTreeRow"
-    | "withSafetyGuard"
-    | "withTitleGuard"
-    | "withMuteGuard"
+    "convRowExists" | "projectionReady" | "load" | "save" | "withTitleGuard"
   >;
   nodes: Pick<
     AgentNodes<AgentNode, NodeStore>,
     "existing" | "node" | "admit" | "dropNode" | "retiring"
   >;
   agentStore: NodeStore & { flush(cid: string): Promise<boolean> };
+  refreshTreeRow(cid: string): void;
   configActions: Pick<
     ConfigActions,
-    "applyPendingMute" | "mutedLocked" | "applyPendingModelAtAdmission"
+    | "withNodeGuard"
+    | "withMuteGuard"
+    | "applyPendingMute"
+    | "mutedLocked"
+    | "applyPendingModelAtAdmission"
   >;
   lifecycle: Pick<TreeLifecycle, "guardAsync">;
   /** pi_protocol.build_submission, injected: this module stays off Pi. */
@@ -112,8 +110,12 @@ export interface DeliveryDeps {
     recordedFile: string,
     recordedCwd: string,
   ): Promise<string | null>;
-  noteLevelTurnFailure(level: number, kind: string): Promise<void>;
-  noteLevelTurnSuccess(level: number): Promise<void>;
+  noteLevelTurnFailure(
+    level: number,
+    kind: string,
+    model?: string,
+  ): Promise<void>;
+  noteLevelTurnSuccess(level: number, model?: string): Promise<void>;
   // Reports ignore mid-run abort; pre-start abort reaches onError.
   tasks: TaskSet;
   /** Instance shutdown: aborts detached report tasks. */
@@ -131,8 +133,10 @@ export interface DeliveryDeps {
 
 export interface DeliverOptions {
   interrupt?: boolean;
+  onInterrupt?: (interrupted: boolean) => void;
   senderTitle?: string | null;
-  start?: boolean;
+  /** Non-Durable only (Durable ignores it; notes use nextTurnOnly). */
+  requestLegacyRun?: boolean;
   source?: string;
   sender?: string | null;
   origin?: string | null;
@@ -145,7 +149,7 @@ export interface DeliverOptions {
   clientMessageId?: string | null;
 }
 
-export interface TurnReportArgs {
+interface TurnReportArgs {
   kind: string;
   runId: string;
   trigger?: unknown;
@@ -232,7 +236,7 @@ export function deliverRelayed(
   interrupt: boolean,
 ): Promise<string | null> {
   return delivery.deliver(cid, content, {
-    start: false,
+    requestLegacyRun: false,
     source: "spawn",
     origin: "agent",
     sender: from.sender,
@@ -273,7 +277,7 @@ export class SupervisorDelivery {
     content: string | string[],
     options: DeliverOptions = {},
   ): Promise<string | null> {
-    const { conversations } = this.deps;
+    const { conversations, configActions } = this.deps;
     if (!conversations.convRowExists(cid)) return null;
     if (
       this.deps.importFinalized() === false ||
@@ -283,7 +287,7 @@ export class SupervisorDelivery {
     if (options.origin === "service") {
       // Invariant: A service request never enters a turn launched with the
       // operator-only unreviewed-tools escape hatch.
-      const refused = await conversations.withSafetyGuard(cid, async () => {
+      const refused = await configActions.withNodeGuard(cid, async () => {
         const conv = conversations.load(cid, { withPending: false });
         const active = conv?.active_turn;
         return (
@@ -332,7 +336,7 @@ export class SupervisorDelivery {
     // model work/send.
     msg.admitted_at = this.deps.monotonic();
     if (clientKey !== null) msg._client_key = clientKey;
-    const selected = await conversations.withSafetyGuard(cid, async () =>
+    const selected = await configActions.withNodeGuard(cid, async () =>
       durable?.owns(conversations.load(cid, { withPending: false })) &&
       !this.deps.nodes.existing(cid)?.pendingIntents().length &&
       !this.deps.nodes.existing(cid)?.turnTask
@@ -355,6 +359,7 @@ export class SupervisorDelivery {
           note: options.nextTurnOnly === true,
           attachmentIds: options.attachmentIds ?? [],
           interrupt: options.interrupt,
+          onInterrupt: options.onInterrupt,
         },
       );
     }
@@ -362,7 +367,7 @@ export class SupervisorDelivery {
       cid,
       msg,
       selected!,
-      options.start ?? true,
+      options.requestLegacyRun ?? true,
     );
     return admitted === null ? null : (msg.id as string);
   }
@@ -377,7 +382,7 @@ export class SupervisorDelivery {
       source?: string;
       sender?: string | null;
       targetParent?: string | null;
-      start?: boolean;
+      requestLegacyRun?: boolean;
     } = {},
   ): Promise<boolean> {
     return (await this.upward(conv, content, options)) !== "dropped";
@@ -394,7 +399,7 @@ export class SupervisorDelivery {
       source?: string;
       sender?: string | null;
       targetParent?: string | null;
-      start?: boolean;
+      requestLegacyRun?: boolean;
       clientMessageId?: string;
     },
   ): Promise<"sent" | "dropped" | "refused"> {
@@ -407,7 +412,7 @@ export class SupervisorDelivery {
     const cid = conv.id as string;
     const { conversations, configActions } = this.deps;
     return conversations.withTitleGuard(cid, (titleToken) =>
-      conversations.withMuteGuard(cid, async (muteToken) => {
+      configActions.withMuteGuard(cid, async (muteToken, nodeToken) => {
         const latest = conversations.load(cid);
         // Invariant: Reap notices retain the deleted root snapshot.
         const edge = latest ?? conv;
@@ -417,7 +422,7 @@ export class SupervisorDelivery {
         );
         if (latest !== null && muteChanged)
           await conversations.save(edge, titleToken);
-        edge.muted = configActions.mutedLocked(edge);
+        edge.muted = configActions.mutedLocked(edge, nodeToken);
         if (edge.muted) return "dropped";
         const target =
           options.targetParent || (edge.parent as string) || parent;
@@ -425,7 +430,7 @@ export class SupervisorDelivery {
         let outcome: "sent" | "refused" = "sent";
         for (const message of messages) {
           const id = await this.deliver(target as string, message, {
-            start: options.start ?? true,
+            requestLegacyRun: options.requestLegacyRun ?? true,
             source: options.source ?? "report",
             sender: options.sender ?? null,
             ...(options.clientMessageId === undefined
@@ -556,7 +561,9 @@ export class SupervisorDelivery {
                 : [],
             },
           );
-          if (accepted === null) return;
+          if (accepted === null && origin !== "service") return;
+          // Invariant: Service input refused at admission (review OFF or
+          // requested OFF) is dropped, never held ahead of later input.
           node.retireIntent(storeId);
         } catch (exc) {
           node.markUncertain(storeId, String(exc));
@@ -579,20 +586,6 @@ export class SupervisorDelivery {
   }
 
   // Claim client key and admit await-free, preventing reap between them.
-  // Return admitted store ID, replayed message ID or null, then drive side
-  // effects.
-  async admitAndDrive(
-    cid: string,
-    msg: JsonObject,
-    options: { start: boolean; first: boolean },
-  ): Promise<string | null> {
-    const admitted = await this.deps.conversations.withSafetyGuard(
-      cid,
-      async () => this.admit(cid, msg, options),
-    );
-    return this.finishAdmission(cid, msg, admitted, options.start);
-  }
-
   private admit(
     cid: string,
     msg: JsonObject,
@@ -641,19 +634,19 @@ export class SupervisorDelivery {
     cid: string,
     msg: JsonObject,
     admitted: { id: string | null; replayed: boolean },
-    start: boolean,
+    requestLegacyRun: boolean,
   ): Promise<string | null> {
     if (admitted.id === null || admitted.replayed) return admitted.id;
     await this.applyOperatorModel(cid, msg);
-    this.deps.conversations.refreshTreeRow(cid);
-    if (start) this.requestRun(cid);
+    this.deps.refreshTreeRow(cid);
+    if (requestLegacyRun) this.requestRun(cid);
     return admitted.id;
   }
 
   /** Completion hook: deferred intents may now send. Never resends. */
   redriveAfterCompletion(cid: string): void {
     this.deps.nodes.existing(cid)?.releaseDispatchBackoff();
-    this.deps.conversations.refreshTreeRow(cid);
+    this.deps.refreshTreeRow(cid);
     this.requestRun(cid);
   }
 
@@ -783,13 +776,15 @@ export class SupervisorDelivery {
     try {
       const level = validLevel(conv.level);
       if (level === null) return;
+      const stored = conv.model;
+      const model = typeof stored === "string" ? stored : undefined;
       if (typeof error === "string" && error.trim()) {
-        const stored = conv.model;
         const kind = providerOutageKind(error, {
           model: typeof stored === "string" ? stored : null,
         });
-        if (kind !== null) await this.deps.noteLevelTurnFailure(level, kind);
-      } else if (!aborted) await this.deps.noteLevelTurnSuccess(level);
+        if (kind !== null)
+          await this.deps.noteLevelTurnFailure(level, kind, model);
+      } else if (!aborted) await this.deps.noteLevelTurnSuccess(level, model);
     } catch (exc) {
       logException(this.deps.log, "level_reachability_update_failed", exc, {
         conversation_id: String(conv.id || ""),
@@ -958,24 +953,4 @@ export class SupervisorDelivery {
     if (found === null) return false;
     return found.cancelQueued(mid, mayReleaseUploads);
   }
-}
-
-export function deliveryStoreHooks(
-  nodes: Pick<AgentNodes<AgentNode, NodeStore>, "existing" | "node">,
-): Pick<ConversationStoreHooks, "nodeInputs" | "withNodeLock"> {
-  return {
-    nodeInputs: (cid) => {
-      const node = nodes.existing(cid);
-      return node === null
-        ? null
-        : {
-            muteDesired: node.muteDesired,
-            safetyDesired: node.safetyDesired,
-            pendingCount: node.pendingIntents().length,
-            inbox: node.inboxMessages(),
-            activityUpdated: node.activityUpdated(),
-          };
-    },
-    withNodeLock: (cid, fn, token) => nodes.node(cid).withLock(fn, token),
-  };
 }

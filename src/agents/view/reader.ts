@@ -1,10 +1,12 @@
 // Bounded inode-pinned async history reads never block the event loop.
-// Caller supplies owner-filtered attachments/config; projection/reply policy
-// stay injected. Preserve serialization budgets and reject unsafe byte offsets.
+// Caller supplies owner-filtered attachments/config and reply policy.
+// Preserve serialization budgets and reject unsafe byte offsets.
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import type { Block } from "./entry_rows";
+import type { ConversationView } from "./conversation";
 import {
   AsyncJsonlRangeReader,
   HEADER_BYTES,
@@ -14,6 +16,7 @@ import {
   groupPiTurns,
   joinText,
   splitPiUserText,
+  splitStampedSkillText,
   viewEntry,
   type ExpectedIdentity,
   type JsonObject,
@@ -23,11 +26,8 @@ import {
   LIVE_TOOL_OUTPUT_MAX,
   TurnStats,
   truncateToolDetail,
-  type ToolStat,
 } from "../../tool_projection/__init__";
 import { containsSecret } from "../../tool_projection/redaction";
-
-export type { JsonObject } from "./session_entries";
 
 const VIEW_READ_BYTES = 4 << 20;
 const VIEW_WINDOW_MAX = 100;
@@ -47,9 +47,9 @@ export interface ViewInputs {
   readonly sessionId: string;
   readonly sessionFile: string | null;
   readonly sessionCwd: string;
-  readonly live: string;
-  readonly envelope: string;
-  readonly files: string;
+  readonly live: readonly JsonObject[];
+  readonly envelope: Readonly<JsonObject>;
+  readonly files: Record<string, JsonObject[]>;
   readonly maxSessionBytes: number;
   readonly unbound?: boolean;
 }
@@ -64,87 +64,10 @@ export interface ViewFeed {
 
 export interface ViewBatch {
   readonly feed: ViewFeed;
-  readonly entries: string;
+  readonly entries: readonly JsonObject[];
   readonly reset: boolean;
   readonly caughtUp: boolean;
   readonly older: boolean;
-}
-
-export interface ConversationBlock {
-  readonly id: string;
-  readonly kind: string;
-  readonly role: string;
-  readonly text: string;
-  readonly thinking?: string | null;
-  readonly has_thinking?: true;
-  readonly thinking_title?: string | null;
-  readonly thinking_start_ms?: number;
-  readonly live_thinking?: true;
-  readonly origin: string;
-  readonly name: string | null;
-  readonly args: string;
-  readonly result: string | null;
-  readonly live: boolean;
-  readonly usage: JsonObject | null;
-  readonly meta: JsonObject | null;
-  readonly calls?: readonly JsonObject[];
-  readonly safety_usage: JsonObject | null;
-  readonly timing?: {
-    total_ms?: number;
-    safety_ms?: number;
-    command_ms?: number;
-  };
-  readonly model_time_ms?: number;
-  readonly model_response?: JsonObject;
-  readonly error: string | null;
-  readonly error_detail: string | null;
-  readonly stop_reason: string | null;
-  readonly running: boolean;
-  readonly input: string | null;
-  readonly stat: ToolStat | null;
-  readonly call_id: string | null;
-  readonly artifact_id?: string;
-  readonly order: number;
-  readonly offset: number;
-  readonly text_from?: number;
-  readonly text_hash?: number;
-}
-
-export interface ConversationSnapshot {
-  readonly instance_id: string;
-  readonly revision: number;
-  readonly blocks: readonly ConversationBlock[];
-  readonly older: boolean;
-  readonly newer: boolean;
-  readonly removed: readonly string[];
-  readonly reset: boolean;
-}
-
-export interface ConversationProjection {
-  readonly cid: string;
-  readonly instance_id: string;
-  readonly revision: number;
-  readonly last_access: number;
-  readonly attachments: Record<string, JsonObject[]>;
-  touch(): void;
-  idleFor(now?: number): number;
-  reset(sessionKey: string): void;
-  hasBlock(id: string): boolean;
-  unresolvedAttachments(force?: ReadonlySet<string>): string[];
-  attachFiles(attachments: Record<string, JsonObject[]>): void;
-  ingest(entries: readonly unknown[], live?: boolean): number;
-  prepend(entries: readonly unknown[]): void;
-  syncLive(entries: readonly JsonObject[], caughtUp: boolean): void;
-  changes(
-    since: number,
-    limit: number,
-    textDeltas?: boolean,
-  ): ConversationSnapshot;
-  window(options: {
-    after?: string | null;
-    before?: string | null;
-    limit?: number;
-  }): ConversationSnapshot;
 }
 
 export interface ReplyReasonPolicy {
@@ -194,74 +117,17 @@ export class ViewEntry {
   evictPending = false;
   readers = 0;
 
-  constructor(readonly projection: ConversationProjection) {}
-
-  get cid(): string {
-    return this.projection.cid;
-  }
-  get instanceId(): string {
-    return this.projection.instance_id;
-  }
-  get revision(): number {
-    return this.projection.revision;
-  }
-  get lastAccess(): number {
-    return this.projection.last_access;
-  }
-  get attachments(): Record<string, JsonObject[]> {
-    return this.projection.attachments;
-  }
-  touch(): void {
-    this.projection.touch();
-  }
-  idleFor(now?: number): number {
-    return this.projection.idleFor(now);
-  }
-  reset(sessionKey: string): void {
-    this.projection.reset(sessionKey);
-  }
-  hasBlock(id: string): boolean {
-    return this.projection.hasBlock(id);
-  }
-  unresolvedAttachments(force?: ReadonlySet<string>): string[] {
-    return this.projection.unresolvedAttachments(force);
-  }
-  attachFiles(attachments: Record<string, JsonObject[]>): void {
-    this.projection.attachFiles(attachments);
-  }
-  ingest(entries: JsonObject[]): number {
-    return this.projection.ingest(entries);
-  }
-  prepend(entries: JsonObject[]): void {
-    this.projection.prepend(entries);
-  }
-  syncLive(entries: JsonObject[], options: { caughtUp: boolean }): void {
-    this.projection.syncLive(entries, options.caughtUp);
-  }
-  changes(
-    since: number,
-    limit: number,
-    textDeltas = false,
-  ): ConversationSnapshot {
-    return this.projection.changes(since, limit, textDeltas);
-  }
-  window(options: {
-    after?: string | null;
-    before?: string | null;
-    limit?: number;
-  }): ConversationSnapshot {
-    return this.projection.window(options);
-  }
+  constructor(readonly rows: ConversationView) {}
 }
 
-/** Bounded resident projections. Callers inject the conversation port. */
+/** Bounded resident conversation views. */
 export class ViewCache {
   private readonly views = new Map<string, ViewEntry>();
   readonly maxViews: number;
   readonly idleTtl: number;
 
   constructor(
-    private readonly createProjection: (cid: string) => ConversationProjection,
+    private readonly createRows: (cid: string) => ConversationView,
     options: { maxViews?: number; idleTtl?: number } = {},
   ) {
     this.maxViews = options.maxViews ?? 200;
@@ -286,7 +152,7 @@ export class ViewCache {
   evictIdle(now = performance.now() / 1000): string[] {
     const removed: string[] = [];
     for (const [cid, view] of this.views) {
-      if (view.idleFor(now) > this.idleTtl && this.retire(cid))
+      if (view.rows.idleFor(now) > this.idleTtl && this.retire(cid))
         removed.push(cid);
     }
     return removed;
@@ -297,17 +163,17 @@ export class ViewCache {
     let view = this.views.get(cid);
     if (view === undefined) {
       const oldest = [...this.views.values()].sort(
-        (left, right) => left.lastAccess - right.lastAccess,
+        (left, right) => left.rows.last_access - right.rows.last_access,
       );
       for (const candidate of oldest) {
         if (this.views.size < this.maxViews) break;
-        this.retire(candidate.cid);
+        this.retire(candidate.rows.cid);
       }
       if (this.views.size >= this.maxViews) {
         yield null;
         return;
       }
-      view = new ViewEntry(this.createProjection(cid));
+      view = new ViewEntry(this.createRows(cid));
       this.views.set(cid, view);
     }
     // Invariant: Count lock waiters before yielding: eviction cannot replace an
@@ -316,7 +182,7 @@ export class ViewCache {
     let release: (() => void) | null = null;
     try {
       release = await view.lock.acquire();
-      view.touch();
+      view.rows.touch();
       yield view;
     } finally {
       release?.();
@@ -420,8 +286,9 @@ async function olderViewEntries(
     parsed = [];
     let charged = 0;
     for (const [start, stop, raw] of rows) {
-      const entry = viewEntry(raw);
-      if (entry === null) continue;
+      const parsedEntry = viewEntry(raw);
+      if (parsedEntry === null) continue;
+      const [entry] = parsedEntry;
       charged += pythonJsonBytes(entry);
       if (charged > VIEW_READ_BYTES && parsed.length > 0) {
         capped = true;
@@ -518,7 +385,7 @@ export async function readBatch(
         tip: feed.tip,
         parent,
       },
-      entries: pythonJson(entries),
+      entries,
       reset: false,
       caughtUp: false,
       older: true,
@@ -569,7 +436,7 @@ export async function readBatch(
     };
     return {
       feed: activeFeed,
-      entries: pythonJson(entries),
+      entries,
       reset: true,
       caughtUp: false,
       older: false,
@@ -584,7 +451,7 @@ export async function readBatch(
       tip,
       parent: activeFeed.parent,
     },
-    entries: pythonJson(entries),
+    entries,
     reset,
     caughtUp,
     older: false,
@@ -596,11 +463,11 @@ export function applyBatch(
   generation: string,
   batch: ViewBatch,
 ): boolean {
-  if (view.evictPending || view.instanceId !== generation) return false;
-  if (batch.reset) view.reset(batch.feed.sessionKey);
-  const entries = JSON.parse(batch.entries) as JsonObject[];
-  if (batch.older) view.prepend(entries);
-  else view.ingest(entries);
+  const { rows } = view;
+  if (view.evictPending || rows.instance_id !== generation) return false;
+  if (batch.reset) rows.reset(batch.feed.sessionKey);
+  if (batch.older) rows.prepend(batch.entries);
+  else rows.ingest(batch.entries);
   view.feed = batch.feed;
   return true;
 }
@@ -1016,13 +883,8 @@ export async function thinkingText(
   }
 }
 
-function blockSender(text: string): [string | null, string | null] {
-  const [, sender, senderName] = splitPiUserText(text);
-  return [sender, senderName];
-}
-
 function servedBlock(
-  block: ConversationBlock,
+  block: Block,
   files: readonly JsonObject[] = [],
 ): JsonObject {
   // Invariant: truncateToolDetail returns a result that fits unchanged, reading
@@ -1032,10 +894,14 @@ function servedBlock(
       ? null
       : truncateToolDetail(block.result, VIEW_RESULT_MAX);
   const truncated = result !== block.result;
-  let sender: string | null = null;
-  let senderName: string | null = null;
-  if (block.kind === "text" && block.role === "user")
-    [sender, senderName] = blockSender(block.text);
+  const name = block.name?.toLowerCase();
+  const withheldCommand =
+    (name === "bash" || name === "shell") &&
+    (containsSecret(block.args) || containsSecret(block.input ?? ""));
+  const user = block.kind === "text" && block.role === "user";
+  const skill = user ? splitStampedSkillText(block.text) : null;
+  const [, sender, senderName] =
+    skill?.parts ?? (user ? splitPiUserText(block.text) : []);
   let prLinks: unknown[] = [];
   const stat = block.stat ?? {};
   if (stat.action === "pr_create" || stat.action === "pr_merge") {
@@ -1051,11 +917,13 @@ function servedBlock(
     offset: block.offset,
     kind: block.kind,
     role: block.role,
-    text: block.text,
+    text: skill?.parts[3] ?? block.text,
+    ...(skill?.text_is_authored ? { text_is_authored: true } : {}),
     ...(block.text_from
       ? { text_from: block.text_from, text_hash: block.text_hash }
       : {}),
     ...(block.thinking ? { thinking_title: block.thinking } : {}),
+    ...(block.thinking_key ? { thinking_key: block.thinking_key } : {}),
     ...(block.has_thinking ? { has_thinking: true } : {}),
     ...(typeof block.thinking_start_ms === "number"
       ? {
@@ -1066,9 +934,24 @@ function servedBlock(
         }
       : {}),
     ...(block.live_thinking ? { live_thinking: true } : {}),
-    origin: block.origin,
+    origin: skill?.parts[0] ?? block.origin,
     name: block.name,
-    args: block.args,
+    args: withheldCommand ? "Command withheld" : block.args,
+    ...(block.ran_args
+      ? {
+          ran_args:
+            withheldCommand || containsSecret(block.ran_args)
+              ? "Command withheld"
+              : block.ran_args,
+        }
+      : {}),
+    ...(block.hook_env
+      ? {
+          hook_env: containsSecret(block.hook_env)
+            ? "Values withheld"
+            : block.hook_env,
+        }
+      : {}),
     result,
     ...(block.running && block.result !== null
       ? {
@@ -1091,9 +974,9 @@ function servedBlock(
     error_detail: block.error_detail,
     stop_reason: block.stop_reason,
     running: block.running,
-    input: block.input,
-    sender,
-    sender_name: senderName,
+    input: withheldCommand ? "Command withheld" : block.input,
+    sender: sender ?? null,
+    sender_name: senderName ?? null,
     stat: block.stat,
     // Invariant: Legacy calls publish one file; scripts may publish many.
     attachment:
@@ -1113,10 +996,10 @@ function servedBlock(
   };
 }
 
-/** Served page projection; conversation mutation remains injected. */
+/** Serialize a page of rows for the browser. */
 export function window(
   view: ViewEntry,
-  inputs: ViewInputs,
+  inputs: Pick<ViewInputs, "sessionId" | "live" | "envelope" | "files">,
   options: {
     caughtUp: boolean;
     liveSynced?: boolean;
@@ -1128,30 +1011,29 @@ export function window(
     textDeltas?: boolean;
   } = { caughtUp: false },
 ): JsonObject {
-  const live = JSON.parse(inputs.live) as JsonObject[];
-  if (!options.liveSynced) view.syncLive(live, { caughtUp: options.caughtUp });
-  view.attachFiles(JSON.parse(inputs.files) as Record<string, JsonObject[]>);
-  const envelope = JSON.parse(inputs.envelope) as JsonObject;
+  const { rows } = view;
+  if (!options.liveSynced) rows.syncLive(inputs.live, options.caughtUp);
+  rows.attachFiles(inputs.files);
   const limit = Math.min(Math.max(options.limit ?? 50, 1), VIEW_WINDOW_MAX);
   const page =
     options.since !== null &&
     options.since !== undefined &&
-    options.instance === view.instanceId
-      ? view.changes(options.since, limit, options.textDeltas)
-      : view.window({ after: options.after, before: options.before, limit });
+    options.instance === rows.instance_id
+      ? rows.changes(options.since, limit, options.textDeltas)
+      : rows.window({ after: options.after, before: options.before, limit });
   return {
     status: "ready",
     instance_id: page.instance_id,
-    revision: view.revision,
+    revision: rows.revision,
     session: inputs.sessionId,
     blocks: page.blocks.map((block) =>
-      servedBlock(block, view.attachments[block.call_id || block.id]),
+      servedBlock(block, rows.attachments[block.call_id || block.id]),
     ),
     older: page.older || Boolean(view.feed.oldest),
     newer: page.newer,
     removed: page.removed,
     reset: page.reset,
-    ...envelope,
+    ...inputs.envelope,
   };
 }
 
@@ -1160,12 +1042,13 @@ export function needsOlder(
   before: string | null,
   limit: number,
 ): boolean {
+  const { rows } = view;
   return (
     Boolean(view.feed.oldest) &&
-    (view.window({ limit: 1 }).blocks.length === 0 ||
+    (rows.window({ limit: 1 }).blocks.length === 0 ||
       (before !== null &&
-        view.hasBlock(before) &&
-        !view.window({ before, limit }).older))
+        rows.hasBlock(before) &&
+        !rows.window({ before, limit }).older))
   );
 }
 

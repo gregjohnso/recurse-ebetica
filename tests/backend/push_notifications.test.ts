@@ -16,6 +16,7 @@ import {
   fauxToolCall,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { buildApp, WebLogSink } from "../../src/web/app";
 import type { DurableHostDeps } from "../../src/agents/durable/host";
 import type { RuntimeLogRecord } from "../../src/observability/runtime_logging";
@@ -101,7 +102,7 @@ function verifyVapid(header: string, publicKey: string, audience: string) {
   expect(claimed.sub).toBe("mailto:recurse@localhost");
 }
 
-// Regression: #2903 finished notices wait for owned background and monitored shells, then notify once after completion
+// Regression: #2903 finished notices wait for owned shells, then notify once; #3766 a stopped run keeps an earlier held reply's unread dot (fails at 6e5d3f68a: bun test tests/backend/push_notifications.test.ts, expect(await unread(child)).toBe(true) Received: false)
 test("finished notices wait for shells and descendants; top-level and taken-over agents push once per device, children and removed devices get none", async () => {
   const ua = createECDH("prime256v1");
   ua.generateKeys();
@@ -140,8 +141,11 @@ test("finished notices wait for shells and descendants; top-level and taken-over
 
   const { root, env } = appWorld();
   const fixture = fauxHost(join(root, "faux"));
-  let open!: () => void;
-  const gate = new Promise<void>((resolve) => (open = resolve));
+  const beta = Promise.withResolvers<void>();
+  const slowly = Promise.withResolvers<void>();
+  const later = Promise.withResolvers<void>();
+  const stuck = Promise.withResolvers<void>();
+  let quiet = false;
   const reply: FauxResponseFactory = async (request) => {
     fixture.faux.appendResponses([reply]);
     const last = JSON.stringify(request.messages.at(-1)?.content);
@@ -157,7 +161,12 @@ test("finished notices wait for shells and descendants; top-level and taken-over
         { stopReason: "toolUse" },
       );
     const word = /say (\w+)/.exec(last)?.[1];
-    if (word === "slowly") await gate;
+    if (word === "beta") await beta.promise;
+    if (word === "slowly") await slowly.promise;
+    if (word === "hush") await later.promise;
+    if (word === "stuck") await stuck.promise;
+    if (word === "silent" || word === "hush" || (quiet && !word))
+      return fauxAssistantMessage([]);
     return fauxAssistantMessage(`**Done**: ${word}\nsecond line`);
   };
   fixture.faux.setResponses([reply]);
@@ -166,16 +175,26 @@ test("finished notices wait for shells and descendants; top-level and taken-over
   sink.write = (record: RuntimeLogRecord) => void logs.push(record.message);
   const app = await buildApp({ env, sink });
   const fake = (fixture.host as unknown as { deps: DurableHostDeps }).deps;
-  Object.assign(
-    (app.instance.durable as unknown as { deps: DurableHostDeps }).deps,
-    {
-      models: fake.models,
-      settings: fake.settings,
-      agentEnv: fake.agentEnv,
-      promptSnapshot: fake.promptSnapshot,
-      titleSettings: () => ["faux/faux-1", "off"],
-    },
-  );
+  const { durable } = app.instance;
+  const deps = (durable as unknown as { deps: DurableHostDeps }).deps;
+  Object.assign(deps, {
+    models: fake.models,
+    settings: fake.settings,
+    agentEnv: fake.agentEnv,
+    promptSnapshot: fake.promptSnapshot,
+    titleSettings: () => ["faux/faux-1", "off"],
+  });
+  const reportRun = deps.report!;
+  const reportPaused = Promise.withResolvers<void>();
+  const reportReleased = Promise.withResolvers<void>();
+  deps.report = async (cid, report) => {
+    const outcome = await reportRun(cid, report);
+    if (report.requestId === "pause-report") {
+      reportPaused.resolve();
+      await reportReleased.promise;
+    }
+    return outcome;
+  };
   const running = await app.serve({ port: 0 });
   const api = async (path: string, body?: object, headers: Rec = {}) =>
     fetch(`${running.url}${path}`, {
@@ -201,6 +220,24 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     await json(`/api/conversations/${cid}/rename`, { title });
     return cid;
   };
+  const unread = async (cid: string) =>
+    ((await (await api("/api/tree")).json()) as Rec[]).find(
+      (row) => row.id === cid,
+    )?.unread;
+  const acknowledge = async (cid: string) => {
+    const abort = new AbortController();
+    const response = await fetch(
+      `${running.url}/api/conversations/${cid}/events?viewing=true`,
+      { signal: abort.signal },
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    await reader.read();
+    abort.abort();
+    await reader.cancel().catch(() => {});
+    await until(() => !app.instance.notifications.hasViewer(cid));
+    expect(await unread(cid)).toBe(false);
+  };
   const say = async (cid: string, word: string) => {
     const before = reported(cid);
     expect(
@@ -214,8 +251,17 @@ test("finished notices wait for shells and descendants; top-level and taken-over
   };
   try {
     await until(async () => (await json("/api/status")).ready === true);
-    const manifest = await json("/manifest.webmanifest");
-    expect(manifest.icons).toEqual([
+    const manifest = (await json("/manifest.webmanifest")) as {
+      icons: { src: string; sizes: string; type: string; purpose: string }[];
+    };
+    for (const icon of manifest.icons)
+      expect(icon.src).toMatch(/\?v=[0-9a-f]{12}$/);
+    expect(
+      manifest.icons.map((icon) => ({
+        ...icon,
+        src: icon.src.split("?")[0],
+      })),
+    ).toEqual([
       {
         src: "/static/brand/app-icon.svg",
         sizes: "any",
@@ -267,7 +313,21 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     expect((await stat(file)).mode & 0o777).toBe(0o600);
 
     const top = await agent("Top agent");
-    await say(top, "alpha");
+    const treeAbort = new AbortController();
+    const treeEvents = await fetch(`${running.url}/api/tree/events`, {
+      signal: treeAbort.signal,
+    });
+    const treeReader = treeEvents.body!.getReader();
+    await treeReader.read();
+    try {
+      await say(top, "alpha");
+      const frame = new TextDecoder().decode((await treeReader.read()).value);
+      expect(frame).toContain('event: changed\ndata: [""]');
+      expect(await unread(top)).toBe(true);
+    } finally {
+      treeAbort.abort();
+      await treeReader.cancel().catch(() => {});
+    }
     await until(() => pushes.length === 1);
     const [first] = pushes;
     expect(first!.path).toBe("/device");
@@ -288,9 +348,23 @@ test("finished notices wait for shells and descendants; top-level and taken-over
       { cid: top, title: "Top agent", body: "Done: alpha" },
     ]);
 
+    await acknowledge(top);
     const child = await agent("Child agent", top);
-    await say(child, "beta");
-    await until(() => pushes.length === 2);
+    expect(
+      (
+        await api(`/api/conversations/${child}/deliver`, {
+          content: "say beta",
+        })
+      ).status,
+    ).toBe(200);
+    await until(() => durable.liveStatus(child)[0] === "running");
+    await say(top, "whilechild");
+    expect(await unread(top)).toBe(true);
+    expect(pushes.length).toBe(1);
+    beta.resolve();
+    await until(() => reported(child) === 1 && pushes.length === 2);
+    expect(await unread(child)).toBe(true);
+    await acknowledge(child);
     await json(`/api/conversations/${child}/take-over`, { taken_over: true });
     await say(child, "gamma");
     await until(() => pushes.length === 3);
@@ -300,6 +374,9 @@ test("finished notices wait for shells and descendants; top-level and taken-over
       { cid: child, title: "Child agent", body: "Done: gamma" },
     ]);
 
+    expect(await unread(top)).toBe(true);
+    expect(await unread(child)).toBe(true);
+    await acknowledge(child);
     const grandchild = await agent("Grandchild", child);
     await json(`/api/conversations/${grandchild}/deliver`, {
       content: "say slowly",
@@ -310,7 +387,8 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     await json(`/api/conversations/${child}/deliver`, { content: "say eta" });
     await until(() => logged("durable_report_held", child));
     expect(pushes.length).toBe(3);
-    open();
+    expect(await unread(child)).toBe(false);
+    slowly.resolve();
     await until(() => pushes.length === 4);
     expect(notices().at(-1)).toEqual({
       cid: child,
@@ -318,14 +396,43 @@ test("finished notices wait for shells and descendants; top-level and taken-over
       body: "Parent read it",
     });
 
+    await acknowledge(child);
+    await json(`/api/conversations/${grandchild}/deliver`, {
+      content: "say hush",
+    });
+    await until(() => durable.liveStatus(grandchild)[0] === "running");
+    const heldBefore = logs.length;
+    await json(`/api/conversations/${child}/deliver`, { content: "say theta" });
+    await until(() =>
+      logs
+        .slice(heldBefore)
+        .some(
+          (line) =>
+            line.includes("event=durable_report_held") && line.includes(child),
+        ),
+    );
+    const childReports = reported(child);
+    await json(`/api/conversations/${child}/deliver`, { content: "say stuck" });
+    await until(() => durable.liveStatus(child)[0] === "running");
+    expect(await durable.stop(child)).toBe(true);
+    quiet = true;
+    later.resolve();
+    await until(() => reported(child) > childReports);
+    expect(await unread(child)).toBe(true);
+    await until(() => pushes.length === 5);
+    quiet = false;
+    stuck.resolve();
+
     await app.instance.durable.setSafetyReviewOff(top, true);
     for (const mode of ["shell", "monitor"]) {
+      await acknowledge(top);
       const before = pushes.length;
       const beforeReports = reported(top);
       await say(top, mode);
       await until(() => app.instance.durable.reportHolds.settled(top));
       expect(app.instance.durable.shells(top).active_count).toBe(1);
       expect(pushes.length).toBe(before);
+      expect(await unread(top)).toBe(true);
       await writeFile(join(root, "finish-shell"), "");
       await until(() => reported(top) >= beforeReports + 2);
       await until(() => pushes.length === before + 1);
@@ -339,8 +446,36 @@ test("finished notices wait for shells and descendants; top-level and taken-over
         endpoint: device("/device").endpoint,
       }),
     ).toEqual({ subscribed: false });
+    await durable.send(top, "say silent", "pause-report");
+    await reportPaused.promise;
+    const { conversation, reporter } = await durable.open(top);
+    const abort = new AbortController();
+    const viewing = await fetch(
+      `${running.url}/api/conversations/${top}/events?viewing=true`,
+      { signal: abort.signal },
+    );
+    expect(viewing.status).toBe(200);
+    const reader = viewing.body!.getReader();
+    try {
+      await reader.read();
+      await durable.send(top, "say delayed", "delayed-report");
+      await conversation.waitForIdle(context);
+      await until(async () =>
+        new TextDecoder()
+          .decode((await reader.read()).value)
+          .includes("**Done**: delayed"),
+      );
+    } finally {
+      abort.abort();
+      await reader.cancel().catch(() => {});
+    }
+    await until(() => !app.instance.notifications.hasViewer(top));
+    reportReleased.resolve();
+    await reporter!.kick();
+    expect(await unread(top)).toBe(false);
     await say(top, "delta");
-    expect(pushes.length).toBe(6);
+    expect(pushes.length).toBe(7);
+    expect(await unread(top)).toBe(true);
 
     await json("/api/settings/notifications/devices", {
       subscription: device("/gone"),
@@ -354,11 +489,12 @@ test("finished notices wait for shells and descendants; top-level and taken-over
       "/device",
       "/device",
       "/device",
+      "/device",
       "/gone",
     ]);
     expect(logs.join("\n")).toContain("status=410");
     await say(top, "zeta");
-    expect(pushes.length).toBe(7);
+    expect(pushes.length).toBe(8);
     expect(JSON.parse(await readFile(file, "utf8")).devices).toEqual([]);
 
     await json("/api/settings/notifications/devices", {
@@ -384,7 +520,9 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     try {
       const closeFirst = await view(top);
       const closeSecond = await view(top);
+      expect(await unread(top)).toBe(false);
       await say(top, "viewed");
+      expect(await unread(top)).toBe(false);
       await until(
         () => !app.instance.tasks.names().includes(`agent-notification:${top}`),
       );
@@ -396,7 +534,15 @@ test("finished notices wait for shells and descendants; top-level and taken-over
         () => !app.instance.tasks.names().includes(`agent-notification:${top}`),
       );
       expect(pushes.length).toBe(beforeViews);
+      expect(
+        await json(`/api/conversations/${top}/unread`, { unread: true }),
+      ).toEqual({ unread: true });
       closeSecond();
+      await until(() => !app.instance.notifications.hasViewer(top));
+      expect(await unread(top)).toBe(true);
+      const closeReopened = await view(top);
+      expect(await unread(top)).toBe(false);
+      closeReopened();
       await until(() => !app.instance.notifications.hasViewer(top));
 
       const other = await agent("Other conversation");
@@ -418,6 +564,9 @@ test("finished notices wait for shells and descendants; top-level and taken-over
     await say(top, "disconnected");
     await until(() => pushes.length === beforeViews + 2);
   } finally {
+    beta.resolve();
+    slowly.resolve();
+    reportReleased.resolve();
     await running.close();
     await app.instance.shutdown();
     await Promise.all(app.detached);

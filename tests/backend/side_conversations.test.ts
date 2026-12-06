@@ -18,18 +18,21 @@ import {
   SIDE_INSTRUCTIONS,
   sideForks,
 } from "../../src/agents/durable/side_conversations";
+import { safetyReviewOff } from "../../src/extensions/core/safety/durable";
 import { appWorld } from "./web_app_support";
 import { fauxHost, until } from "./fixtures/durable_host/host";
 
 type Rec = Record<string, unknown>;
 
-// Feature: #2735 a side conversation is a read-only Durable fork of its parent
+// Feature: #2735 a side conversation is a read-only Durable fork of its parent (also #3851 Regression: it inherits the parent's chdir directory)
 test("a side conversation forks its parent's exact prompt and tools, refuses non-read tools, returns to main only through return_to_main, survives restart and goes with a parent clear", async () => {
   const { root, env } = appWorld();
   const fixture = fauxHost(join(root, "faux"), "faux/faux-1", true);
   const touched = join(fixture.work, "touched");
   const promoted = join(fixture.work, "promoted");
   const note = join(fixture.work, "note");
+  const moved = join(fixture.work, "moved");
+  mkdirSync(moved);
   writeFileSync(note, "note");
   const results: string[] = [];
   const held: string[] = [];
@@ -59,6 +62,8 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
           .filter((message) => message.role === "toolResult")
           .map((message) => JSON.stringify(message.content)),
       );
+      if (!all.includes("side question") && all.includes("main question"))
+        return fauxAssistantMessage(fauxText("main answer"));
       return fauxAssistantMessage(
         fauxText(
           all.includes("run bash now")
@@ -112,7 +117,12 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
         { stopReason: "toolUse" },
       );
     if (text.includes("main question"))
-      return fauxAssistantMessage(fauxText("main answer"));
+      return fauxAssistantMessage(
+        [fauxToolCall("chdir", { directory: moved })],
+        {
+          stopReason: "toolUse",
+        },
+      );
     return fauxAssistantMessage(fauxText("later answer"));
   };
   fixture.faux.setResponses([reply]);
@@ -196,9 +206,14 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
     });
 
     expect(existsSync(touched)).toBe(false);
+    expect(await world.host.effectiveCwd(side)).toBe(moved);
+    expect(
+      ((await (await api(`/api/conversations/${side}`)).json()) as Rec).cwd,
+    ).toBe(moved);
     expect(sessions["side question"]).toBe(sessions["main question"]);
     expect(sessions["main question"]).toEqual(expect.any(String));
     expect(results).toEqual([
+      expect.stringContaining(`Working directory is now ${moved}`),
       expect.stringContaining("bash is refused"),
       expect.stringContaining("write is refused"),
       expect.stringContaining("codemode is refused"),
@@ -272,20 +287,30 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
       () => world.app.instance.conversations.load(side)?.title === "Side title",
     );
 
+    await (
+      await world.app.instance.nodes.node(side).setSafety(true)
+    )[1];
+    expect(world.host.safetyOffActive(side)).toBe(true);
     await world.api(`/api/conversations/${side}/deliver`, {
       content: "hold one",
     });
     await until(() => held.includes("hold one"));
+    await world.host.close();
+    await expect(
+      world.app.instance.nodes.node(side).setSafety(false),
+    ).rejects.toThrow("server is stopping");
     await world.stop();
     world = await start();
     expect(world.app.instance.conversations.load(side)).toMatchObject({
       side_of: parent,
+      safety_off: false,
     });
     await until(async () =>
       (
         await (await world.api(`/api/conversations/${side}/view`)).text()
       ).includes("hold one resumed"),
     );
+    expect(world.host.safetyOffActive(side)).toBe(false);
     expect(
       (
         await world.api(`/api/conversations/${side}/deliver`, {
@@ -357,8 +382,17 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
           ).json()) as Rec
         ).id,
       );
+    await (
+      await world.app.instance.nodes.node(parent).setSafety(true)
+    )[1];
+    expect(world.host.safetyOffActive(parent)).toBe(true);
     const second = await branch(parent);
-    expect(load(second)).toMatchObject({ side_of: parent });
+    expect(load(second)).toMatchObject({ side_of: parent, safety_off: false });
+    const fork = await world.host.open(second);
+    expect(
+      await safetyReviewOff(fork.harness, fork.conversation, context),
+    ).toBe(false);
+    expect(world.host.safetyOffActive(second)).toBe(false);
     expect(
       (await world.api(`/api/conversations/${parent}`, undefined, "DELETE"))
         .status,
@@ -562,7 +596,7 @@ test("a side conversation forks its parent's exact prompt and tools, refuses non
         ).text()
       ).matchAll(/"artifact_id":"(d-[a-f0-9]{8}-r\d+)"/g),
     ].map((match) => match[1]!);
-    expect(new Set(copiedTools).size).toBe(70);
+    expect(new Set(copiedTools).size).toBe(71);
     const copiedTool = copiedTools.at(-1);
     const details = await world.api(
       `/api/conversations/${fifth}/tool-details/${copiedTool}`,

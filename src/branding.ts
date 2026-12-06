@@ -4,10 +4,32 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-export const MAX_ICON_BYTES = 1024 * 1024;
+const MAX_ICON_BYTES = 1024 * 1024;
 type Icon = { type: "image/png" | "image/svg+xml"; data: string };
 type Brand = { name: string | null; icon: Icon | null };
 const writes = new Map<string, Promise<unknown>>();
+
+export const BRAND_ICON_NAMES = [
+  "favicon-32.png",
+  "favicon-dark-32.png",
+  "favicon.svg",
+  "apple-touch-icon.png",
+  "app-icon.svg",
+  "app-icon-192.png",
+  "app-icon-512.png",
+  "app-icon-maskable-192.png",
+  "app-icon-maskable-512.png",
+] as const;
+
+/** Version default icons by the bytes in the frontend snapshot. */
+export function defaultIconUrl(
+  name: string,
+  assets: ReadonlyMap<string, Uint8Array>,
+): string {
+  const path = `brand/${name}`;
+  const bytes = assets.get(path);
+  return `/static/${path}${bytes ? `?v=${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}` : ""}`;
+}
 
 /** Branding shares the existing instance config directory. */
 export const brandingFile = (configDir: string) =>
@@ -38,7 +60,7 @@ export async function readBrand(path: string): Promise<Brand> {
 }
 
 /** Accept PNG signatures or an SVG root; serve scripts inertly. */
-export function brandIcon(bytes: Uint8Array): Icon {
+function brandIcon(bytes: Uint8Array): Icon {
   if (!bytes.length || bytes.length > MAX_ICON_BYTES)
     throw new Error("Choose a PNG or SVG icon up to 1 MiB.");
   const png = Buffer.from(bytes.subarray(0, 8)).equals(
