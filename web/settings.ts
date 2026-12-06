@@ -29,6 +29,7 @@ import {
   buildShortcutsSection,
   buildTipsLinkSection,
 } from "./settings/shortcuts.js";
+import { buildStatusLegend } from "./settings/status-legend.js";
 import { buildTwoFactorSection } from "./settings/two-factor.js";
 import { buildMcpStatus } from "./settings/mcp.js";
 import { buildConnectedBackends } from "./settings/backends.js";
@@ -98,6 +99,7 @@ const homeSections = [
   section("Change password", "account", buildPasswordSection),
   section("Two-factor sign-in", "account", buildTwoFactorSection),
   section("Session", "account", buildSessionSection),
+  section("Agent status", "status", buildStatusLegend),
   section("Tips", "tips", buildTipsLinkSection),
   section("Keyboard shortcuts", "tips", buildShortcutsSection),
 ];

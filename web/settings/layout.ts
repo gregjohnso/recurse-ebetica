@@ -210,6 +210,7 @@ export const CATEGORY_LABELS: Record<Category, string> = {
   appearance: "Appearance",
   remotes: "Remotes",
   account: "Account",
+  status: "Agent status",
   tips: "Tips & shortcuts",
 };
 

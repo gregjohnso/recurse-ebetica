@@ -82,11 +82,6 @@
   #agent-list .agent[data-swiping] > .row1 { grid-area: 1 / 1; }
   #agent-list .agent[data-swiping="drag"] { transition: none; }
   #agent-list .agent[data-swiping] .row-actions { display: none; }
-  #agent-list .agent:not([data-swiping]) .phone-row-menu { display: inline-flex; position: absolute;
-    right: 2px; top: 50%; transform: translateY(-50%); background: var(--row-bg, var(--panel));
-    opacity: 0; pointer-events: none; z-index: var(--z-raised); }
-  #agent-list .agent:focus-visible .phone-row-menu, #agent-list .phone-row-menu:focus-visible {
-    opacity: 1; pointer-events: auto; }
   #agent-list .agent:has(.phone-row-menu) .row-actions { display: none; }
   .swipe-tray { display: flex; grid-area: 1 / 1; position: relative; justify-self: start; box-sizing: border-box;
     width: var(--swipe-size); min-width: 0; overflow: clip; align-items: center; gap: var(--space-3);
