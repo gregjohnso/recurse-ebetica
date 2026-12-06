@@ -387,8 +387,14 @@ width: min(300px, calc(100vw - 16px)); }
   #main { position: relative; }
   #main > #conv-controls { position: absolute; z-index: var(--z-chrome);
     top: var(--mobile-shell-height); left: 0; right: 0; max-width: none; margin: 0;
-    padding: 0 var(--space-3); background: var(--bg); border-bottom: 1px solid var(--border);
+    padding: 0 var(--space-3); background: var(--bg); border-bottom: 0;
     transition: transform var(--motion-fast) ease; }
+  #main > #conv-controls::after { content: ""; position: absolute; left: 0; right: 0;
+    top: calc(100% - 2px); height: 20px; pointer-events: none; opacity: 0;
+    transition: opacity var(--motion-fast);
+    background: linear-gradient(var(--bg) 0 4px, color-mix(in srgb, var(--bg) 68%, transparent) 10px, transparent); }
+  #main:has(> #scroll.content-above) > #conv-controls:not(.away)::after { opacity: 1; }
+  #topbar:has(~ #conv-controls:not(.away))::after { opacity: 0; }
   #main > #conv-controls.away { transform: translateY(-100%); }
   #scroll { padding-top: var(--conv-controls-height, 0px); }
   html:not([data-embed]) #composer {
