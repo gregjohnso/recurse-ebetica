@@ -1577,11 +1577,23 @@ export function startRename(id: string): void {
   input.addEventListener("mousedown", (e) => e.stopPropagation());
 }
 
+function foldRow(id: string, expand: boolean): void {
+  if (expand) {
+    unfoldAgent(id);
+    keepSubagentsOpen(id, true);
+  } else foldAgent(id);
+  renderSidebar();
+  const node = state.nodes[id];
+  if (node)
+    announceNode(node, expand ? "Expanded subagents" : "Collapsed subagents");
+}
+
 const rowTouch = initRowTouch({
   repaint: renderSidebar,
   remove: killAgent,
   rename: startRename,
   renaming: isRenaming,
+  fold: foldRow,
   section: (key) => sectionsByTitle.get(key),
   actions: (id) => actionsById.get(id),
 });

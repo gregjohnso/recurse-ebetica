@@ -1,7 +1,13 @@
 // Phone row swipes share script actions with the hold menu; scrolling stays native.
 import type { Action, Section } from "../../src/sidebar_script/index.js";
 import { listEl } from "../dom.js";
-import { DELETE_ICON, MORE_ICON, actionIcon } from "../icons.js";
+import {
+  COLLAPSE_ALL_ICON,
+  DELETE_ICON,
+  EXPAND_ALL_ICON,
+  MORE_ICON,
+  actionIcon,
+} from "../icons.js";
 import { DRAFT, state } from "../state.js";
 import { runAction, setUnread } from "./actions.js";
 import { askDeleteAgent } from "./dialogs.js";
@@ -31,6 +37,7 @@ export function initRowTouch({
   remove,
   rename,
   renaming,
+  fold,
   section,
   actions,
 }: {
@@ -38,6 +45,7 @@ export function initRowTouch({
   remove: (id: string) => void;
   rename: (id: string) => void;
   renaming: () => boolean;
+  fold: (id: string, expand: boolean) => void;
   section: (key: string) => Section | undefined;
   actions: (id: string) => Action[] | undefined;
 }) {
@@ -59,19 +67,41 @@ export function initRowTouch({
   } | null = null;
 
   const renameRow = (id: string) => () => rename(id);
-  function holdItems(id: string) {
+  function foldItem(row: HTMLElement | null, id: string): SwipeItem | null {
+    const expanded = row?.getAttribute("aria-expanded");
+    if (expanded !== "true" && expanded !== "false") return null;
+    const expand = expanded === "false";
+    const label = expand ? "Expand" : "Collapse";
+    return {
+      key: `fold:${label}`,
+      label,
+      full: true,
+      showLabel: false,
+      icon: expand ? EXPAND_ALL_ICON : COLLAPSE_ALL_ICON,
+      run: () => fold(id, expand),
+    };
+  }
+  function holdItems(row: HTMLElement, id: string) {
     const rowActions = actions(id) ?? [];
-    const items = rowHoldItems(rowActions, id, renameRow(id));
-    if (enabled.matches && rowActions.some((a) => a.swipe))
+    const toggle = foldItem(row, id);
+    const items = [
+      ...(toggle ? [toggle] : []),
+      ...rowHoldItems(rowActions, id, renameRow(id)),
+    ];
+    if (enabled.matches && (toggle || rowActions.some((a) => a.swipe)))
       items.splice(-1, 0, {
         label: "Swipe actions",
         icon: MORE_ICON,
-        run: (anchor) => openMenu(id, anchor),
+        run: (anchor) => openMenu(id, anchor, row),
       });
     return items;
   }
 
-  function itemsFor(id: string, eligible: (a: Action) => boolean): SwipeItem[] {
+  function itemsFor(
+    id: string,
+    eligible: (a: Action) => boolean,
+    row: HTMLElement | null = null,
+  ): SwipeItem[] {
     const node = state.nodes[id];
     if (!node) return [];
     return (actions(id) ?? []).filter(eligible).map((a) => {
@@ -96,17 +126,36 @@ export function initRowTouch({
             void askDeleteAgent(node.title, anchor).then((confirmed) => {
               if (confirmed) remove(id);
             });
-          else if (a.do === "more") openMenu(id, anchor);
+          else if (a.do === "more") openMenu(id, anchor, row);
           else void runAction(a, [id], anchor);
         },
       };
     });
   }
 
-  function openMenu(id: string, anchor: DOMRect): void {
+  function swipeItemsFor(
+    row: HTMLElement,
+    id: string,
+    direction: SwipeDirection,
+  ): SwipeItem[] {
+    const items = itemsFor(id, (a) => a.swipe === direction, row);
+    if (direction === "right") {
+      const toggle = foldItem(row, id);
+      if (toggle) return [toggle, ...items];
+    }
+    return items;
+  }
+
+  function openMenu(
+    id: string,
+    anchor: DOMRect,
+    row: HTMLElement | null = null,
+  ): void {
+    const toggle = foldItem(row, id);
     openHold(
       [
-        ...itemsFor(id, (a) => a.do !== "more"),
+        ...(toggle ? [toggle] : []),
+        ...itemsFor(id, (a) => a.do !== "more", row),
         ...rowHoldItems([], id, renameRow(id)),
       ],
       anchor.x + anchor.width / 2,
@@ -120,10 +169,11 @@ export function initRowTouch({
     (e) => {
       const button = (e.target as Element).closest(".phone-row-menu");
       if (!button || !enabled.matches) return;
-      const id = button.closest<HTMLElement>(".agent")?.dataset.id;
-      if (!id) return;
+      const row = button.closest<HTMLElement>(".agent");
+      const id = row?.dataset.id;
+      if (!row || !id) return;
       e.stopPropagation();
-      openMenu(id, button.getBoundingClientRect());
+      openMenu(id, button.getBoundingClientRect(), row);
     },
     true,
   );
@@ -189,7 +239,7 @@ export function initRowTouch({
       holdTimer = setTimeout(() => {
         press = null;
         swallowTap = true;
-        openHold(holdItems(id), t.clientX, t.clientY);
+        openHold(holdItems(row, id), t.clientX, t.clientY);
       }, 450);
     },
     { passive: true },
@@ -222,7 +272,7 @@ export function initRowTouch({
       if (revealed?.direction !== direction) {
         close();
         const { row, id } = press;
-        const items = itemsFor(id, (a) => a.swipe === direction);
+        const items = swipeItemsFor(row, id, direction);
         const tray =
           items.length && makeSwipeTray(row, direction, items, choose);
         if (tray)
@@ -318,7 +368,7 @@ export function initRowTouch({
     sync: () => {
       if (!revealed?.settled) return;
       const { row, id, direction, items } = revealed;
-      const latest = itemsFor(id, (a) => a.swipe === direction);
+      const latest = swipeItemsFor(row, id, direction);
       if (
         !row.isConnected ||
         latest.length !== items.length ||
