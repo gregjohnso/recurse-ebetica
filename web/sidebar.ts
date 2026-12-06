@@ -962,15 +962,15 @@ export function treeExpandIfCollapsed(): boolean {
 export function moveCursor(id: string): void {
   if (id !== state.cursorId)
     window.dispatchEvent(new Event("recurse:selection-change"));
-  const treeFocused = listEl.contains(document.activeElement);
+  const focusRow =
+    listEl.contains(document.activeElement) ||
+    !document.activeElement ||
+    document.activeElement === document.body;
   state.cursorId = id;
   if (state.nodes[id]) announceNode(state.nodes[id], "Agent cursor");
   renderSidebar();
-  // Invariant: Minimal explicit scroll keeps the cursor visible without
-  // stealing Normal-mode focus; tree-held focus suppresses competing browser
-  // scrolling.
   revealCursorRowNearest(id);
-  if (treeFocused)
+  if (focusRow)
     listEl
       .querySelector<HTMLElement>(`.agent[data-id="${CSS.escape(id)}"]`)
       ?.focus({ preventScroll: true });

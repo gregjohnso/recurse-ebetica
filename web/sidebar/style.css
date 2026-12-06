@@ -51,6 +51,7 @@
 :where(#agent-list:focus-within) .agent.selected { --row-bg: var(--row-selected); background: var(--row-bg); }
 :where(#agent-list:focus-within) .agent.selected .title { color: var(--text-strong); }
 .agent.cursor { border-color: transparent; }
+.agent.cursor:not(.selected) { --row-bg: var(--row-hover); background: var(--row-bg); border-color: var(--row-cursor); }
 :where(#agent-list:focus-within) .agent.cursor, .agent.draft-row { border-color: var(--row-cursor); }
 /* Spec: compact sidebar overrides apply only on phones. */
 @media (max-width: 700px) {
