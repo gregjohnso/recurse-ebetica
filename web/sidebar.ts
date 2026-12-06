@@ -26,6 +26,7 @@ import {
   MESSAGE_ICON,
   NEW_ICON,
   SAFETY_OFF_ICON,
+  STATUS_DOT_SVG,
   STATUS_RING_STATES,
   TAKEN_OVER_ICON,
   statusMarkSvg,
@@ -491,7 +492,7 @@ function rowT(
         <span class="state-mark" aria-hidden="true"
           >${unsafeHTML(statusMarkSvg(stateKey))}${
             isUnread && STATUS_RING_STATES.has(stateKey)
-              ? html`<span class="state-dot"></span>`
+              ? unsafeHTML(STATUS_DOT_SVG)
               : nothing
           }</span
         >

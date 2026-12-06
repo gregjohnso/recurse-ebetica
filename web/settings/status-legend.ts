@@ -3,6 +3,7 @@
 import {
   MESSAGE_ICON,
   SAFETY_OFF_ICON,
+  STATUS_DOT_SVG,
   STATUS_RING_STATES,
   statusMarkSvg,
 } from "../icons.js";
@@ -153,12 +154,9 @@ export function buildStatusLegend(body: HTMLElement): void {
         state.className = `agent-state ${key}${entry.held ? " held" : ""}${entry.unread ? " unread" : ""}`;
         const inner = document.createElement("span");
         inner.className = "state-mark";
-        inner.innerHTML = statusMarkSvg(key);
-        if (entry.unread && STATUS_RING_STATES.has(key)) {
-          const dot = document.createElement("span");
-          dot.className = "state-dot";
-          inner.append(dot);
-        }
+        inner.innerHTML =
+          statusMarkSvg(key) +
+          (entry.unread && STATUS_RING_STATES.has(key) ? STATUS_DOT_SVG : "");
         state.append(inner);
         mark.append(state);
       }

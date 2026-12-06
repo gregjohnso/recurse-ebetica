@@ -198,4 +198,7 @@ export const STATUS_RING_STATES = new Set([
 ]);
 
 export const statusMarkSvg = (state: string): string =>
-  `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true">${STATUS_GLYPHS[state] ?? STATUS_GLYPHS.unknown}</svg>`;
+  `<svg class="state-glyph" viewBox="0 0 16 16" fill="none" aria-hidden="true">${STATUS_GLYPHS[state] ?? STATUS_GLYPHS.unknown}</svg>`;
+
+export const STATUS_DOT_SVG =
+  '<svg class="state-dot" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.45" fill="currentColor"/></svg>';
