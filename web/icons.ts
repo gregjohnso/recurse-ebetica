@@ -158,3 +158,44 @@ const ICON_PATHS: Record<string, string> = {
 };
 export const actionIcon = (name: string): string =>
   outline(ICON_PATHS[name] ?? ICON_PATHS.tag);
+
+// Sidebar agent-status glyphs (16×16 viewBox, bare round-cap strokes).
+const STATUS_GLYPHS: Record<string, string> = {
+  running:
+    '<path d="M8 2.1A5.9 5.9 0 1 1 2.7 10.6" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>',
+  working:
+    '<path d="M8 2.4A5.6 5.6 0 1 1 3.0 10.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity="0.72"/>',
+  waiting:
+    '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.85"/>',
+  "waiting-child":
+    '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.25" opacity="0.72"/>',
+  idle: '<circle cx="8" cy="8" r="5.1" stroke="currentColor" stroke-width="1.4" opacity="0.62"/>',
+  "taken-over":
+    '<circle cx="8" cy="8" r="5.1" stroke="currentColor" stroke-width="1.4" opacity="0.75"/>',
+  interrupted:
+    '<path d="M5.6 4.2v7.6M10.4 4.2v7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  interrupting:
+    '<rect x="4.3" y="4.3" width="7.4" height="7.4" rx="1.8" fill="currentColor"/>',
+  stopping:
+    '<rect x="4.3" y="4.3" width="7.4" height="7.4" rx="1.8" fill="currentColor"/>',
+  error:
+    '<path d="M8 3.2v5.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/><circle cx="8" cy="11.9" r="1.2" fill="currentColor"/>',
+  deleting: '<circle cx="8" cy="8" r="3" fill="currentColor" opacity="0.55"/>',
+  draft:
+    '<circle cx="8" cy="8" r="4.8" stroke="currentColor" stroke-width="1.3" opacity="0.5"/>',
+  unknown:
+    '<circle cx="8" cy="8" r="4.8" stroke="currentColor" stroke-width="1.3" opacity="0.45"/>',
+};
+
+/** States whose ring/arc leaves the center open for the unread dot. */
+export const STATUS_RING_STATES = new Set([
+  "running",
+  "working",
+  "waiting",
+  "waiting-child",
+  "idle",
+  "taken-over",
+]);
+
+export const statusMarkSvg = (state: string): string =>
+  `<svg viewBox="0 0 16 16" fill="none" aria-hidden="true">${STATUS_GLYPHS[state] ?? STATUS_GLYPHS.unknown}</svg>`;

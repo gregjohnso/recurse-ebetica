@@ -1,12 +1,20 @@
-// Settings > Agent status: what each sidebar mark and badge means. Marks are
-// drawn with the sidebar's own classes, so the legend always matches the list.
-import { MESSAGE_ICON, NEEDS_INPUT_ICON, SAFETY_OFF_ICON } from "../icons.js";
+// Settings > Agent status: what each sidebar mark and badge means. Marks use
+// the sidebar's own SVG glyphs and classes so the legend always matches.
+import {
+  MESSAGE_ICON,
+  SAFETY_OFF_ICON,
+  STATUS_RING_STATES,
+  statusMarkSvg,
+} from "../icons.js";
 import { kidsBadge } from "../util.js";
 
 interface Entry {
-  /** Classes on the mark, or badge markup when `badge` is set. */
-  mark: string;
-  badge?: boolean;
+  /** Primary state key (and optional extra classes like `held`). */
+  state?: string;
+  held?: boolean;
+  unread?: boolean;
+  /** Raw badge markup when showing a right-side badge instead of a status mark. */
+  badge?: string;
   name: string;
   text: string;
 }
@@ -16,74 +24,88 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
     title: "Activity",
     entries: [
       {
-        mark: "running",
+        state: "running",
         name: "Working",
-        text: "Running its own turn.",
+        text: "Running its own turn (bold spinning arc).",
       },
       {
-        mark: "working",
+        state: "working",
         name: "Subagent working",
-        text: "Its own turn is done, but a subagent below it is working.",
+        text: "Own turn is done; a subagent below it is running (thin spinning arc).",
       },
       {
-        mark: "waiting",
-        name: "Background work",
-        text: "Its turn is done, but a background shell it started is still running, or one below it has one.",
+        state: "waiting",
+        name: "Waiting",
+        text: "Own turn is done; a background shell it started is still running (bold pulsing ring).",
       },
       {
-        mark: "needs-input",
-        name: "Needs input",
-        text: "Finished a turn you haven't looked at yet. It clears when you open the conversation. Only for conversations you've messaged.",
+        state: "waiting-child",
+        name: "Subagent waiting",
+        text: "Own turn is done; a subagent below it has a background shell running (thin pulsing ring).",
       },
       {
-        mark: "idle",
+        state: "idle",
         name: "Idle",
         text: "Nothing running.",
       },
     ],
   },
   {
-    title: "Taken over",
+    title: "Unread for you",
     entries: [
       {
-        mark: "taken-over held",
-        name: "Taken over, idle",
-        text: "You took control of it. It answers only you and doesn't report to its parent; agents can't delete it.",
+        state: "idle",
+        unread: true,
+        name: "Unread, idle",
+        text: "A matched-color center dot and bold title mark unread replies; clears when you open the chat.",
       },
       {
-        mark: "running held",
-        name: "Taken over, working",
-        text: "The same spinners in orange: thick for its own turn, thin for a subagent below it.",
+        state: "waiting",
+        unread: true,
+        name: "Unread while active or waiting",
+        text: "The center dot combines with spinning arcs and pulsing rings so activity and unread never overwrite each other.",
       },
     ],
   },
   {
-    title: "Problems",
+    title: "User-controlled (taken over)",
     entries: [
       {
-        mark: "interrupting",
-        name: "Stopping",
-        text: "You pressed Stop; the turn is shutting down.",
+        state: "taken-over",
+        held: true,
+        name: "Taken over, idle",
+        text: "Under your control: answers only you, doesn't report to its parent, and agents can't delete it.",
       },
       {
-        mark: "interrupted",
+        state: "running",
+        held: true,
+        name: "Taken over, working or waiting",
+        text: "The same activity marks in orange (bold for itself, thin for a subagent, center dot when unread).",
+      },
+    ],
+  },
+  {
+    title: "Stopped & problems",
+    entries: [
+      {
+        state: "interrupted",
         name: "Interrupted",
-        text: "The last turn was stopped, by you or by a server restart. Send a message to continue.",
+        text: "Stopped early by you or a server restart. Send a message to continue.",
       },
       {
-        mark: "error",
+        state: "interrupting",
+        name: "Stopping",
+        text: "Stop was pressed; the turn is winding down.",
+      },
+      {
+        state: "error",
         name: "Error",
         text: "The last turn failed. Open it to see the error.",
       },
       {
-        mark: "deleting",
+        state: "deleting",
         name: "Deleting",
-        text: "Being deleted.",
-      },
-      {
-        mark: "unknown",
-        name: "Unknown",
-        text: "The server reported a state this page doesn't recognize. Reloading usually fixes it.",
+        text: "Being removed.",
       },
     ],
   },
@@ -91,20 +113,17 @@ const GROUPS: { title: string; entries: Entry[] }[] = [
     title: "Badges",
     entries: [
       {
-        mark: `<span class="badge accent kids">${kidsBadge(3)}</span>`,
-        badge: true,
+        badge: `<span class="badge accent kids">${kidsBadge(3)}</span>`,
         name: "Subagents",
         text: "How many subagents it has.",
       },
       {
-        mark: `<span class="badge warn queue-badge"><span>2</span>${MESSAGE_ICON}</span>`,
-        badge: true,
+        badge: `<span class="badge warn queue-badge"><span>2</span>${MESSAGE_ICON}</span>`,
         name: "Queued messages",
         text: "Messages waiting to be read at its next step.",
       },
       {
-        mark: `<span class="safety-off-tag">${SAFETY_OFF_ICON}</span>`,
-        badge: true,
+        badge: `<span class="safety-off-tag">${SAFETY_OFF_ICON}</span>`,
         name: "Safety review off",
         text: "Its tool calls run without the safety reviewer.",
       },
@@ -124,16 +143,22 @@ export function buildStatusLegend(body: HTMLElement): void {
     section.append(title);
     for (const entry of group.entries) {
       const row = document.createElement("div");
-      row.className = "agent status-legend-row";
+      row.className = `agent status-legend-row${entry.unread ? " unread" : ""}`;
       const mark = document.createElement("span");
       mark.className = "status-legend-mark";
-      if (entry.badge) mark.innerHTML = entry.mark;
+      if (entry.badge) mark.innerHTML = entry.badge;
       else {
+        const key = entry.state ?? "idle";
         const state = document.createElement("span");
-        state.className = `agent-state ${entry.mark}`;
+        state.className = `agent-state ${key}${entry.held ? " held" : ""}${entry.unread ? " unread" : ""}`;
         const inner = document.createElement("span");
         inner.className = "state-mark";
-        if (entry.mark === "needs-input") inner.innerHTML = NEEDS_INPUT_ICON;
+        inner.innerHTML = statusMarkSvg(key);
+        if (entry.unread && STATUS_RING_STATES.has(key)) {
+          const dot = document.createElement("span");
+          dot.className = "state-dot";
+          inner.append(dot);
+        }
         state.append(inner);
         mark.append(state);
       }

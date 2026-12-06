@@ -24,10 +24,11 @@ import {
 import { $, listEl, titleEl, inputEl } from "./dom.js";
 import {
   MESSAGE_ICON,
-  NEEDS_INPUT_ICON,
   NEW_ICON,
   SAFETY_OFF_ICON,
+  STATUS_RING_STATES,
   TAKEN_OVER_ICON,
+  statusMarkSvg,
 } from "./icons.js";
 import { relTime, kidsBadge } from "./util.js";
 import { isTakenOver } from "./active-agents.js";
@@ -405,8 +406,10 @@ function rowT(
           role="img"
           aria-label="Draft agent"
           title="Draft agent"
-          ><span class="state-mark" aria-hidden="true"></span
-        ></span>
+          ><span class="state-mark" aria-hidden="true"
+            >${unsafeHTML(statusMarkSvg("draft"))}</span
+          ></span
+        >
         <span class="title">New agent</span>
       </div>
     </div>`;
@@ -419,18 +422,28 @@ function rowT(
     takenOver,
     state.pendingStops[n.id] === true,
   );
-  const needsInput = Boolean(n.unread && agentState.key === "idle");
-  const stateKey = needsInput ? "needs-input" : agentState.key;
-  const stateDescription = needsInput
-    ? "Finished a turn you have not looked at yet"
+  const ownShells =
+    (n.agent?.background_shells ?? 0) + (n.agent?.monitor_shells ?? 0) > 0;
+  const childWaiting =
+    agentState.key === "waiting" && !ownShells && n.children > 0;
+  const stateKey = childWaiting ? "waiting-child" : agentState.key;
+  const isUnread = Boolean(n.unread);
+  const baseDescription = childWaiting
+    ? takenOver
+      ? "Subagent waiting on background work, taken over by the operator"
+      : "Subagent waiting on background work"
     : agentState.description;
-  // Invariant: Taken-over state colors the primary mark orange for idle and
-  // live-turn states; keep the independent tag only for other states.
-  const showTakeoverTag =
-    takenOver &&
-    !["taken-over", "running", "working", "waiting"].includes(stateKey);
+  const stateDescription = isUnread
+    ? stateKey === "idle"
+      ? "Finished a turn you have not looked at yet"
+      : `${baseDescription} · Unread`
+    : baseDescription;
+  // Invariant: Taken-over state colors all non-error status marks orange; keep
+  // the independent tag only when error owns the mark color.
+  const showTakeoverTag = takenOver && stateKey === "error";
   const cls =
     "agent" +
+    (isUnread ? " unread" : "") +
     (n.id === state.selectedId ? " selected" : "") +
     (!open && n.id === state.cursorId ? " cursor" : "") +
     (!open && deleteArmed && n.id === state.cursorId ? " armed" : "");
@@ -470,14 +483,16 @@ function rowT(
   >
     <div class="row1">
       <span
-        class="agent-state ${stateKey}${takenOver ? " held" : ""}"
+        class="agent-state ${stateKey}${takenOver ? " held" : ""}${isUnread ? " unread" : ""}"
         role="img"
         aria-label=${stateDescription}
         title=${stateDescription}
       >
         <span class="state-mark" aria-hidden="true"
-          >${
-            stateKey === "needs-input" ? unsafeHTML(NEEDS_INPUT_ICON) : nothing
+          >${unsafeHTML(statusMarkSvg(stateKey))}${
+            isUnread && STATUS_RING_STATES.has(stateKey)
+              ? html`<span class="state-dot"></span>`
+              : nothing
           }</span
         >
       </span>

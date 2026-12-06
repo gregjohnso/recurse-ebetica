@@ -62,7 +62,7 @@
   #agent-list .agent.cursor:not(.armed, .drop-ok, .drop-bad, .drag-source) { border-color: var(--row-cursor); }
   #sidebar #brand { padding: var(--space-3) var(--space-5); gap: var(--space-3); }
   #brand, .backend-heading strong { font-size: 0.9375rem; }
-  #agent-list .agent .agent-state { width: 12px; min-width: 12px; height: 12px; }
+  #agent-list .agent .agent-state { width: 14px; min-width: 14px; height: 14px; }
   #agent-list .agent .kids { padding-block: 0; }
 }
 /* One value moves both tray and contents, so they cannot overlap while settling. */
@@ -123,57 +123,37 @@
 .agent .agent-state { width: 14px; min-width: 14px; height: 14px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--muted); }
-.agent .state-mark { width: 10px; height: 10px; flex: none; border-radius: 50%;
-  border: 1px solid currentColor; background: currentColor; }
-.agent .agent-state.running, .agent .agent-state.working {
+.agent .state-mark { position: relative; width: 14px; height: 14px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; background: none; }
+.agent .state-mark svg { width: 100%; height: 100%; display: block; }
+.agent .state-dot { position: absolute; width: 4.5px; height: 4.5px;
+  border-radius: 50%; background: currentColor; pointer-events: none; }
+/* Activity + control colors: emerald green for agent activity/waiting,
+   muted gray for read idle (brightens when unread), warm orange when taken
+   over across all non-error states, amber for stopped/stopping, red for error. */
+.agent .agent-state:is(.running, .working, .waiting, .waiting-child) {
   color: var(--running-strong); }
-.agent .agent-state.running .state-mark, .agent .agent-state.working .state-mark {
-  background: transparent; border-width: 2px; border-top-color: transparent;
-  animation: state-spin 1.14s linear infinite; will-change: transform; }
-.agent .agent-state.working .state-mark { border-width: 1px; opacity: .75; }
-/* Needs input: a finished turn the operator has not seen, a yellow
-   asterisk (NEEDS_INPUT_ICON). */
-.agent .agent-state.needs-input { color: var(--warn); }
-.agent .agent-state.needs-input .state-mark { display: inline-flex;
-  width: 10px; height: 10px; border: 0; background: none; }
-.agent .agent-state.needs-input .state-mark svg { width: 100%; height: 100%; }
-/* Waiting: the agent's own turn settled but background work continues —
-   a hollow green ring with a centered dot, deliberately static while the
-   live-turn states spin, so a parked branch never reads as active. */
-.agent .agent-state.waiting { color: var(--running-strong); }
-.agent .agent-state.waiting .state-mark { background:
-  radial-gradient(circle, currentColor 1.5px, transparent 1.7px);
-  border-width: 1.5px; }
-.agent .agent-state.idle .state-mark { width: 8px; height: 8px;
-  border-width: 1.5px; background: transparent; }
-/* Taken over: the operator holds this agent. Its marks are the usual ones
-   (idle ring, spinner, waiting ring) in orange instead of green. */
-.agent .agent-state.taken-over .state-mark { width: 8px; height: 8px;
-  border-width: 1.5px; background: transparent; }
-.agent .agent-state.held:is(.taken-over, .running, .working, .waiting) {
+.agent .agent-state.idle { color: var(--text-faint); }
+.agent .agent-state.idle.unread { color: var(--text); }
+.agent .agent-state:is(.interrupting, .stopping, .interrupted) { color: var(--warn); }
+.agent .agent-state.held:not(.error) {
   color: color-mix(in oklch, var(--warn) 65%, var(--danger)); }
-.agent .agent-state.interrupting, .agent .agent-state.stopping { color: var(--warn); }
-.agent .agent-state.interrupting .state-mark,
-.agent .agent-state.stopping .state-mark { border-radius: 1px; } /* radius-check: allow a status mark */
-.agent .agent-state.interrupted { color: var(--warn); }
-.agent .agent-state.interrupted .state-mark { background: transparent; border-width: 2px; }
 .agent .agent-state.error { color: var(--danger); }
-.agent .agent-state.error .state-mark { border-radius: 1px; transform: rotate(45deg); } /* radius-check: allow a status mark */
-.agent .agent-state.unknown .state-mark { background: transparent; border-style: dotted; }
-.agent .agent-state.draft .state-mark { background: transparent; border-style: dashed; }
+.agent .agent-state:is(.running, .working) .state-mark svg {
+  animation: state-spin 1.14s linear infinite; will-change: transform; }
+.agent .agent-state:is(.waiting, .waiting-child, .interrupting, .stopping, .deleting) .state-mark svg {
+  animation: state-pulse 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .agent .agent-state.running .state-mark,
-  .agent .agent-state.working .state-mark { animation: none; }
+  .agent .agent-state .state-mark svg { animation: none; }
 }
 @media (forced-colors: active) {
-  .agent .agent-state.running .state-mark,
-  .agent .agent-state.working .state-mark { animation: none; }
-  /* Gradients flatten in forced colors: keep the waiting dot painted so
-     waiting never collapses into working. */
-  .agent .agent-state.waiting .state-mark { forced-color-adjust: none; }
+  .agent .agent-state .state-mark svg { animation: none; }
 }
-.agent .title { flex: 1; min-width: 0; font-size: 0.84375rem; font-weight: 600;
+.agent .title { flex: 1; min-width: 0; font-size: 0.84375rem; font-weight: 400;
+  color: color-mix(in srgb, var(--text) 82%, var(--muted));
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent:is(.unread, .selected) .title { font-weight: 600; color: var(--text); }
 /* inline rename: the title turns into this field in place (F2 or long-press) */
 .agent .rename-input { flex: 1; min-width: 0; font-family: inherit;
   font-size: 0.84375rem; font-weight: 600; color: var(--text);
