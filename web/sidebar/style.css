@@ -306,6 +306,9 @@
     background: var(--row-hover); color: var(--text); }
 }
 #agent-list-foot .settings-label { display: none; }
+@media (max-width: 700px) {
+  #agent-list-foot { display: none; }
+}
 @media (min-width: 701px) {
   #sidebar:not(.desktop-hidden) ~ :is(#main, #panes, #pane-rail) #new-top { display: none; }
 }
