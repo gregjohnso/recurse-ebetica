@@ -548,13 +548,7 @@ for (const event of ["touchend", "touchcancel"])
     passive: true,
   });
 
-for (const event of [
-  "pointerdown",
-  "touchmove",
-  "wheel",
-  "keydown",
-  "recurse:reader-scroll",
-])
+for (const event of ["touchmove", "wheel", "recurse:reader-scroll"])
   scrollEl.addEventListener(
     event,
     () => {
@@ -564,6 +558,28 @@ for (const event of [
     },
     { passive: true },
   );
+scrollEl.addEventListener(
+  "pointerdown",
+  (event) => {
+    // Only dragging the scrollbar track/thumb is a reader scroll; clicking
+    // links, focusing the chat tab, or selecting text must not break holds.
+    const rect = scrollEl.getBoundingClientRect();
+    if (event.clientX < rect.left + scrollEl.clientWidth) return;
+    modelStep("ViewportHolds", "ReaderScroll", "thread");
+    releaseBottomFollow();
+  },
+  { passive: true },
+);
+scrollEl.addEventListener(
+  "keydown",
+  (event) => {
+    if (!/^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key))
+      return;
+    modelStep("ViewportHolds", "ReaderScroll", "thread");
+    releaseBottomFollow();
+  },
+  { passive: true },
+);
 scrollEl.addEventListener(
   "scroll",
   () => {

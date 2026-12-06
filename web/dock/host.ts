@@ -117,15 +117,22 @@ export function loadDockStyles(): Promise<void> {
     link.id = "dockview-css";
     link.rel = "stylesheet";
     const version = document.body.dataset.version;
+    let triedFallback = !version;
     link.href = version
       ? `/static/dockview.css?v=${encodeURIComponent(version)}`
       : "/static/dockview.css";
     link.onload = () => resolve();
     link.onerror = () => {
+      if (!triedFallback) {
+        triedFallback = true;
+        link.href = "/static/dockview.css";
+        return;
+      }
       link.remove();
       reject(new Error("Window styles could not load"));
     };
     if (!existing) document.head.append(link);
+    if (link.sheet) resolve();
   });
 }
 

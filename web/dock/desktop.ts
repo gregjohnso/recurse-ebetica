@@ -20,11 +20,23 @@ const CHAT_PANEL = { id: "chat", title: "Chat", icon: MESSAGE_ICON };
 /** Most closed windows whose place is remembered, newest kept. */
 const MAX_PLACES = 64;
 
-const loadHost = (): Promise<HostModule> =>
-  import("./host.js").then(async (module) => {
-    await module.loadDockStyles();
-    return module;
-  });
+const loadHost = async (): Promise<HostModule> => {
+  const delays = [350, 900];
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      const module = await import("./host.js");
+      await module.loadDockStyles();
+      return module;
+    } catch (error) {
+      lastError = error;
+      const delay = delays[attempt];
+      if (delay !== undefined)
+        await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError;
+};
 
 export class DesktopDock {
   private host: DockHost | null = null;
