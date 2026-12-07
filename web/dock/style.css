@@ -226,10 +226,10 @@ body #panes.docked.on {
   box-sizing: border-box;
   border: 0;
   padding: 0;
-  min-width: 0;
+  min-width: 64px;
   max-width: 220px;
   overflow: hidden;
-  flex-shrink: 0;
+  flex: 0 1 auto;
   font-weight: 400;
   border-radius: var(--radius-md);
   corner-shape: var(--corner-shape);
@@ -255,7 +255,7 @@ body:has(#sidebar:focus-within)
   gap: var(--space-2);
   min-width: 0;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: 0 calc(var(--space-4) - var(--space-1)) 0
     calc(var(--space-3) - var(--space-1));
 }
@@ -273,21 +273,6 @@ body:has(#sidebar:focus-within)
   white-space: nowrap;
   line-height: 1;
   padding: 0;
-  margin: 0;
-}
-/* Squeezed strips show inactive tabs as their icon plus room for the close
-   button, which appears on hover. The icon side is wider so the tab's centre
-   stays on the icon: clicking a squeezed tab shows it rather than closing it. */
-#dock .dock-compact .dv-inactive-tab .dv-default-tab-content {
-  display: none;
-}
-#dock .dock-compact .dv-inactive-tab .dv-default-tab {
-  gap: 0;
-  padding: 0 calc(var(--space-1) / 2) 0 calc(var(--space-1) * 1.5);
-}
-#dock .dock-compact .dv-inactive-tab .dv-default-tab-action {
-  width: 16px;
-  height: 16px;
   margin: 0;
 }
 #dock .dv-tab.dock-new :is(.dv-default-tab-content, .dock-tab-icon) {

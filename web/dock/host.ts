@@ -176,10 +176,8 @@ export function createDockHost(
       const strip =
         group.element.querySelector<HTMLElement>(".dv-tabs-container");
       if (!strip) continue;
-      strip.classList.remove("dock-compact");
       const width = strip.clientWidth;
       const extent = strip.scrollWidth;
-      strip.classList.toggle("dock-compact", extent > width);
       const active = strip.querySelector<HTMLElement>(".dv-active-tab");
       if (!active) continue;
       const prior = tabLayouts.get(strip);
