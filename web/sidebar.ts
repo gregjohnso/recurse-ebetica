@@ -46,7 +46,7 @@ import {
 } from "./conversation/fetch.js";
 import { renderEmptyAgentList } from "./conversation/chrome.js";
 import { beginShowingConversation } from "./show-timing.js";
-import { beginPaneVisit, syncPanes } from "./panes.js";
+import { beginPaneVisit, openPane, syncPanes } from "./panes.js";
 import { openArtifactLink } from "./artifacts/pane.js";
 import { guardLeaveComments } from "./comments.js";
 import {
@@ -450,7 +450,13 @@ function rowT(
     (!open && deleteArmed && n.id === state.cursorId ? " armed" : "");
   const onClick = () => {
     if (rowTouch.takeTap()) return;
-    if (n.id !== state.selectedId && !guardLeaveComments(onClick)) return;
+    if (n.id === state.selectedId) {
+      state.cursorId = n.id;
+      if (phoneListEntry()) selectAgent(n.id);
+      else openPane("chat");
+      return;
+    }
+    if (!guardLeaveComments(onClick)) return;
     state.cursorId = n.id;
     selectAgent(n.id);
   };

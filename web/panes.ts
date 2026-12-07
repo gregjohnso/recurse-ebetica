@@ -566,6 +566,7 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
       return false;
     if (isMobile())
       for (const paneId of Array.from(open)) closePane(paneId, true);
+    if (fullId) toggleFull(fullId);
     desktopDock.showChat(true);
     scrollEl.tabIndex = -1;
     desktopDock.focusControl("chat", scrollEl);

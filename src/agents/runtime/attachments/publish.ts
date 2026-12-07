@@ -496,8 +496,15 @@ function stageRequest(source: string, name?: string | null): [string, string] {
     throw new AttachmentError("attachment parameters are invalid");
   return [displayName(name ?? basename(source)), intent];
 }
-/** The source's first bytes when it is a regular file, for inline images. */
-async function sourcePrefix(source: string): Promise<Uint8Array> {
+/** Inspect the source file; keeps its handle open only when snapshotting an inline image. */
+async function inspectSource(
+  source: string,
+  maxBytes: number,
+): Promise<{
+  prefix: Uint8Array;
+  inlineType: string | null;
+  handle: FileHandle | null;
+}> {
   let fd: FileHandle;
   try {
     fd = await open(source, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
@@ -514,13 +521,21 @@ async function sourcePrefix(source: string): Promise<Uint8Array> {
     throw new AttachmentError(`cannot open ${source}: ${reason}`);
   }
   try {
-    if (!(await fd.stat()).isFile())
+    const info = await fd.stat();
+    if (!info.isFile())
       throw new AttachmentError("source must be a regular file");
     const prefix = new Uint8Array(16);
     const { bytesRead } = await fd.read(prefix, 0, prefix.length, 0);
-    return prefix.subarray(0, bytesRead);
-  } finally {
+    const head = prefix.subarray(0, bytesRead);
+    const inlineType = inlineRasterMediaType(head);
+    if (inlineType && info.size > 0 && info.size <= maxBytes) {
+      return { prefix: head, inlineType, handle: fd };
+    }
     await fd.close();
+    return { prefix: head, inlineType, handle: null };
+  } catch (error) {
+    await fd.close().catch(() => {});
+    throw error;
   }
 }
 /** Refuse a publication over the per-minute limit, counted from manifests. */
@@ -543,10 +558,9 @@ function admitPublishRate(
       `publish limit reached: at most ${limit} files per minute per conversation; try again in a minute`,
     );
 }
-// Records the source's absolute path; nothing is copied, so the file is
-// shown live and moving or deleting it breaks the link. Replays return the
-// committed record. Multi-file calls match source intent too, so each
-// path/name pair is admitted once per call.
+// Snapshots inline raster images into immutable attachment blobs so overwriting
+// an image on disk never mutates earlier chat turns; non-image files record
+// their live path without copying. Replays return the committed record.
 export async function registerFile(
   collection: string,
   owner: string,
@@ -566,37 +580,87 @@ export async function registerFile(
   const { limits = PUBLICATION_LIMITS, now, ids = defaultId } = options;
   const [display, sourceIntent] = stageRequest(source, options.name);
   const path = resolve(workdir, source);
-  const prefix = await sourcePrefix(path);
-  return await withLockedCollection(collection, async (fd) => {
-    const manifests = await cleanupDebris(fd, owner);
-    const old = manifests.find(
-      (manifest) =>
-        manifest.run_id === runId &&
-        manifest.tool_call_id === toolCallId &&
-        (!options.manyPerCall || manifest.intent_sha256 === sourceIntent),
-    );
-    if (old) return publicMetadata(old);
-    const created = now ?? Date.now() / 1000;
-    admitPublishRate(manifests, limits, created);
-    const id = ids();
-    const manifest: Manifest = {
-      version: VERSION,
-      id,
-      owner,
-      name: display,
-      media_type: mediaType(display),
-      inline_media_type: inlineRasterMediaType(prefix),
-      created_at: created,
-      source: SOURCE_PUBLICATION,
-      path,
-      intent_sha256: sourceIntent,
-      run_id: runId,
-      tool_call_id: toolCallId,
-      published: true,
-    };
-    if (!livePublication(manifest))
-      throw new AttachmentError(`cannot publish ${source}: unsupported path`);
-    await writeManifestJson(fd, manifestName(id), manifest, ids);
-    return publicMetadata(manifest);
-  });
+  const inspected = await inspectSource(path, limits.maxFileBytes);
+  try {
+    return await withLockedCollection(collection, async (fd) => {
+      const manifests = await cleanupDebris(fd, owner);
+      const old = manifests.find(
+        (manifest) =>
+          manifest.run_id === runId &&
+          manifest.tool_call_id === toolCallId &&
+          (!options.manyPerCall || manifest.intent_sha256 === sourceIntent),
+      );
+      if (old) return publicMetadata(old);
+      const created = now ?? Date.now() / 1000;
+      admitPublishRate(manifests, limits, created);
+      const id = ids();
+      if (inspected.handle && inspected.inlineType) {
+        const src = inspected.handle;
+        let position = 0;
+        const buffer = new Uint8Array(64 * 1024);
+        const staged = await writeTmpBlob(
+          fd,
+          id,
+          async () => {
+            const { bytesRead } = await src.read(
+              buffer,
+              0,
+              buffer.length,
+              position,
+            );
+            position += bytesRead;
+            return buffer.subarray(0, bytesRead);
+          },
+          limits.maxFileBytes,
+          ids,
+        );
+        let tmp = staged.tmp;
+        try {
+          await renameAt(fd.fd, tmp, fd.fd, blobName(id));
+          tmp = "";
+          const manifest: Manifest = {
+            ...baseManifest(
+              id,
+              owner,
+              display,
+              staged.size,
+              staged.sha256,
+              staged.prefix,
+              SOURCE_PUBLICATION,
+              created,
+            ),
+            intent_sha256: sourceIntent,
+            run_id: runId,
+            tool_call_id: toolCallId,
+            published: true,
+          };
+          await writeManifestJson(fd, manifestName(id), manifest, ids);
+          return publicMetadata(manifest);
+        } finally {
+          if (tmp) await unlinkAt(fd.fd, tmp).catch(() => {});
+        }
+      }
+      const manifest: Manifest = {
+        version: VERSION,
+        id,
+        owner,
+        name: display,
+        media_type: mediaType(display),
+        inline_media_type: inspected.inlineType,
+        created_at: created,
+        source: SOURCE_PUBLICATION,
+        path,
+        intent_sha256: sourceIntent,
+        run_id: runId,
+        tool_call_id: toolCallId,
+        published: true,
+      };
+      if (!livePublication(manifest))
+        throw new AttachmentError(`cannot publish ${source}: unsupported path`);
+      await writeManifestJson(fd, manifestName(id), manifest, ids);
+      return publicMetadata(manifest);
+    });
+  } finally {
+    await inspected.handle?.close().catch(() => {});
+  }
 }

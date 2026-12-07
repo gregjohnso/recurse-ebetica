@@ -41,7 +41,12 @@ import {
 } from "../files/index.js";
 import { drawOn } from "../image-preview/index.js";
 import type { SessionFile } from "../files/model.js";
-import { BACK_ICON, FILE_DOWNLOAD_ICON, PEN_ICON } from "../icons.js";
+import {
+  BACK_ICON,
+  FILE_DOWNLOAD_ICON,
+  PEN_ICON,
+  REFRESH_ICON,
+} from "../icons.js";
 import { askToConfirm } from "../confirm-dialog.js";
 import type { PaneCacheDef, PaneNavigation } from "../types.js";
 import type { ExplorerPreview } from "../../src/web/explorer_io.js";
@@ -63,6 +68,7 @@ export interface Viewer {
   formattedPreview: boolean;
   formattedLoading?: "open" | "switch";
   htmlFrameFailed?: boolean;
+  refreshNonce: number;
   markdownRender?: AbortController;
   tabSeed?: ExplorerPreview;
   previewError: string;
@@ -185,6 +191,18 @@ export async function openFile(view: Viewer, path: string): Promise<void> {
         error instanceof Error ? error.message : "Could not open file.";
   } finally {
     if (!controller.signal.aborted) view.repaint();
+  }
+}
+
+async function refreshFile(view: Viewer): Promise<void> {
+  if (!view.file || view.previewLoading) return;
+  const keepPreview = view.formattedPreview;
+  view.refreshNonce += 1;
+  view.markdownRender?.abort();
+  await loadFile(view, view.file);
+  if (!view.disposed && previewFormat(view.file) && !view.editing) {
+    view.formattedPreview = keepPreview;
+    view.repaint();
   }
 }
 
@@ -510,8 +528,11 @@ function binaryFile(view: Viewer): SessionFile | null {
             : null;
   if (!kind) return null;
   const path = absolutePath(item.root, item.path);
+  const version = view.refreshNonce
+    ? `${item.version}-${view.refreshNonce}`
+    : item.version;
   return {
-    key: `${path}\n${item.version}`,
+    key: `${path}\n${version}`,
     storage: "path",
     name,
     size: item.size,
@@ -519,20 +540,20 @@ function binaryFile(view: Viewer): SessionFile | null {
     preview: kind,
     references: 1,
     sources: [],
-    download_url: endpoint(view.cid, "/raw", { path, v: item.version }),
+    download_url: endpoint(view.cid, "/raw", { path, v: version }),
     ...(kind === "audio" || kind === "video"
       ? {
           media_url: endpoint(view.cid, "/raw", {
             path,
             media: "1",
-            v: item.version,
+            v: version,
           }),
         }
       : {}),
     ...(kind === "image"
       ? {
           image_url: backendFor(view.cid).url(
-            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path, v: item.version })}`,
+            `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path, v: version })}`,
           ),
         }
       : {}),
@@ -652,14 +673,24 @@ function preview(view: Viewer): TemplateResult {
         : nothing}
       ${item?.kind === "missing" || view.editing
         ? nothing
-        : html`<a
-            class="explorer-download"
-            href=${endpoint(view.cid, "/raw", { path: filePath(view) })}
-            download
-            aria-label="Download file"
-            title="Download file"
-            >${unsafeHTML(FILE_DOWNLOAD_ICON)}</a
-          >`}
+        : html`<button
+              class="icon-btn explorer-refresh"
+              type="button"
+              aria-label="Refresh file"
+              title="Refresh file"
+              ?disabled=${view.previewLoading}
+              @click=${() => void refreshFile(view)}
+            >
+              ${unsafeHTML(REFRESH_ICON)}
+            </button>
+            <a
+              class="explorer-download"
+              href=${endpoint(view.cid, "/raw", { path: filePath(view) })}
+              download
+              aria-label="Download file"
+              title="Download file"
+              >${unsafeHTML(FILE_DOWNLOAD_ICON)}</a
+            >`}
     </div>
     ${modes && (item.size > MAX_PREVIEW || view.htmlFrameFailed)
       ? html`<p class="html-file-note" role="status">
@@ -875,8 +906,14 @@ function syncMarkdownPreview(view: Viewer): void {
     signal: controller.signal,
     documentPath: docPath,
     resolveRelative: (relPath, isImage) => {
-      if (isImage || !relPath) return null;
+      if (!relPath) return null;
       const target = resolveMarkdownRelativePath(docPath, relPath);
+      if (isImage) {
+        if (!view.refreshNonce) return null;
+        return backendFor(view.cid).url(
+          `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path: target, thumbnail: "1", v: String(view.refreshNonce) })}`,
+        );
+      }
       return endpoint(view.cid, "/raw", {
         path: relPath.endsWith("/") ? `${target}/README.md` : target,
       });
@@ -1059,6 +1096,7 @@ export function viewerFor(
     notice: "",
     previewText: "",
     formattedPreview: false,
+    refreshNonce: 0,
     previewError: "",
     previewLoading: false,
     editing: false,

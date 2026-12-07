@@ -305,6 +305,7 @@
 }
 .explorer-filebar .explorer-back,
 .explorer-draw,
+.explorer-refresh,
 .explorer-download {
   flex: none;
   width: 26px;
@@ -315,7 +316,12 @@
 }
 @media (hover: hover) {
   .explorer-filebar
-    :is(.explorer-back, .explorer-draw, .explorer-download):hover {
+    :is(
+      .explorer-back,
+      .explorer-draw,
+      .explorer-refresh,
+      .explorer-download
+    ):hover {
     background: var(--row-hover);
     color: var(--text);
   }
@@ -588,6 +594,7 @@
   }
   .explorer-filebar .explorer-back,
   .explorer-draw,
+  .explorer-refresh,
   .explorer-download {
     width: 44px;
     height: 44px;
