@@ -229,6 +229,7 @@
   /* Phones have a full-screen agent list below one conversation entry. */
   #sidebar #brand { min-height: calc(44px + env(safe-area-inset-top));
     box-sizing: border-box; padding: env(safe-area-inset-top) var(--space-3) 0; }
+  #sidebar #brand > img { display: none; }
   #brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #agent-list-actions { display: flex; flex: none; margin-left: auto; }
   #agent-list .agent { min-height: 34px; }
