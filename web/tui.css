@@ -292,6 +292,7 @@ html[data-tui] #dock .dv-tab {
   padding: 0;
   height: 28px;
 }
+html[data-tui] #dock :not(.dock-compact) > .dv-tab .dv-default-tab,
 html[data-tui] #dock .dv-default-tab {
   padding: 0 var(--space-3);
   gap: var(--space-2);
@@ -300,8 +301,11 @@ html[data-tui] #dock .dock-tab-icon,
 html[data-tui] #dock .dv-tab svg {
   display: none;
 }
+html[data-tui] #dock :not(.dock-compact) > .dv-tab .dv-default-tab-action,
 html[data-tui] #dock .dv-default-tab-action {
   position: static;
+  left: auto;
+  top: auto;
   transform: none;
   margin-left: var(--space-1);
   width: 14px;
@@ -311,10 +315,16 @@ html[data-tui] #dock .dv-default-tab-action {
   align-items: center;
   justify-content: center;
   line-height: 1;
+  opacity: 0.55;
+}
+html[data-tui] #dock .dv-tab:is(:hover, :focus-within) .dv-default-tab-action {
+  opacity: 1;
 }
 html[data-tui] #dock .dv-default-tab-action::before {
   content: "×";
   position: static;
+  left: auto;
+  top: auto;
   width: auto;
   height: auto;
   background: none;
