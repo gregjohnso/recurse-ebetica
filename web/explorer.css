@@ -479,7 +479,7 @@
   pointer-events: none;
   background: var(--bg);
   color: var(--text);
-  scrollbar-width: none;
+  scrollbar-color: transparent transparent;
 }
 .explorer-editor-highlight.explorer-editor-highlight code,
 .explorer-editor-highlight.explorer-editor-highlight code * {
@@ -488,9 +488,6 @@
   font-style: normal;
   letter-spacing: inherit;
   line-height: inherit;
-}
-.explorer-editor-highlight::-webkit-scrollbar {
-  display: none;
 }
 .explorer-editor {
   position: relative;
