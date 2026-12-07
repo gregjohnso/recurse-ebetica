@@ -267,9 +267,11 @@
   .agent:has(.kids) .time { min-width: 3ch; }
 }
 
-#agent-list-foot { flex: none; display: flex; align-items: center; gap: var(--space-2);
-  padding: var(--space-2) var(--content-inset); border-top: 0; }
+#agent-list-foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-2) 0 var(--space-2) var(--content-inset); border-top: 0; }
 #agent-list-foot:not(:has(> button)) { display: none; }
+#agent-list-foot > #settings-btn { order: -1; }
+#agent-list-foot > #new-side { margin-inline-start: auto; }
 #agent-list-foot > :is(#new-side, #settings-btn) {
   box-sizing: border-box; flex: none; width: 38px; height: 38px; min-width: 0; min-height: 0;
   margin: 0; padding: 0; border: 1px solid transparent;
