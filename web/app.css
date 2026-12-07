@@ -1191,15 +1191,15 @@ body:has(#update-status.on) #settings-btn .settings-icon::after { content: ""; p
 .settings-section .row.effort > .hint[hidden] { display: none; }
 .settings-section .efforts .settings-row-value { color: var(--text); }
 .settings-section .efforts-intro { margin: 0 var(--space-5) var(--space-3); }
-/* The composer's model picker replaces the effort-level editor; only safety review stays. */
-.settings-section :is(.efforts-intro, .efforts > .row.effort) { display: none; }
+/* Show only the default model + thinking row and safety review; other ladder rows stay hidden. */
+.settings-section :is(.efforts-intro, .efforts > .row.effort:not(.effort-default)) { display: none; }
 .settings-section .efforts + .msg:not(:empty) { margin: var(--space-3) var(--space-4) 0; }
 .efforts ~ .model-list-update { margin-top: var(--space-3); }
 .settings-section .efforts-failed[hidden] { display: none; }
 .efforts .settings-row:has(> .model-route), .effort-model > .settings-row {
   display: grid; grid-template-columns: max-content fit-content(7.5rem) minmax(0, 1fr) auto;
   column-gap: var(--space-3); }
-.efforts .effort-model > .settings-row { grid-template-columns: 3.25rem 7.5rem minmax(0, 1fr) auto; }
+.efforts .effort-model > .settings-row { grid-template-columns: max-content fit-content(7.5rem) minmax(0, 1fr) auto; }
 .efforts .settings-row:has(> .model-route) > .settings-row-value,
 .effort-model > .settings-row > .settings-row-value {
   grid-area: 1 / 3; max-width: none; text-align: start; white-space: normal; overflow-wrap: anywhere; }
