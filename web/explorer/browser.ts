@@ -581,13 +581,42 @@ export const browserCache: PaneCacheDef = {
   },
 };
 
+const knownRoots = new Map<string, string>();
+
+function reloadForRoot(view: Browser, root: string): void {
+  if (!root || view.viewer.disposed || !view.root || view.root === root) return;
+  clearTimeout(view.timer);
+  view.search?.abort();
+  view.folders.forEach((item) => item.controller?.abort());
+  view.folders.clear();
+  view.root = root;
+  view.shown = "";
+  view.results = [];
+  view.active = 0;
+  view.searchError = "";
+  void loadFolder(view, folder(view, ""));
+  if (view.query.trim()) setQuery(view, view.query);
+}
+
+window.addEventListener("recurse:cwd-changed", (event) => {
+  const detail = (event as CustomEvent<{ cid?: string; root?: string }>).detail;
+  if (!detail?.cid || !detail.root) return;
+  knownRoots.set(detail.cid, detail.root);
+  const body = paneBody();
+  const view = body && browsers.get(body);
+  if (view && view.cid === detail.cid) reloadForRoot(view, detail.root);
+});
+
 export function renderBrowser(
   element: HTMLElement,
-  { agentId: cid }: PaneContext,
+  { agentId: cid, node }: PaneContext,
 ): void {
   const prior = browsers.get(element);
   if (prior && prior.cid === cid && !prior.viewer.disposed) {
-    paint(prior);
+    const latest = knownRoots.get(cid) || node?.cwd || "";
+    if (latest && prior.root && latest !== prior.root)
+      reloadForRoot(prior, latest);
+    else paint(prior);
     return;
   }
   if (prior) stopBrowser(prior);
@@ -612,6 +641,16 @@ export function renderBrowser(
   };
   browsers.set(element, view);
   void loadFolder(view, folder(view, ""));
+}
+
+export function refreshBrowser(
+  element: HTMLElement,
+  { agentId: cid, node }: PaneContext,
+): void {
+  const view = browsers.get(element);
+  if (!view || view.cid !== cid || view.viewer.disposed) return;
+  const latest = knownRoots.get(cid) || node?.cwd || "";
+  if (latest && view.root && latest !== view.root) reloadForRoot(view, latest);
 }
 
 export function leaveBrowser(element: HTMLElement): void {
