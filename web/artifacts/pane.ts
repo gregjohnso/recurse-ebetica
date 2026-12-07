@@ -76,6 +76,7 @@ import {
   pendingTotal,
   pendingFor,
   currentCommentKey,
+  saveOpenSelectionDraft,
   unmarkAll,
 } from "./selection-comments.js";
 
@@ -1123,6 +1124,7 @@ function retarget(pane: ArtifactEl, agentId: string): boolean {
 
 registerCommentSource({
   count: pendingTotal,
+  save: saveOpenSelectionDraft,
   discard: () => {
     cancelSelectionComment();
     dropAllComments();

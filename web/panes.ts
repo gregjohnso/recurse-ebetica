@@ -108,13 +108,15 @@ installPaneChrome(panesEl);
 panesEl.addEventListener("comments-submitting", (event) => {
   const pane = paneForTarget(event.target);
   const id = pane?.dataset.pane;
-  // Invariant: Submitting Artifact comments never changes pane visibility or
-  // the saved window layout, including while delivery is still pending.
-  if (id === ARTIFACTS_PANE_ID) return;
-  // Invariant: Other persisted comments retain their existing close behaviour
-  // without discarding another pane's staged draft.
-  if (id && closePane(id, true, true, true) && fileTabs.has(id))
-    desktopDock.showChat();
+  if (isMobile()) {
+    if (id && id !== ARTIFACTS_PANE_ID) closePane(id, true, true, true);
+    return;
+  }
+  // Desktop: keep the README/file/artifact tab open and focus or open Chat.
+  if (fullId) toggleFull(fullId);
+  desktopDock.showChat(true);
+  scrollEl.tabIndex = -1;
+  desktopDock.focusControl("chat", scrollEl);
 });
 
 const mq = matchMedia("(max-width: 700px)");
@@ -130,8 +132,7 @@ const desktopDock = new DesktopDock(panesEl, {
   prepare: (ids) => fileTabs.prepare(ids),
   restore: (ids) => {
     const extra = [...open].filter((id) => !ids.includes(id));
-    if (extra.length && (selectionCommentOwner() || pendingCommentCount()))
-      return false;
+    if (extra.length && selectionCommentOwner()) return false;
     for (const id of extra) closePane(id);
     for (const id of ids) {
       open.add(id);

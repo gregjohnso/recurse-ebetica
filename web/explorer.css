@@ -244,10 +244,19 @@
   border-top: 1px solid var(--border);
   margin: var(--space-6) 0;
 }
+.explorer-markdown.artifact-doc .content .artifact-image-frame {
+  display: block;
+  margin: var(--space-5) auto;
+  border-radius: var(--radius-md);
+}
 .explorer-markdown.artifact-doc .content img {
   display: block;
   margin: var(--space-5) auto;
   border-radius: var(--radius-md);
+}
+.explorer-markdown.artifact-doc .content .artifact-image-frame img {
+  margin: 0;
+  border-radius: 0;
 }
 .explorer-markdown.artifact-doc .content img[data-path-image] {
   cursor: pointer;
