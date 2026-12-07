@@ -230,32 +230,22 @@ html[data-tui] #agent-list-foot {
   background: var(--bg);
   border-top: 0;
   border-bottom: 1px solid var(--border);
-  padding: var(--space-1) var(--space-4);
-  gap: var(--space-4);
+  padding: var(--space-1) var(--space-3);
+  gap: var(--space-2);
 }
-html[data-tui] #new-side svg,
-html[data-tui] #settings-btn svg,
 html[data-tui] #settings-btn span {
   display: none;
 }
 html[data-tui] #new-side,
 html[data-tui] #settings-btn {
-  width: auto;
-  height: auto;
+  width: 28px;
+  height: 28px;
   flex: none;
-  white-space: nowrap;
-  padding: var(--space-1) var(--space-2);
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 0.78125rem;
-}
-html[data-tui] #new-side::before {
-  content: "+ new";
-}
-html[data-tui] #settings-btn::before {
-  content: "· settings";
 }
 html[data-tui] #new-side:hover,
 html[data-tui] #settings-btn:hover {
@@ -572,43 +562,35 @@ html[data-tui] #model-trigger::after {
   color: var(--muted);
 }
 
-/* ---------- right rail: quiet lowercase terminal strip ---------- */
+/* ---------- right rail: minimalistic square icon strip ---------- */
 html[data-tui] #pane-rail {
-  width: 60px;
+  width: 44px;
   background: var(--bg);
   border-left: 1px solid var(--border);
-  padding: var(--space-2) 0;
+  padding: var(--space-1) 0;
   gap: var(--space-1);
-}
-html[data-tui] #pane-rail button svg {
-  display: none;
 }
 html[data-tui] #pane-rail .rail-btn,
 html[data-tui] #pane-rail > button {
   width: 100%;
-  height: 26px;
+  height: 36px;
   border: 0;
   border-left: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 0.71875rem;
-  padding: 0 var(--space-1);
-  gap: var(--space-1);
+  padding: 0;
+}
+html[data-tui] #pane-rail button svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
 }
 html[data-tui] #pane-rail .rail-btn .rail-count {
-  position: static;
-  min-width: 0;
-  height: auto;
-  padding: 0;
-  border: 0;
-  background: none;
-  box-shadow: none;
-  color: var(--muted);
-  font-size: 0.6875rem;
-}
-html[data-tui] #pane-rail .rail-btn.active .rail-count {
-  color: var(--accent);
+  border-radius: 0;
+  font-size: 0.625rem;
+  line-height: 1;
+  padding: 1px 3px;
 }
 html[data-tui] #pane-rail .rail-btn:hover,
 html[data-tui] #pane-rail > button:hover {
@@ -620,53 +602,46 @@ html[data-tui] #pane-rail .rail-btn.active {
   border-left-color: var(--accent);
   color: var(--accent);
 }
-html[data-tui] #takeover-btn::before {
-  content: "lock";
-}
-html[data-tui] #takeover-btn[aria-pressed="true"]::before {
-  content: "held";
+html[data-tui] #takeover-btn[aria-pressed="true"] {
   color: var(--warn);
 }
-html[data-tui] #share-link-btn::before {
-  content: "link";
-}
-html[data-tui] #chat-btn::before,
-html[data-tui] .rail-btn[data-pane="chat"]::before {
-  content: "chat";
-}
-html[data-tui] .rail-btn[data-pane="explorer"]::before {
-  content: "tree";
-}
-html[data-tui] .rail-btn[data-pane="diff"]::before {
-  content: "diff";
-}
-html[data-tui] .rail-btn[data-pane="files"]::before {
-  content: "file";
-}
-html[data-tui] .rail-btn[data-pane="report"]::before {
-  content: "art";
-}
-html[data-tui] .rail-btn[data-pane="side"]::before {
-  content: "side";
-}
-html[data-tui] #trash-btn::before {
-  content: "del";
+html[data-tui] #trash-btn:hover,
+html[data-tui] #trash-btn.armed {
   color: var(--danger);
 }
-html[data-tui] #status-bar .status-bar-mark {
+html[data-tui] #composer-card[data-turn-running] .status-bar-head::before {
+  content: "⠋";
+  width: 14px;
+  height: 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 0;
-  background: none;
-  animation: none;
-  width: 14px;
-  height: 14px;
+  color: var(--running-strong);
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1;
+  animation: tui-braille 1.25s steps(1, end) infinite;
+  will-change: auto;
 }
-html[data-tui] #status-bar .status-bar-mark::before {
+html[data-tui] #conv-status.running {
+  width: 14px;
+  height: 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: none;
+}
+html[data-tui] #conv-status.running::before {
   content: "⠋";
   color: var(--running-strong);
   font-size: 0.875rem;
+  font-weight: 700;
   line-height: 1;
   animation: tui-braille 1.25s steps(1, end) infinite;
 }

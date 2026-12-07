@@ -464,16 +464,30 @@
   padding: var(--space-5);
   border: 0;
   font: 0.78125rem/1.6 var(--font-mono);
+  font-weight: 400;
+  font-style: normal;
+  font-variant-ligatures: none;
+  letter-spacing: normal;
   tab-size: 4;
   white-space: pre-wrap;
+  word-break: normal;
   overflow-wrap: break-word;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .explorer-editor-highlight {
   pointer-events: none;
   background: var(--bg);
   color: var(--text);
   scrollbar-width: none;
+}
+.explorer-editor-highlight.explorer-editor-highlight code,
+.explorer-editor-highlight.explorer-editor-highlight code * {
+  font: inherit;
+  font-weight: 400;
+  font-style: normal;
+  letter-spacing: inherit;
+  line-height: inherit;
 }
 .explorer-editor-highlight::-webkit-scrollbar {
   display: none;
@@ -586,6 +600,7 @@
   .explorer-filebar .btn {
     min-height: 44px;
   }
+  .explorer-editor-highlight,
   .explorer-editor {
     font-size: 1rem;
   }
