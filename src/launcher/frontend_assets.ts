@@ -77,6 +77,15 @@ export async function copyFrontendAssets(
       "utf8",
     )) + (await readFile(join(webDir, "dock/style.css"), "utf8")),
   );
+  await writeFile(
+    join(outputDir, "terminal.css"),
+    (await readFile(
+      join(codeDir, "node_modules", "@xterm", "xterm", "css", "xterm.css"),
+      "utf8",
+    )) +
+      "\n" +
+      (await readFile(join(webDir, "terminal/style.css"), "utf8")),
+  );
   const katex = join(codeDir, "node_modules", "katex", "dist");
   await copyFile(join(katex, "katex.min.css"), join(outputDir, "katex.css"));
   await rm(join(outputDir, "fonts"), { recursive: true, force: true });

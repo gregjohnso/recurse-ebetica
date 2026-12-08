@@ -50,6 +50,7 @@ const OPTIONAL_VERSIONED_ASSETS = [
   "explorer.css",
   "diff.css",
   "source-preview.css",
+  "terminal.css",
 ] as const;
 const FRONTEND_REFRESH_MS = 1000;
 const CID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
