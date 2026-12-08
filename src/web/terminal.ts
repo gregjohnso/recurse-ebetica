@@ -148,6 +148,7 @@ export function registerTerminalRoutes(
     }
     env.TERM = "xterm-256color";
     env.COLORTERM = "truecolor";
+    env.CLICOLOR = "1";
 
     const spawned = Bun.spawn([shell, "-l"], {
       cwd: currentCwd,

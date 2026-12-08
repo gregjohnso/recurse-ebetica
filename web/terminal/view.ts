@@ -17,6 +17,22 @@ type ServerMessage =
     }
   | { type: "exit"; code: number };
 
+function isLightBg(bg: string): boolean {
+  const m = bg.match(/\d+/g);
+  if (m && m.length >= 3) {
+    const [r, g, b] = [Number(m[0]), Number(m[1]), Number(m[2])];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 140;
+  }
+  const hex = bg.match(/^#([0-9a-f]{6})$/i)?.[1];
+  if (hex) {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 140;
+  }
+  return false;
+}
+
 function readTheme(): ITheme {
   const styles = getComputedStyle(document.documentElement);
   const token = (name: string, fallback: string) =>
@@ -29,28 +45,58 @@ function readTheme(): ITheme {
   const danger = token("--danger", "#f87171");
   const muted = token("--muted", "#9ca3af");
   const selection = token("--row-selected", "rgba(125, 211, 252, 0.25)");
+  const light = isLightBg(
+    getComputedStyle(document.body).backgroundColor || bg,
+  );
+
+  if (light) {
+    return {
+      background: bg,
+      foreground: text,
+      cursor: accent,
+      cursorAccent: bg,
+      selectionBackground: selection,
+      black: "#1f2328",
+      red: "#cf222e",
+      green: "#1a7f37",
+      yellow: "#9a6700",
+      blue: "#0969da",
+      magenta: "#8250df",
+      cyan: "#0f766e",
+      white: "#57606a",
+      brightBlack: "#6e7781",
+      brightRed: "#a40e26",
+      brightGreen: "#116329",
+      brightYellow: "#7d4e00",
+      brightBlue: "#0550ae",
+      brightMagenta: "#6639ba",
+      brightCyan: "#115e59",
+      brightWhite: "#24292f",
+    };
+  }
+
   return {
     background: bg,
     foreground: text,
     cursor: accent,
     cursorAccent: bg,
     selectionBackground: selection,
-    black: bg,
-    brightBlack: muted,
+    black: "#1f2430",
     red: danger,
-    brightRed: danger,
     green: running,
-    brightGreen: running,
     yellow: warn,
-    brightYellow: warn,
-    blue: accent,
-    brightBlue: accent,
-    magenta: accent,
-    brightMagenta: accent,
-    cyan: accent,
-    brightCyan: accent,
+    blue: "#60a5fa",
+    magenta: "#c084fc",
+    cyan: "#22d3ee",
     white: text,
-    brightWhite: text,
+    brightBlack: muted,
+    brightRed: "#fca5a5",
+    brightGreen: "#6ee7b7",
+    brightYellow: "#fde047",
+    brightBlue: "#93c5fd",
+    brightMagenta: "#d8b4fe",
+    brightCyan: "#67e8f9",
+    brightWhite: "#f9fafb",
   };
 }
 
