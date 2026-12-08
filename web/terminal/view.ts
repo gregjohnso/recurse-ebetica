@@ -4,7 +4,6 @@
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { WebglAddon } from "@xterm/addon-webgl";
 import { ensureStylesheet } from "../util.js";
 
 type ServerMessage =
@@ -159,19 +158,6 @@ export function terminalController(
       window.open(uri, "_blank", "noopener,noreferrer");
     }),
   );
-  let webglLoaded = false;
-  const attachWebgl = () => {
-    if (webglLoaded) return;
-    try {
-      const webgl = new WebglAddon(true);
-      webgl.onContextLoss(() => {
-        webgl.dispose();
-        webglLoaded = false;
-      });
-      term.loadAddon(webgl);
-      webglLoaded = true;
-    } catch {}
-  };
 
   let opened = false;
   let socket: WebSocket | null = null;
@@ -351,7 +337,6 @@ export function terminalController(
             return;
           }
           term.open(host);
-          attachWebgl();
           connect();
           scheduleFit();
           term.focus();
