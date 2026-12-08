@@ -40,7 +40,9 @@ body {
   }
 }
 
-@media (max-width: 700px) { :root { font-size: 100%; } }
+/* Embedded side chats run in narrow desktop panes; keep 90% root sizing on desktop. */
+@media (max-width: 700px) { :root:not([data-embed]) { font-size: 100%; } }
+@media (max-width: 700px) and (pointer: coarse) { :root[data-embed] { font-size: 100%; } }
 
 @media (pointer: coarse) {
   /* Keep focus from zooming the page. The floor must beat field-specific typography. */
