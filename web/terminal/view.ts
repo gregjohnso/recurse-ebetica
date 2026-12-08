@@ -4,6 +4,7 @@
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { ensureStylesheet } from "../util.js";
 
 type ServerMessage =
@@ -132,8 +133,10 @@ export function terminalController(
     cursorBlink: true,
     convertEol: false,
     fontFamily: TERMINAL_FONT_FAMILY,
-    fontSize: 12,
-    lineHeight: 1.25,
+    fontSize: 13,
+    lineHeight: 1.0,
+    customGlyphs: true,
+    rescaleOverlappingGlyphs: true,
     scrollback: 5000,
     theme: readTheme(),
   });
@@ -144,6 +147,19 @@ export function terminalController(
       window.open(uri, "_blank", "noopener,noreferrer");
     }),
   );
+  let webglLoaded = false;
+  const attachWebgl = () => {
+    if (webglLoaded) return;
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => {
+        webgl.dispose();
+        webglLoaded = false;
+      });
+      term.loadAddon(webgl);
+      webglLoaded = true;
+    } catch {}
+  };
 
   let opened = false;
   let socket: WebSocket | null = null;
@@ -317,6 +333,7 @@ export function terminalController(
       }
       if (!opened) {
         term.open(host);
+        attachWebgl();
         opened = true;
       }
       connect();
