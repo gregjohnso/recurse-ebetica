@@ -163,7 +163,7 @@ export function terminalController(
   const attachWebgl = () => {
     if (webglLoaded) return;
     try {
-      const webgl = new WebglAddon();
+      const webgl = new WebglAddon(true);
       webgl.onContextLoss(() => {
         webgl.dispose();
         webglLoaded = false;
