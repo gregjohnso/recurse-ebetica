@@ -7,6 +7,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { backendFor } from "../backends/index.js";
 import { openFileTab, openPane } from "../panes.js";
 import { copyText } from "../tool_details.js";
+import { ensureStylesheet } from "../util.js";
 import { highlightSource } from "../source-preview.js";
 import {
   fileViewModes,
@@ -1071,13 +1072,7 @@ export function viewerFor(
     listedPaths?: () => string[];
   },
 ): Viewer {
-  if (!document.getElementById("explorer-style")) {
-    const link = document.createElement("link");
-    link.id = "explorer-style";
-    link.rel = "stylesheet";
-    link.href = "/static/explorer.css";
-    document.head.append(link);
-  }
+  ensureStylesheet("explorer-style", "explorer.css");
   const prior = viewers.get(element);
   if (prior && prior.cid === cid && !prior.disposed) return prior;
   if (!boxComments.has(element)) {

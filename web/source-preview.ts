@@ -2,6 +2,7 @@
 // syntax tokens with Changes' highlighter. DOM construction never parses HTML;
 // Existing marks, selections and pending comment drafts remain unchanged.
 import { selectionCommentOwner } from "./comments/selection-draft/index.js";
+import { ensureStylesheet } from "./util.js";
 
 export interface SourceToken {
   text: string;
@@ -139,13 +140,7 @@ export function highlightSource(element: Element, name: string): void {
   )
     return;
   element.classList.add("source-syntax");
-  if (!document.getElementById("source-preview-css")) {
-    const stylesheet = document.createElement("link");
-    stylesheet.id = "source-preview-css";
-    stylesheet.rel = "stylesheet";
-    stylesheet.href = "/static/source-preview.css";
-    document.head.append(stylesheet);
-  }
+  ensureStylesheet("source-preview-css", "source-preview.css");
   element.setAttribute("data-source-syntax", "loading");
   const current = preview;
   const finish = (tokens: SourceToken[] | undefined) => {

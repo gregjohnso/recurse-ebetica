@@ -5,6 +5,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type { FilePreviewState } from "./collection.js";
 import type { SessionFile } from "./model.js";
 import { MAX_RENDER_ROWS, renderPatch, type ViewLine } from "../diff/index.js";
+import { ensureStylesheet } from "../util.js";
 
 const previews = new WeakMap<FilePreviewState, Promise<TemplateResult>>();
 const settled = new WeakSet<FilePreviewState>();
@@ -42,13 +43,7 @@ export function diffPreview(preview: FilePreviewState): unknown {
 }
 
 async function renderDiff(text: string): Promise<TemplateResult> {
-  if (!document.getElementById("diff-pane-css")) {
-    const link = document.createElement("link");
-    link.id = "diff-pane-css";
-    link.rel = "stylesheet";
-    link.href = "/static/diff.css";
-    document.head.appendChild(link);
-  }
+  ensureStylesheet("diff-pane-css", "diff.css");
   const lines = text.slice(0, 128_000).split("\n");
   const bounded = lines.slice(0, MAX_RENDER_ROWS).join("\n");
   const parts: string[] = [];

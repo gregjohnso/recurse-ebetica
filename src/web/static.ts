@@ -44,7 +44,13 @@ const STATIC_TYPES: Readonly<Record<string, string>> = {
   ".wasm": "application/wasm",
 };
 const FRONTEND_ASSET_NAMES = ["app.js", "app.css"] as const;
-const OPTIONAL_VERSIONED_ASSETS = ["dockview.css"] as const;
+const OPTIONAL_VERSIONED_ASSETS = [
+  "dockview.css",
+  "files.css",
+  "explorer.css",
+  "diff.css",
+  "source-preview.css",
+] as const;
 const FRONTEND_REFRESH_MS = 1000;
 const CID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 

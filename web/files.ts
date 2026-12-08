@@ -16,6 +16,7 @@ import {
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { attachmentSize } from "./agent-attachments.js";
+import { ensureStylesheet } from "./util.js";
 import { endpoint } from "./working-folder-url.js";
 import { jumpToFile, jumpToMessage } from "./conversation/navigation.js";
 import { drawOn } from "./image-preview/index.js";
@@ -153,16 +154,7 @@ function autoOpenGeneration(ctx: PaneContext): string | null | undefined {
   return undefined;
 }
 
-if (!document.getElementById("files-pane-css")) {
-  const link = document.createElement("link");
-  link.id = "files-pane-css";
-  link.rel = "stylesheet";
-  const version = document.body.dataset.version;
-  link.href = version
-    ? `/static/files.css?v=${encodeURIComponent(version)}`
-    : "/static/files.css";
-  document.head.appendChild(link);
-}
+ensureStylesheet("files-pane-css", "files.css");
 
 /** Open an attachment in a desktop file tab or the phone's Files pane. */
 export async function showFileInPane(
