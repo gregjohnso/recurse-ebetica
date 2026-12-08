@@ -89,9 +89,10 @@ control.
 ## Moving agents
 
 Desktop drags onto a row nest under that agent; drags at its top or bottom edge
-choose its parent, including top level. The indented line shows the destination
-level, not a saved position: the script and activity order still sort siblings.
-Section headers are not move targets. Moves keep the subtree together, refuse
+choose its parent, including top level. Dragging onto the Pinned section header
+or between top-level rows in Pinned promotes a subagent if needed and pins it.
+The indented line shows the destination level, not a saved position: the script
+and activity order still sort siblings. Moves keep the subtree together, refuse
 cycles and remain local-only. Phones and keyboard navigation are unchanged.
 
 ## Nested sections

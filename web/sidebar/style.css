@@ -109,6 +109,8 @@
   border-color: var(--accent-dim); }
 .agent.drop-ok { border-color: var(--accent);
   --row-bg: color-mix(in srgb, var(--accent) 14%, var(--panel)); background: var(--row-bg); }
+.tree-section-header.drop-ok { border-radius: var(--radius-md); outline: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
 .agent.drop-bad { border-color: var(--danger);
   --row-bg: color-mix(in srgb, var(--danger) 12%, var(--panel)); background: var(--row-bg); cursor: no-drop; }
 .agent.drop-between { position: relative; }
