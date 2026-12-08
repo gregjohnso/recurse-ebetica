@@ -5,6 +5,7 @@ import { askToConfirm } from "./confirm-dialog.js";
 interface CommentSource {
   count(): number;
   discard(): void;
+  save?: () => void;
 }
 
 const sources = new Set<CommentSource>();
@@ -43,22 +44,20 @@ export function confirmDiscard(n: number, discard: () => void): boolean {
   return false;
 }
 
-function discardAll(): void {
+function saveAll(): void {
   for (const s of sources) {
     try {
-      s.discard();
+      s.save?.();
     } catch {}
   }
 }
 
-// Call before leaving the current view (opening a different agent). Returns
-// true when nothing is staged. Otherwise returns false and asks; Discard drops
-// every staged comment and calls `retry`, which re-runs the refused action.
-export function guardLeaveComments(retry: () => void): boolean {
-  return confirmDiscard(pendingCommentCount(), () => {
-    discardAll();
-    retry();
-  });
+// Call before leaving the current session (opening a different agent).
+// Comments stay saved per agent/document; any open draft editor is staged and
+// closed cleanly without blocking navigation.
+export function guardLeaveComments(_retry: () => void): boolean {
+  saveAll();
+  return true;
 }
 
 addEventListener("beforeunload", (e: BeforeUnloadEvent) => {

@@ -16,6 +16,7 @@ import {
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { attachmentSize } from "./agent-attachments.js";
+import { ensureStylesheet } from "./util.js";
 import { endpoint } from "./working-folder-url.js";
 import { jumpToFile, jumpToMessage } from "./conversation/navigation.js";
 import { drawOn } from "./image-preview/index.js";
@@ -153,13 +154,7 @@ function autoOpenGeneration(ctx: PaneContext): string | null | undefined {
   return undefined;
 }
 
-if (!document.getElementById("files-pane-css")) {
-  const link = document.createElement("link");
-  link.id = "files-pane-css";
-  link.rel = "stylesheet";
-  link.href = "/static/files.css";
-  document.head.appendChild(link);
-}
+ensureStylesheet("files-pane-css", "files.css");
 
 /** Open an attachment in a desktop file tab or the phone's Files pane. */
 export async function showFileInPane(
@@ -563,12 +558,40 @@ function detailTemplate(
     file.sources.some((source) => source.offset !== null) ||
     (!file.sources.length && file.id && !unavailable);
   const references = file.references > 1 ? `${file.references} references` : "";
+  const meta = metaLine(file, [references]);
+  const nav =
+    position.total > 1
+      ? html`<div class="files-nav">
+          ${iconButton(
+            "Previous file",
+            PREVIOUS_ICON,
+            () => stepFile(cid, -1, element),
+            "files-previous",
+            position.index === 0,
+          )}
+          <span class="files-position"
+            >${position.index + 1} of ${position.total}</span
+          >
+          ${iconButton(
+            "Next file",
+            NEXT_ICON,
+            () => stepFile(cid, 1, element),
+            "files-next",
+            position.index === position.total - 1,
+          )}
+        </div>`
+      : nothing;
   renderPowerbarControls(
     element,
     html`<header class="files-detail-head">
       ${backButton(cid, element)}
       <div class="files-detail-title">
-        <h3 class="files-name" title=${file.name}>${file.name}</h3>
+        <h3
+          class="files-name"
+          title=${meta ? `${file.name} — ${meta}` : file.name}
+        >
+          ${file.name}
+        </h3>
         ${versions.length > 1
           ? html`<details class="pane-powerbar-overflow">
               <summary aria-label="File options" title="File options">
@@ -580,6 +603,7 @@ function detailTemplate(
             </details>`
           : nothing}
       </div>
+      ${nav}
       <div class="files-actions">
         <span class="files-jump-status" role="status"></span>
         ${imageHref(cid, file) && !unavailable
@@ -619,28 +643,7 @@ function detailTemplate(
       aria-label=${file.name}
     >
       <div class="files-detail-bar">
-        ${position.total > 1
-          ? html`<div class="files-nav">
-              ${iconButton(
-                "Previous file",
-                PREVIOUS_ICON,
-                () => stepFile(cid, -1, element),
-                "files-previous",
-                position.index === 0,
-              )}
-              <span class="files-position"
-                >${position.index + 1} of ${position.total}</span
-              >
-              ${iconButton(
-                "Next file",
-                NEXT_ICON,
-                () => stepFile(cid, 1, element),
-                "files-next",
-                position.index === position.total - 1,
-              )}
-            </div>`
-          : nothing}
-        <span class="files-meta">${metaLine(file, [references])}</span>
+        <span class="files-meta">${meta}</span>
       </div>
       ${unavailable
         ? html`<div class="files-unavailable" role="status">

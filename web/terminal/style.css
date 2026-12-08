@@ -1,0 +1,36 @@
+/* Terminal pane host styling; bundled after @xterm/xterm/css/xterm.css. */
+.pane-body[data-pane="terminal"] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.terminal-host {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--bg);
+}
+.terminal-host .xterm {
+  height: 100%;
+}
+.terminal-host .xterm-viewport {
+  background: transparent;
+}
+.terminal-status {
+  flex: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 0.71875rem;
+}
+.terminal-status[hidden] {
+  display: none;
+}

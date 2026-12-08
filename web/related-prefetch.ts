@@ -32,10 +32,36 @@ function relatedIds(
   return ordered.slice(0, limit);
 }
 
-// The related agents to re-read after this tree poll: those whose server-side
-// `updated` stamp moved (or that just appeared), minus the selection itself
-// (the poll already refreshes it), anything already being fetched, and anything
-// fetched within the cooldown. Capped so a busy subtree cannot fan out.
+/** Unread agents (top-level/user-controlled first), then related neighbours. */
+function candidateIds(
+  nodes: Record<string, TreeNode>,
+  selectedId: string,
+  limit = RELATED_LIMIT,
+): string[] {
+  const ordered: string[] = [];
+  const seen = new Set<string>([selectedId]);
+  const unread = Object.values(nodes)
+    .filter((node) => node.unread === true && !seen.has(node.id))
+    .sort((a, b) => {
+      const aPrimary = !a.parent || a.taken_over || a.muted ? 1 : 0;
+      const bPrimary = !b.parent || b.taken_over || b.muted ? 1 : 0;
+      return bPrimary - aPrimary || updatedAt(b) - updatedAt(a);
+    });
+  for (const node of unread) {
+    seen.add(node.id);
+    ordered.push(node.id);
+  }
+  for (const id of relatedIds(nodes, selectedId, limit)) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ordered.push(id);
+  }
+  return ordered.slice(0, limit);
+}
+
+// The unread and related agents to re-read after this tree poll: those whose
+// server-side `updated` stamp moved, that became unread, or that just appeared,
+// minus the selection itself, anything already being fetched, and cooldown hits.
 export function prefetchPlan(
   previousNodes: Record<string, TreeNode>,
   nextNodes: Record<string, TreeNode>,
@@ -46,12 +72,21 @@ export function prefetchPlan(
   perPoll = PREFETCH_PER_POLL,
 ): string[] {
   const plan: string[] = [];
-  for (const id of relatedIds(nextNodes, selectedId)) {
+  for (const id of candidateIds(nextNodes, selectedId)) {
     if (plan.length >= perPoll) break;
     if (id === selectedId || inFlight.has(id)) continue;
     const previous = previousNodes[id];
-    if (previous && updatedAt(previous) === updatedAt(nextNodes[id])) continue;
+    const next = nextNodes[id];
     const fetchedAt = lastFetched[id];
+    const newlyUnread = Boolean(next?.unread && !previous?.unread);
+    const coldUnread = Boolean(next?.unread && fetchedAt === undefined);
+    if (
+      previous &&
+      updatedAt(previous) === updatedAt(next) &&
+      !newlyUnread &&
+      !coldUnread
+    )
+      continue;
     if (fetchedAt !== undefined && now - fetchedAt < PREFETCH_COOLDOWN_MS)
       continue;
     plan.push(id);

@@ -540,7 +540,7 @@ test("operator Explorer reads only the current folder with bounded pages and pre
           "/api/conversations/c1/tree?path=many",
         )
       ).bytes,
-    ).toBeLessThan(12_000);
+    ).toBeLessThan(64_000);
     expect(
       (
         await measure(

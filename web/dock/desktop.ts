@@ -20,11 +20,23 @@ const CHAT_PANEL = { id: "chat", title: "Chat", icon: MESSAGE_ICON };
 /** Most closed windows whose place is remembered, newest kept. */
 const MAX_PLACES = 64;
 
-const loadHost = (): Promise<HostModule> =>
-  import("./host.js").then(async (module) => {
-    await module.loadDockStyles();
-    return module;
-  });
+const loadHost = async (): Promise<HostModule> => {
+  const delays = [350, 900];
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    try {
+      const module = await import("./host.js");
+      await module.loadDockStyles();
+      return module;
+    } catch (error) {
+      lastError = error;
+      const delay = delays[attempt];
+      if (delay !== undefined)
+        await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+  throw lastError;
+};
 
 export class DesktopDock {
   private host: DockHost | null = null;
@@ -46,6 +58,7 @@ export class DesktopDock {
   private saveRequested = false;
   private applyingLayout = false;
   private background = new Set<string>();
+  private nearPanels = new Map<string, string>();
   private places = new Map<string, DockPlace>();
   private chat: HTMLElement;
   private chatFullscreen: HTMLButtonElement | null = null;
@@ -121,6 +134,7 @@ export class DesktopDock {
     this.clearControlFocus();
     this.chatFocus = null;
     this.background.clear();
+    this.nearPanels.clear();
     this.ownerId = ownerId;
     this.readLayout();
     this.host?.show(CHAT_PANEL, true);
@@ -252,9 +266,11 @@ export class DesktopDock {
     this.syncPreviewControls();
   }
 
-  opening(id: string, background: boolean): void {
+  opening(id: string, background: boolean, nearId?: string): void {
     if (background) this.background.add(id);
     else this.background.delete(id);
+    if (nearId) this.nearPanels.set(id, nearId);
+    else this.nearPanels.delete(id);
   }
 
   sync(enabled: boolean, specs: DockPanelSpec[], preview = false): boolean {
@@ -322,9 +338,11 @@ export class DesktopDock {
     }
     for (const spec of specs) {
       const background = this.background.has(spec.id);
+      const nearId = this.nearPanels.get(spec.id);
       if (!host.has(spec.id))
-        host.show(spec, background, this.takePlace(spec.id));
+        host.show(spec, background, this.takePlace(spec.id), nearId);
       this.background.delete(spec.id);
+      this.nearPanels.delete(spec.id);
     }
     this.finishControlFocus();
     this.saveLayout();
@@ -418,6 +436,7 @@ export class DesktopDock {
     if (this.controlFocus?.id === id) this.clearControlFocus();
     this.closeWindow(id);
     this.background.delete(id);
+    this.nearPanels.delete(id);
     this.saveLayout();
   }
 

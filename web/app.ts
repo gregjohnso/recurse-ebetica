@@ -232,6 +232,7 @@ import { handleDownloadClick } from "./download.js";
 import { UI_STATUS_EVENT } from "./ui-events.js";
 import "./selection-comments.js";
 import "./comments/touch-selection-edge.js";
+import "./terminal/pane.js";
 import "./tips/pane.js";
 
 document.addEventListener("click", handleDownloadClick, true);
@@ -791,6 +792,7 @@ document.addEventListener(
     if (
       event.target instanceof Element &&
       (event.target.closest("dialog.mermaid-viewer[open]") ||
+        event.target.closest(".terminal-host") ||
         (event.target.closest(".status-bar-thinking-summary") &&
           /^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key)))
     )

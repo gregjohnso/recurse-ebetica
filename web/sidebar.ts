@@ -24,10 +24,12 @@ import {
 import { $, listEl, titleEl, inputEl } from "./dom.js";
 import {
   MESSAGE_ICON,
-  NEEDS_INPUT_ICON,
   NEW_ICON,
   SAFETY_OFF_ICON,
+  STATUS_DOT_SVG,
+  STATUS_RING_STATES,
   TAKEN_OVER_ICON,
+  statusMarkSvg,
 } from "./icons.js";
 import { relTime, kidsBadge } from "./util.js";
 import { isTakenOver } from "./active-agents.js";
@@ -43,8 +45,9 @@ import {
   showSelectedConversation,
 } from "./conversation/fetch.js";
 import { renderEmptyAgentList } from "./conversation/chrome.js";
+import { saveCurrentViewport } from "./conversation/thread.js";
 import { beginShowingConversation } from "./show-timing.js";
-import { beginPaneVisit, syncPanes } from "./panes.js";
+import { beginPaneVisit, openPane, syncPanes } from "./panes.js";
 import { openArtifactLink } from "./artifacts/pane.js";
 import { guardLeaveComments } from "./comments.js";
 import {
@@ -405,8 +408,10 @@ function rowT(
           role="img"
           aria-label="Draft agent"
           title="Draft agent"
-          ><span class="state-mark" aria-hidden="true"></span
-        ></span>
+          ><span class="state-mark" aria-hidden="true"
+            >${unsafeHTML(statusMarkSvg("draft"))}</span
+          ></span
+        >
         <span class="title">New agent</span>
       </div>
     </div>`;
@@ -419,24 +424,40 @@ function rowT(
     takenOver,
     state.pendingStops[n.id] === true,
   );
-  const needsInput = Boolean(n.unread && agentState.key === "idle");
-  const stateKey = needsInput ? "needs-input" : agentState.key;
-  const stateDescription = needsInput
-    ? "Finished a turn you have not looked at yet"
+  const ownShells =
+    (n.agent?.background_shells ?? 0) + (n.agent?.monitor_shells ?? 0) > 0;
+  const childWaiting =
+    agentState.key === "waiting" && !ownShells && n.children > 0;
+  const stateKey = childWaiting ? "waiting-child" : agentState.key;
+  const isUnread = Boolean(n.unread && (!n.parent || takenOver));
+  const baseDescription = childWaiting
+    ? takenOver
+      ? "Subagent waiting on background work, taken over by the operator"
+      : "Subagent waiting on background work"
     : agentState.description;
-  // Invariant: Taken-over state colors the primary mark orange for idle and
-  // live-turn states; keep the independent tag only for other states.
-  const showTakeoverTag =
-    takenOver &&
-    !["taken-over", "running", "working", "waiting"].includes(stateKey);
+  const stateDescription = isUnread
+    ? stateKey === "idle"
+      ? "Finished a turn you have not looked at yet"
+      : `${baseDescription} · Unread`
+    : baseDescription;
+  // Invariant: Taken-over state colors all non-error status marks orange; keep
+  // the independent tag only when error owns the mark color.
+  const showTakeoverTag = takenOver && stateKey === "error";
   const cls =
     "agent" +
+    (isUnread ? " unread" : "") +
     (n.id === state.selectedId ? " selected" : "") +
     (!open && n.id === state.cursorId ? " cursor" : "") +
     (!open && deleteArmed && n.id === state.cursorId ? " armed" : "");
   const onClick = () => {
     if (rowTouch.takeTap()) return;
-    if (n.id !== state.selectedId && !guardLeaveComments(onClick)) return;
+    if (n.id === state.selectedId) {
+      state.cursorId = n.id;
+      if (phoneListEntry()) selectAgent(n.id);
+      else openPane("chat");
+      return;
+    }
+    if (!guardLeaveComments(onClick)) return;
     state.cursorId = n.id;
     selectAgent(n.id);
   };
@@ -470,14 +491,16 @@ function rowT(
   >
     <div class="row1">
       <span
-        class="agent-state ${stateKey}${takenOver ? " held" : ""}"
+        class="agent-state ${stateKey}${takenOver ? " held" : ""}${isUnread ? " unread" : ""}"
         role="img"
         aria-label=${stateDescription}
         title=${stateDescription}
       >
         <span class="state-mark" aria-hidden="true"
-          >${
-            stateKey === "needs-input" ? unsafeHTML(NEEDS_INPUT_ICON) : nothing
+          >${unsafeHTML(statusMarkSvg(stateKey))}${
+            isUnread && STATUS_RING_STATES.has(stateKey)
+              ? unsafeHTML(STATUS_DOT_SVG)
+              : nothing
           }</span
         >
       </span>
@@ -688,9 +711,12 @@ export function selectAgent(
   if (state.nodes[id]) announceNode(state.nodes[id], "Opened conversation");
   selectedRowReveal = requestSelectedRowReveal(id);
   state.openConvHash = "";
-  // Invariant: Cancel departed work before registering the new visit's probes.
-  // Re-selecting the same conversation keeps still-relevant work.
-  if (id !== outgoing) abandonBackgroundWarming();
+  // Invariant: Capture outgoing scroll before beginPaneVisit() can park or
+  // rebuild dock panels; cancel departed background warming as well.
+  if (id !== outgoing) {
+    saveCurrentViewport();
+    abandonBackgroundWarming();
+  }
   // End the old pane visit before the focused read. The new grid can paint
   // immediately, but its panes never receive the previous agent's data.
   beginPaneVisit(id);
@@ -946,15 +972,15 @@ export function treeExpandIfCollapsed(): boolean {
 export function moveCursor(id: string): void {
   if (id !== state.cursorId)
     window.dispatchEvent(new Event("recurse:selection-change"));
-  const treeFocused = listEl.contains(document.activeElement);
+  const focusRow =
+    listEl.contains(document.activeElement) ||
+    !document.activeElement ||
+    document.activeElement === document.body;
   state.cursorId = id;
   if (state.nodes[id]) announceNode(state.nodes[id], "Agent cursor");
   renderSidebar();
-  // Invariant: Minimal explicit scroll keeps the cursor visible without
-  // stealing Normal-mode focus; tree-held focus suppresses competing browser
-  // scrolling.
   revealCursorRowNearest(id);
-  if (treeFocused)
+  if (focusRow)
     listEl
       .querySelector<HTMLElement>(`.agent[data-id="${CSS.escape(id)}"]`)
       ?.focus({ preventScroll: true });

@@ -24,17 +24,24 @@ document.body.appendChild(offer);
 
 let pending: PendingSelection | null = null;
 let pointerSelecting = false;
+let touchPointer = false;
 let selectionAtTouchStart: Range | null = null;
+let touchSettleTimer = 0;
 
 function inAgentContent(node: Node): Element | null {
   const element =
     node.nodeType === Node.ELEMENT_NODE
       ? (node as Element)
       : node.parentElement;
-  return element?.closest(".msg.assistant .content") ?? null;
+  return (
+    element?.closest(".msg.assistant .content") ??
+    element?.closest(".msg.assistant")?.querySelector(".content") ??
+    null
+  );
 }
 
 function hide(): void {
+  clearTimeout(touchSettleTimer);
   pending = null;
   offer.hidden = true;
 }
@@ -66,13 +73,14 @@ function place(element: HTMLElement, range: Range): void {
     const first = rects[0] ?? rect;
     const last = rects.at(-1) ?? rect;
     anchorLeft = (first.left + last.right - size.width) / 2;
+    const composerTop =
+      document.querySelector("#composer-wrap")?.getBoundingClientRect().top ??
+      innerHeight;
+    const bottomLimit = Math.min(innerHeight - 8, composerTop - 8);
     top = rect.bottom + 28 + 8;
-    if (top + size.height > innerHeight - 8) {
+    if (top + size.height > bottomLimit) {
       top = rect.top - 64 - size.height;
-      if (top < 8) {
-        hide();
-        return;
-      }
+      if (top < 8) top = Math.max(8, bottomLimit - size.height);
     }
   }
   const left = Math.min(innerWidth - size.width - 8, Math.max(8, anchorLeft));
@@ -125,10 +133,9 @@ document.addEventListener(
     const target = event.target as Node | null;
     if (target && offer.contains(target)) return;
     pointerSelecting = !!target && !!inAgentContent(target);
+    touchPointer = event.pointerType === "touch";
     const selection =
-      pointerSelecting && event.pointerType === "touch"
-        ? window.getSelection()
-        : null;
+      pointerSelecting && touchPointer ? window.getSelection() : null;
     selectionAtTouchStart = selection?.rangeCount
       ? selection.getRangeAt(0).cloneRange()
       : null;
@@ -139,6 +146,7 @@ document.addEventListener(
 function finishPointerSelection(event: PointerEvent): void {
   if (!pointerSelecting) return;
   pointerSelecting = false;
+  touchPointer = false;
   const previousRange = selectionAtTouchStart;
   selectionAtTouchStart = null;
   if (event.type === "pointerup") showOffer();
@@ -146,7 +154,31 @@ function finishPointerSelection(event: PointerEvent): void {
 }
 document.addEventListener("pointerup", finishPointerSelection, true);
 document.addEventListener("pointercancel", finishPointerSelection, true);
-document.addEventListener("selectionchange", () => showOffer());
+document.addEventListener(
+  "touchend",
+  () => {
+    if (!pointerSelecting || !touchPointer) return;
+    pointerSelecting = false;
+    touchPointer = false;
+    selectionAtTouchStart = null;
+    showOffer();
+  },
+  true,
+);
+document.addEventListener("selectionchange", () => {
+  if (pointerSelecting && touchPointer) {
+    // iOS Safari handle drags can swallow pointerup; settle after selectionchange pauses.
+    clearTimeout(touchSettleTimer);
+    touchSettleTimer = window.setTimeout(() => {
+      pointerSelecting = false;
+      touchPointer = false;
+      selectionAtTouchStart = null;
+      showOffer();
+    }, 180);
+    return;
+  }
+  showOffer();
+});
 function reposition(): void {
   if (!pending) return;
   place(offer, pending.range);

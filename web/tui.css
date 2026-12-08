@@ -1,6 +1,39 @@
 /* Jobwatch TUI skin (html[data-tui]): refined iTerm2 + Monaco terminal UI.
-   Pure-black canvas, calm hairline dividers, crisp Unicode glyphs (no SVGs),
-   focused sky-300 #7dd3fc box frames, and jobwatch emerald/amber/rose states. */
+   Pure-black canvas, calm hairline dividers, jobwatch Braille spinners & crisp
+   Unicode glyphs, focused sky-300 #7dd3fc box frames, emerald/amber/rose states. */
+@keyframes tui-braille {
+  0% {
+    content: "⠋";
+  }
+  10% {
+    content: "⠙";
+  }
+  20% {
+    content: "⠹";
+  }
+  30% {
+    content: "⠸";
+  }
+  40% {
+    content: "⠼";
+  }
+  50% {
+    content: "⠴";
+  }
+  60% {
+    content: "⠦";
+  }
+  70% {
+    content: "⠧";
+  }
+  80% {
+    content: "⠇";
+  }
+  90%,
+  100% {
+    content: "⠏";
+  }
+}
 html[data-tui] {
   --corner-shape: round;
 }
@@ -21,11 +54,13 @@ html[data-tui] #sidebar {
   margin: 0;
 }
 html[data-tui] #sidebar::before {
+  order: -2;
   content: "recurse";
   display: flex;
   align-items: center;
   justify-content: center;
   height: 28px;
+  flex: none;
   background: color-mix(in srgb, var(--accent-deep) 82%, var(--bg));
   color: var(--on-media);
   font-size: 0.8125rem;
@@ -47,7 +82,7 @@ html[data-tui] .tree-section-header {
   border: 0;
   border-radius: 0;
 }
-html[data-tui] .tree-section:first-child .tree-section-header {
+html[data-tui] #agent-list > .tree-section-header:first-child {
   margin-top: 0;
 }
 html[data-tui] .agent {
@@ -63,64 +98,96 @@ html[data-tui] .agent {
     background: var(--panel);
   }
 }
-html[data-tui] .agent .agent-state {
-  width: auto;
-  min-width: 16px;
-  height: auto;
-  font-size: 0.8125rem;
-  line-height: 1.2;
+html[data-tui] .agent-state {
+  width: 14px;
+  min-width: 14px;
+  height: 16px;
+  font-size: 0.875rem;
+  line-height: 1;
 }
-html[data-tui] .agent .agent-state .state-mark {
+html[data-tui] .agent-state .state-mark {
   display: none;
 }
-html[data-tui] .agent .agent-state::before {
-  content: "▸";
-  color: var(--muted);
+html[data-tui] .agent-state::before {
+  content: "○";
+  color: var(--text-faint);
 }
-html[data-tui] .agent.selected .agent-state::before,
-html[data-tui] .agent.cursor .agent-state::before {
-  content: "▾";
-  color: var(--accent);
+html[data-tui] .agent-state.idle.unread::before {
+  content: "◉";
+  color: var(--text);
 }
-html[data-tui] .agent .agent-state.running::before {
-  content: "R";
-  color: var(--running);
-  background: color-mix(in srgb, var(--running) 18%, var(--bg));
-  padding: 0 var(--space-1);
+html[data-tui] .agent-state.running::before {
+  content: "⠋";
+  color: var(--running-strong);
+  font-weight: 700;
+  animation: tui-braille 1.25s steps(1, end) infinite;
+}
+html[data-tui] .agent-state.working::before {
+  content: "⠋";
+  color: var(--running-strong);
+  opacity: 0.65;
+  animation: tui-braille 1.25s steps(1, end) infinite;
+}
+html[data-tui] .agent-state.waiting::before {
+  content: "○";
+  color: var(--running-strong);
+  font-weight: 700;
+  animation: state-pulse 2.4s ease-in-out infinite;
+}
+html[data-tui] .agent-state.waiting.unread::before {
+  content: "◉";
+}
+html[data-tui] .agent-state.waiting-child::before {
+  content: "○";
+  color: var(--running-strong);
+  opacity: 0.65;
+  animation: state-pulse 2.4s ease-in-out infinite;
+}
+html[data-tui] .agent-state.waiting-child.unread::before {
+  content: "◉";
+}
+html[data-tui] .agent-state.taken-over::before {
+  content: "○";
+}
+html[data-tui] .agent-state.taken-over.unread::before {
+  content: "◉";
+}
+html[data-tui] .agent-state.held:not(.error)::before {
+  color: color-mix(in oklch, var(--warn) 65%, var(--danger));
+}
+html[data-tui] .agent-state.interrupted::before {
+  content: "‖";
+  color: var(--warn);
   font-weight: 700;
 }
-html[data-tui] .agent .agent-state.working::before {
-  content: "r";
-  color: var(--running);
-  font-weight: 700;
+html[data-tui] .agent-state:is(.interrupting, .stopping)::before {
+  content: "■";
+  color: var(--warn);
+  animation: state-pulse 2.4s ease-in-out infinite;
 }
-html[data-tui] .agent .agent-state.needs-input::before {
+html[data-tui] .agent-state.error::before {
   content: "!";
-  color: var(--warn);
-  font-weight: 700;
-}
-html[data-tui] .agent .agent-state.waiting::before,
-html[data-tui] .agent .agent-state.queued::before {
-  content: "W";
-  color: var(--warn);
-  font-weight: 700;
-}
-html[data-tui] .agent .agent-state.taken-over::before {
-  content: "T";
-  color: var(--warn);
-  font-weight: 700;
-}
-html[data-tui] .agent .agent-state.error::before,
-html[data-tui] .agent .agent-state.interrupted::before,
-html[data-tui] .agent .agent-state.interrupting::before {
-  content: "F";
   color: var(--danger);
   font-weight: 700;
+}
+html[data-tui] .agent-state.deleting::before {
+  content: "·";
+  color: var(--muted);
+  animation: state-pulse 2.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-tui] .agent-state::before {
+    animation: none;
+  }
 }
 html[data-tui] .agent .title {
   font-size: 0.8125rem;
   font-weight: 400;
   line-height: 1.4;
+  color: color-mix(in srgb, var(--text) 82%, var(--muted));
+}
+html[data-tui] .agent:is(.unread, .selected) .title {
+  font-weight: 600;
   color: var(--text);
 }
 html[data-tui] .agent .time {
@@ -159,34 +226,26 @@ html[data-tui] :where(#agent-list:focus-within) .agent.cursor .time {
   color: var(--text);
 }
 html[data-tui] #agent-list-foot {
+  order: -1;
   background: var(--bg);
-  border-top: 1px solid var(--border);
-  padding: var(--space-2) var(--space-4);
-  gap: var(--space-4);
+  border-top: 0;
+  border-bottom: 1px solid var(--border);
+  padding: var(--space-1) var(--space-3);
+  gap: var(--space-2);
 }
-html[data-tui] #new-side svg,
-html[data-tui] #settings-btn svg,
-html[data-tui] #settings-btn span {
+html[data-tui] #settings-btn .settings-label {
   display: none;
 }
 html[data-tui] #new-side,
 html[data-tui] #settings-btn {
-  width: auto;
-  height: auto;
+  width: 28px;
+  height: 28px;
   flex: none;
-  white-space: nowrap;
-  padding: var(--space-1) var(--space-2);
+  padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 0.78125rem;
-}
-html[data-tui] #new-side::before {
-  content: "+ new";
-}
-html[data-tui] #settings-btn::before {
-  content: "· settings";
 }
 html[data-tui] #new-side:hover,
 html[data-tui] #settings-btn:hover {
@@ -207,6 +266,10 @@ html[data-tui] #dock .dv-tabs-and-actions-container {
   gap: 0;
   min-height: 28px;
 }
+html[data-tui] #dock .dv-tabs-container {
+  padding: 0;
+  gap: 0;
+}
 html[data-tui] #dock .dv-tab {
   border-radius: 0;
   border: 0;
@@ -216,15 +279,51 @@ html[data-tui] #dock .dv-tab {
   font-size: 0.8125rem;
   font-weight: 400;
   margin: 0;
-  padding: var(--space-1) var(--space-4);
-  min-height: 28px;
+  padding: 0;
+  height: 28px;
 }
+html[data-tui] #dock :not(.dock-compact) > .dv-tab .dv-default-tab,
+html[data-tui] #dock .dv-default-tab {
+  padding: 0 var(--space-3);
+  gap: var(--space-2);
+}
+html[data-tui] #dock .dock-tab-icon,
 html[data-tui] #dock .dv-tab svg {
   display: none;
 }
+html[data-tui] #dock :not(.dock-compact) > .dv-tab .dv-default-tab-action,
+html[data-tui] #dock .dv-default-tab-action {
+  position: static;
+  left: auto;
+  top: auto;
+  transform: none;
+  margin-left: var(--space-1);
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  opacity: 0.55;
+}
+html[data-tui] #dock .dv-tab:is(:hover, :focus-within) .dv-default-tab-action {
+  opacity: 1;
+}
 html[data-tui] #dock .dv-default-tab-action::before {
   content: "×";
-  font-size: 0.8125rem;
+  position: static;
+  left: auto;
+  top: auto;
+  width: auto;
+  height: auto;
+  background: none;
+  transform: none;
+  font-size: 0.875rem;
+  line-height: 1;
+}
+html[data-tui] #dock .dv-default-tab-action::after {
+  display: none;
 }
 html[data-tui] #dock .dv-tab.dv-active-tab {
   background: color-mix(in srgb, var(--accent-deep) 24%, var(--bg));
@@ -379,14 +478,14 @@ html[data-tui] #composer-wrap {
 html[data-tui] #composer-shell {
   max-width: 820px;
 }
-html[data-tui]:not([data-embed]) #composer {
+html[data-tui] #composer {
   background: var(--input-bg);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
   border-radius: var(--radius-lg);
   padding: var(--space-2) var(--space-4);
   gap: var(--space-3);
 }
-html[data-tui]:not([data-embed]) #composer:focus-within {
+html[data-tui] #composer:focus-within {
   border-color: var(--accent);
 }
 html[data-tui] #attach svg,
@@ -463,28 +562,35 @@ html[data-tui] #model-trigger::after {
   color: var(--muted);
 }
 
-/* ---------- right rail: quiet lowercase terminal strip ---------- */
+/* ---------- right rail: minimalistic square icon strip ---------- */
 html[data-tui] #pane-rail {
-  width: 52px;
+  width: 44px;
   background: var(--bg);
   border-left: 1px solid var(--border);
-  padding: var(--space-2) 0;
+  padding: var(--space-1) 0;
   gap: var(--space-1);
-}
-html[data-tui] #pane-rail button svg {
-  display: none;
 }
 html[data-tui] #pane-rail .rail-btn,
 html[data-tui] #pane-rail > button {
   width: 100%;
-  height: 26px;
+  height: 36px;
   border: 0;
   border-left: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 0.71875rem;
   padding: 0;
+}
+html[data-tui] #pane-rail button svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.6;
+}
+html[data-tui] #pane-rail .rail-btn .rail-count {
+  border-radius: 0;
+  font-size: 0.625rem;
+  line-height: 1;
+  padding: 1px 3px;
 }
 html[data-tui] #pane-rail .rail-btn:hover,
 html[data-tui] #pane-rail > button:hover {
@@ -496,37 +602,48 @@ html[data-tui] #pane-rail .rail-btn.active {
   border-left-color: var(--accent);
   color: var(--accent);
 }
-html[data-tui] #takeover-btn::before {
-  content: "lock";
-}
-html[data-tui] #takeover-btn[aria-pressed="true"]::before {
-  content: "held";
+html[data-tui] #takeover-btn[aria-pressed="true"] {
   color: var(--warn);
 }
-html[data-tui] #share-link-btn::before {
-  content: "link";
-}
-html[data-tui] #chat-btn::before {
-  content: "chat";
-}
-html[data-tui] .rail-btn[data-pane="explorer"]::before {
-  content: "tree";
-}
-html[data-tui] .rail-btn[data-pane="diff"]::before {
-  content: "diff";
-}
-html[data-tui] .rail-btn[data-pane="files"]::before {
-  content: "file";
-}
-html[data-tui] .rail-btn[data-pane="report"]::before {
-  content: "art";
-}
-html[data-tui] .rail-btn[data-pane="side"]::before {
-  content: "side";
-}
-html[data-tui] #trash-btn::before {
-  content: "del";
+html[data-tui] #trash-btn:hover,
+html[data-tui] #trash-btn.armed {
   color: var(--danger);
+}
+html[data-tui] #composer-card[data-turn-running] .status-bar-head::before {
+  content: "⠋";
+  width: 14px;
+  height: 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--running-strong);
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1;
+  animation: tui-braille 1.25s steps(1, end) infinite;
+  will-change: auto;
+}
+html[data-tui] #conv-status.running {
+  width: 14px;
+  height: 16px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: none;
+}
+html[data-tui] #conv-status.running::before {
+  content: "⠋";
+  color: var(--running-strong);
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1;
+  animation: tui-braille 1.25s steps(1, end) infinite;
 }
 html[data-tui] .pane-head svg,
 html[data-tui] .pane-powerbar svg {
@@ -545,6 +662,11 @@ html[data-tui] .diff-menu-btn::before {
 html[data-tui] .badge,
 html[data-tui] .chip,
 html[data-tui] .btn,
+html[data-tui] .html-file-modes,
+html[data-tui] .html-file-modes button,
+html[data-tui]
+  .explorer-filebar
+  :is(.explorer-back, .explorer-draw, .explorer-refresh, .explorer-download),
 html[data-tui] button.diff-base-btn {
   border-radius: 0;
   box-shadow: none;
@@ -556,11 +678,6 @@ html[data-tui] .badge {
   font-size: 0.71875rem;
   font-weight: 400;
   padding: 0 var(--space-2);
-}
-html[data-tui] ::-webkit-scrollbar-thumb {
-  background: var(--scrollbar);
-  border-radius: 0;
-  border: 0;
 }
 
 @media (max-width: 700px) {

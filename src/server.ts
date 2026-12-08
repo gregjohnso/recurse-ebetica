@@ -213,6 +213,7 @@ interface ServerOptions {
   // Run once beside drain; drained settles when no request remains.
   readonly shutdown?: (drained: Promise<void>) => Promise<void>;
   readonly installSignals?: boolean;
+  readonly websocket?: Bun.WebSocketHandler<unknown>;
 }
 
 export interface RunningServer {
@@ -233,6 +234,7 @@ export function startServer(options: ServerOptions): RunningServer {
     idleTimeout: IDLE_TIMEOUT_SECONDS,
     maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
     development: false,
+    ...(options.websocket ? { websocket: options.websocket } : {}),
     async fetch(request: Request, srv: Server) {
       const url = new URL(request.url);
       const address = srv.requestIP(request);
@@ -244,6 +246,7 @@ export function startServer(options: ServerOptions): RunningServer {
         request.headers as unknown as { get(name: string): string | null },
         options.forwardedAllowIps,
       );
+      let upgraded = false;
       const ex: Exchange = {
         request,
         url,
@@ -257,11 +260,19 @@ export function startServer(options: ServerOptions): RunningServer {
         bodyLimit: null,
         state: {},
         disableTimeout: () => srv.timeout(request, 0),
+        upgrade: options.websocket
+          ? (data?: unknown) => {
+              const ok = srv.upgrade(request, { data });
+              if (ok) upgraded = true;
+              return ok;
+            }
+          : undefined,
       };
       const id = nextId++;
       inflight.set(id, ex);
       try {
         const response = await options.handler(ex);
+        if (upgraded) return undefined as unknown as Response;
         if (request.method.toUpperCase() !== "HEAD") return response;
         // Invariant: Starlette produced (and accounting counted) the GET body
         // for HEAD; uvicorn dropped it on the wire. Drain it the same way.

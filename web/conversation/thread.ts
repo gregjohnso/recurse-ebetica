@@ -280,6 +280,9 @@ window.addEventListener("recurse:tree-authoritative", () => {
 });
 
 let toolDetailConversation: string | null = null;
+// Set when saveCurrentViewport() captures the outgoing thread before dock layout
+// changes can park/reparent #main, so paint() does not overwrite it later.
+let viewportSavedFor: string | null = null;
 // Follows the bottom across repaints until the reader gestures.
 let bottomFollowConversation: string | null = null;
 const scrollToBottom = followThreadBottom;
@@ -387,6 +390,12 @@ function applySendPin(): void {
   writeThreadScroll(
     Math.max(0, Math.min(top, scrollEl.scrollHeight - scrollEl.clientHeight)),
   );
+}
+/** Capture the open conversation's scroll position before dock switches touch #main. */
+export function saveCurrentViewport(): void {
+  if (!toolDetailConversation) return;
+  saveViewport(toolDetailConversation);
+  viewportSavedFor = toolDetailConversation;
 }
 function saveViewport(id: string): void {
   if (!scrollEl.clientHeight) return;
@@ -548,13 +557,7 @@ for (const event of ["touchend", "touchcancel"])
     passive: true,
   });
 
-for (const event of [
-  "pointerdown",
-  "touchmove",
-  "wheel",
-  "keydown",
-  "recurse:reader-scroll",
-])
+for (const event of ["touchmove", "wheel", "recurse:reader-scroll"])
   scrollEl.addEventListener(
     event,
     () => {
@@ -564,6 +567,30 @@ for (const event of [
     },
     { passive: true },
   );
+scrollEl.addEventListener(
+  "pointerdown",
+  (event) => {
+    // Only dragging the scrollbar track/thumb is a reader scroll; clicking
+    // links, focusing the chat tab, or selecting text must not break holds.
+    const rect = scrollEl.getBoundingClientRect();
+    if (event.clientX < rect.left + scrollEl.clientWidth) return;
+    modelStep("ViewportHolds", "ReaderScroll", "thread");
+    releaseBottomFollow();
+  },
+  { passive: true },
+);
+scrollEl.addEventListener(
+  "keydown",
+  (event) => {
+    if (!/^(?:ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/.test(event.key))
+      return;
+    modelStep("ViewportHolds", "ReaderScroll", "thread");
+    releaseBottomFollow();
+  },
+  { passive: true },
+);
+window.addEventListener("recurse:dock-restored", () => recordThreadScroll());
+
 scrollEl.addEventListener(
   "scroll",
   () => {
@@ -790,7 +817,12 @@ export function paint(conv: Conversation): void {
   if (!replacingConversation && threadScrolledByReader()) releaseBottomFollow();
   if (replacingConversation) {
     disclosureHold = null;
-    if (previousConversation !== null) saveViewport(previousConversation);
+    if (
+      previousConversation !== null &&
+      viewportSavedFor !== previousConversation
+    )
+      saveViewport(previousConversation);
+    viewportSavedFor = null;
     if (left) modelStep("ViewportHolds", "Return", "thread");
     left = false;
     const saved = savedViewports.get(conv.id);
@@ -872,7 +904,13 @@ export function paint(conv: Conversation): void {
   recordThreadScroll();
   applySendPin();
   if (viewportHold) applyViewportHold();
-  else if (followBottom) scrollToBottom();
+  else if (followBottom) {
+    if (replacingConversation)
+      writeThreadScroll(
+        Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight),
+      );
+    scrollToBottom();
+  }
   updateScrollBtn();
   fillViewport();
   if (!pressing) modelStep("ViewportHolds", "Paint", "thread");
@@ -967,7 +1005,8 @@ export function resetVEye(): void {
 export function takeToolDetailConversation(): string | null {
   disclosureHold = null;
   const current = toolDetailConversation;
-  if (current) saveViewport(current);
+  if (current && viewportSavedFor !== current) saveViewport(current);
+  viewportSavedFor = null;
   toolDetailConversation = null;
   clearStatusBar();
   renderStatusBar(null);

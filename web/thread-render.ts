@@ -36,7 +36,7 @@ import {
   agentAttachmentLayout,
   agentAttachmentView,
 } from "./agent-attachments.js";
-import { enlargeFileImage, showFileInPane } from "./files.js";
+import { showFileInPane } from "./files.js";
 import {
   activityHasUsage,
   activityUsageLabel,
@@ -545,7 +545,7 @@ function assistantAttachments(
             class="agent-attachment-preview"
             type="button"
             aria-label=${view.previewLabel}
-            @click=${() => enlargeFileImage(cid, view.id)}
+            @click=${() => void showFileInPane(cid, view.id)}
           >
             <img
               src=${view.previewHref}

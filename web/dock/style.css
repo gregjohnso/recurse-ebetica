@@ -226,10 +226,10 @@ body #panes.docked.on {
   box-sizing: border-box;
   border: 0;
   padding: 0;
-  min-width: 0;
+  min-width: 64px;
   max-width: 220px;
   overflow: hidden;
-  flex-shrink: 0;
+  flex: 0 1 auto;
   font-weight: 400;
   border-radius: var(--radius-md);
   corner-shape: var(--corner-shape);
@@ -255,7 +255,7 @@ body:has(#sidebar:focus-within)
   gap: var(--space-2);
   min-width: 0;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   padding: 0 calc(var(--space-4) - var(--space-1)) 0
     calc(var(--space-3) - var(--space-1));
 }
@@ -273,21 +273,6 @@ body:has(#sidebar:focus-within)
   white-space: nowrap;
   line-height: 1;
   padding: 0;
-  margin: 0;
-}
-/* Squeezed strips show inactive tabs as their icon plus room for the close
-   button, which appears on hover. The icon side is wider so the tab's centre
-   stays on the icon: clicking a squeezed tab shows it rather than closing it. */
-#dock .dock-compact .dv-inactive-tab .dv-default-tab-content {
-  display: none;
-}
-#dock .dock-compact .dv-inactive-tab .dv-default-tab {
-  gap: 0;
-  padding: 0 calc(var(--space-1) / 2) 0 calc(var(--space-1) * 1.5);
-}
-#dock .dock-compact .dv-inactive-tab .dv-default-tab-action {
-  width: 16px;
-  height: 16px;
   margin: 0;
 }
 #dock .dv-tab.dock-new :is(.dv-default-tab-content, .dock-tab-icon) {
@@ -467,10 +452,95 @@ body:has(#dock .pane-col.fullscreen, #dock #main.fullscreen) #panes.docked {
 }
 @media (min-width: 701px) and (pointer: fine) {
   #dock .pane-col {
-    --pane-powerbar-height: 34px;
+    --pane-powerbar-height: 35px;
   }
   #dock .pane-head {
-    height: 34px;
+    height: auto;
+    min-height: 35px;
+  }
+  /* Unified desktop pane bar: Files, Artifacts, Changes, and Side share
+     Explorer's exact bar height, padding, hairline, typography, and 26px icons. */
+  #dock .pane-col > .pane-powerbar:has(.pane-powerbar-controls > *) {
+    box-sizing: border-box;
+    height: auto;
+    min-height: 35px;
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  #dock
+    .pane-powerbar
+    :is(.files-detail-head, .artifact-header, .pane-powerbar-controls) {
+    gap: var(--space-2);
+  }
+  #dock .pane-powerbar :is(.files-name, .artifact-title-select, .side-picker) {
+    font-family: var(--font-sans);
+    font-size: 0.84375rem;
+    font-weight: 600;
+    color: var(--text-strong, var(--text));
+  }
+  #dock .pane-powerbar .files-name {
+    padding: var(--space-1) 0;
+  }
+  #dock .pane-powerbar :is(.files-actions, .artifact-actions) {
+    gap: var(--space-2);
+  }
+  #dock .pane-powerbar .files-nav {
+    margin-inline-start: 0;
+    gap: var(--space-1);
+  }
+  #dock .pane-powerbar .files-position {
+    color: var(--muted);
+    font-size: 0.71875rem;
+  }
+  #dock
+    .pane-powerbar
+    :is(
+      .icon-btn,
+      .artifact-icon-btn,
+      .pane-powerbar-overflow > summary,
+      .files-actions button,
+      .files-actions a,
+      .files-nav button
+    ) {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0;
+    border-radius: var(--radius-sm);
+    corner-shape: var(--corner-shape);
+    color: var(--muted);
+  }
+  #dock
+    .pane-powerbar
+    :is(
+      .icon-btn,
+      .artifact-icon-btn,
+      .pane-powerbar-overflow > summary,
+      .files-actions button,
+      .files-actions a,
+      .files-nav button
+    )
+    svg {
+    width: 16px;
+    height: 16px;
+  }
+  @media (hover: hover) {
+    #dock
+      .pane-powerbar
+      :is(
+        .icon-btn,
+        .artifact-icon-btn,
+        .pane-powerbar-overflow > summary,
+        .files-actions button,
+        .files-actions a,
+        .files-nav button
+      ):hover {
+      background: var(--row-hover);
+      color: var(--text);
+    }
   }
 }
 #dock

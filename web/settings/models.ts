@@ -333,10 +333,7 @@ export function buildLadderSection(body: HTMLElement): void {
         )
           dirty.delete(level);
       window.dispatchEvent(new Event("recurse-ladder-changed"));
-      show(
-        "ok",
-        "Saved. Applies to new agents and agents whose level is chosen again.",
-      );
+      show("ok", "Saved. New conversations will use this model.");
     } catch {
       fail("Network error. Try again.");
     }
@@ -350,8 +347,9 @@ export function buildLadderSection(body: HTMLElement): void {
     entry: { model: string; reasoning: string },
     info: LadderState["reachability"][string] | undefined,
   ): LadderRow => {
+    const isDefault = level === defaultLevel;
     const element = document.createElement("div");
-    element.className = "row effort";
+    element.className = isDefault ? "row effort effort-default" : "row effort";
     const picker = document.createElement("div");
     picker.className = "effort-model";
     const reasoning = document.createElement("div");
@@ -360,13 +358,16 @@ export function buildLadderSection(body: HTMLElement): void {
     slider.type = "range";
     slider.min = "0";
     slider.step = "1";
-    slider.setAttribute("aria-label", `Reasoning for level ${level}`);
+    slider.setAttribute(
+      "aria-label",
+      isDefault ? "Default thinking level" : `Reasoning for level ${level}`,
+    );
     const shown = document.createElement("span");
     shown.className = "effort-reasoning-value";
     shown.setAttribute("aria-hidden", "true");
     const caption = document.createElement("span");
     caption.className = "effort-reasoning-label";
-    caption.textContent = "Reasoning";
+    caption.textContent = "Thinking";
     caption.setAttribute("aria-hidden", "true");
     reasoning.append(caption, slider, shown);
     const warning = document.createElement("p");
@@ -403,7 +404,7 @@ export function buildLadderSection(body: HTMLElement): void {
       paint();
     };
     const box = createModelBox({
-      label: `Model for level ${level}`,
+      label: isDefault ? "Default model" : `Model for level ${level}`,
       index,
       value: entry.model,
       nameOf,
@@ -429,7 +430,7 @@ export function buildLadderSection(body: HTMLElement): void {
     picker.append(box.element);
     const detail = settingsDetail(
       picker,
-      `Level ${level}`,
+      isDefault ? "Default model" : `Level ${level}`,
       () => nameOf(box.value()),
       { alwaysSheet: true },
     );

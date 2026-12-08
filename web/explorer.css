@@ -244,10 +244,19 @@
   border-top: 1px solid var(--border);
   margin: var(--space-6) 0;
 }
+.explorer-markdown.artifact-doc .content .artifact-image-frame {
+  display: block;
+  margin: var(--space-5) auto;
+  border-radius: var(--radius-md);
+}
 .explorer-markdown.artifact-doc .content img {
   display: block;
   margin: var(--space-5) auto;
   border-radius: var(--radius-md);
+}
+.explorer-markdown.artifact-doc .content .artifact-image-frame img {
+  margin: 0;
+  border-radius: 0;
 }
 .explorer-markdown.artifact-doc .content img[data-path-image] {
   cursor: pointer;
@@ -296,6 +305,7 @@
 }
 .explorer-filebar .explorer-back,
 .explorer-draw,
+.explorer-refresh,
 .explorer-download {
   flex: none;
   width: 26px;
@@ -306,7 +316,12 @@
 }
 @media (hover: hover) {
   .explorer-filebar
-    :is(.explorer-back, .explorer-draw, .explorer-download):hover {
+    :is(
+      .explorer-back,
+      .explorer-draw,
+      .explorer-refresh,
+      .explorer-download
+    ):hover {
     background: var(--row-hover);
     color: var(--text);
   }
@@ -449,19 +464,30 @@
   padding: var(--space-5);
   border: 0;
   font: 0.78125rem/1.6 var(--font-mono);
+  font-weight: 400;
+  font-style: normal;
+  font-variant-ligatures: none;
+  letter-spacing: normal;
   tab-size: 4;
   white-space: pre-wrap;
+  word-break: normal;
   overflow-wrap: break-word;
   overflow: auto;
+  scrollbar-gutter: stable;
 }
 .explorer-editor-highlight {
   pointer-events: none;
   background: var(--bg);
   color: var(--text);
-  scrollbar-width: none;
+  scrollbar-color: transparent transparent;
 }
-.explorer-editor-highlight::-webkit-scrollbar {
-  display: none;
+.explorer-editor-highlight.explorer-editor-highlight code,
+.explorer-editor-highlight.explorer-editor-highlight code * {
+  font: inherit;
+  font-weight: 400;
+  font-style: normal;
+  letter-spacing: inherit;
+  line-height: inherit;
 }
 .explorer-editor {
   position: relative;
@@ -571,6 +597,7 @@
   .explorer-filebar .btn {
     min-height: 44px;
   }
+  .explorer-editor-highlight,
   .explorer-editor {
     font-size: 1rem;
   }
@@ -579,6 +606,7 @@
   }
   .explorer-filebar .explorer-back,
   .explorer-draw,
+  .explorer-refresh,
   .explorer-download {
     width: 44px;
     height: 44px;

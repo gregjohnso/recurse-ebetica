@@ -79,6 +79,7 @@ export const SETTINGS_CATEGORY_ICONS = {
   account: outline(
     '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
   ),
+  status: outline('<path d="M21 12a9 9 0 1 1-2.6-6.4"/>'),
   tips: TIPS_ICON,
 };
 export const CHEVRON_RIGHT_ICON = outline('<path d="m9 6 6 6-6 6"/>');
@@ -86,7 +87,7 @@ export const PERSON_ICON =
   '<svg class="pico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0 2c-5 0-9 2.7-9 6v2h18v-2c0-3.3-4-6-9-6z"/></svg>';
 
 // Settings, queued messages, scroll to latest, attach, and send/stop.
-export const SETTINGS_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/></svg>`;
+export const SETTINGS_ICON = `<svg width="17" height="17" viewBox="0 0 64 64" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M29.930 61.033C28.245 60.879 26.111 60.468 24.618 60.012C21.292 58.995 18.098 57.337 15.295 55.172C12.809 53.251 11.028 51.447 9.175 48.970C6.283 45.105 4.534 41.161 3.863 36.997C3.604 35.386 3.517 34.232 3.515 32.409C3.514 30.072 3.675 28.518 4.139 26.421C5.184 21.691 7.266 17.452 10.442 13.587C11.201 12.663 12.681 11.137 13.628 10.303C14.482 9.551 16.192 8.228 16.895 7.776C19.981 5.792 22.926 4.532 26.280 3.759C28.086 3.342 29.534 3.175 31.428 3.165C32.686 3.158 33.406 3.216 34.778 3.437C35.825 3.605 37.201 3.662 37.864 3.565C38.108 3.529 38.642 3.418 39.049 3.317C40.253 3.019 40.670 2.954 41.561 2.924C42.514 2.893 43.041 2.965 43.861 3.238C44.450 3.434 44.839 3.629 45.409 4.012C45.830 4.296 46.017 4.442 47.036 5.282C47.612 5.757 48.594 6.413 49.269 6.774C51.472 7.949 52.047 8.396 52.430 9.233C52.649 9.711 52.683 10.364 52.514 10.816C52.262 11.487 51.687 11.898 50.938 11.940C50.595 11.960 50.379 11.930 49.705 11.769C47.999 11.363 46.875 11.266 45.768 11.430C44.791 11.574 43.867 11.912 43.452 12.277C43.196 12.501 43.186 12.704 43.409 13.139C43.884 14.065 45.184 15.118 47.184 16.196C47.835 16.547 47.865 16.581 47.736 16.800C47.488 17.220 46.953 17.415 46.055 17.412C44.238 17.407 41.809 16.492 39.463 14.930C38.855 14.524 38.299 14.107 37.420 13.397C36.043 12.284 35.533 11.974 34.644 11.708C32.867 11.176 29.645 11.555 26.759 12.636C21.844 14.477 17.687 17.997 15.094 22.514C14.090 24.264 13.362 26.029 12.854 27.941C12.217 30.340 12.081 33.076 12.476 35.568C13.799 43.919 20.680 51.130 28.849 52.725C30.317 53.012 30.795 53.053 32.626 53.053C34.377 53.053 34.864 53.014 36.086 52.777C42.673 51.502 48.652 46.864 51.775 40.607C52.298 39.561 52.592 38.847 52.972 37.705C53.506 36.103 53.744 35.047 54.019 33.062C54.159 32.051 54.159 29.144 54.017 28.050C53.624 24.997 52.766 22.389 51.309 19.815C50.412 18.230 49.446 16.951 48.211 15.716C47.133 14.637 45.956 13.717 44.622 12.911C44.050 12.565 44.235 12.419 45.142 12.500C48.671 12.814 52.501 15.428 55.682 19.694C57.650 22.335 59.190 25.614 59.886 28.650C60.080 29.495 60.275 30.592 60.391 31.482C60.530 32.553 60.530 35.423 60.392 36.413C60.015 39.103 59.455 41.074 58.413 43.375C55.578 49.637 50.504 54.924 44.312 58.066C41.330 59.579 38.412 60.476 34.996 60.929C34.296 61.022 33.766 61.048 32.300 61.064C31.296 61.075 30.229 61.061 29.930 61.033Z"/></svg>`;
 export const MESSAGE_ICON = `<svg class="message-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v12H8l-4 3V5z"/><path d="M8 9h8M8 13h5"/></svg>`;
 export const SCROLL_DOWN_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M6 13l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 export const ATTACH_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12.5l-8.5 8.5a5 5 0 01-7-7L14 5.5a3.5 3.5 0 015 5l-8.5 8.5a2 2 0 01-3-3L15 8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
@@ -157,3 +158,47 @@ const ICON_PATHS: Record<string, string> = {
 };
 export const actionIcon = (name: string): string =>
   outline(ICON_PATHS[name] ?? ICON_PATHS.tag);
+
+// Sidebar agent-status glyphs (16×16 viewBox, bare round-cap strokes).
+const STATUS_GLYPHS: Record<string, string> = {
+  running:
+    '<path d="M8 2.1A5.9 5.9 0 1 1 2.7 10.6" stroke="currentColor" stroke-width="1.95" stroke-linecap="round"/>',
+  working:
+    '<path d="M8 2.4A5.6 5.6 0 1 1 3.0 10.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity="0.72"/>',
+  waiting:
+    '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.85"/>',
+  "waiting-child":
+    '<circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.25" opacity="0.72"/>',
+  idle: '<circle cx="8" cy="8" r="5.1" stroke="currentColor" stroke-width="1.4" opacity="0.62"/>',
+  "taken-over":
+    '<circle cx="8" cy="8" r="5.1" stroke="currentColor" stroke-width="1.4" opacity="0.75"/>',
+  interrupted:
+    '<path d="M5.6 4.2v7.6M10.4 4.2v7.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  interrupting:
+    '<rect x="4.3" y="4.3" width="7.4" height="7.4" rx="1.8" fill="currentColor"/>',
+  stopping:
+    '<rect x="4.3" y="4.3" width="7.4" height="7.4" rx="1.8" fill="currentColor"/>',
+  error:
+    '<path d="M8 3.2v5.4" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/><circle cx="8" cy="11.9" r="1.2" fill="currentColor"/>',
+  deleting: '<circle cx="8" cy="8" r="3" fill="currentColor" opacity="0.55"/>',
+  draft:
+    '<circle cx="8" cy="8" r="4.8" stroke="currentColor" stroke-width="1.3" opacity="0.5"/>',
+  unknown:
+    '<circle cx="8" cy="8" r="4.8" stroke="currentColor" stroke-width="1.3" opacity="0.45"/>',
+};
+
+/** States whose ring/arc leaves the center open for the unread dot. */
+export const STATUS_RING_STATES = new Set([
+  "running",
+  "working",
+  "waiting",
+  "waiting-child",
+  "idle",
+  "taken-over",
+]);
+
+export const statusMarkSvg = (state: string): string =>
+  `<svg class="state-glyph" viewBox="0 0 16 16" fill="none" aria-hidden="true">${STATUS_GLYPHS[state] ?? STATUS_GLYPHS.unknown}</svg>`;
+
+export const STATUS_DOT_SVG =
+  '<svg class="state-dot" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="2.45" fill="currentColor"/></svg>';

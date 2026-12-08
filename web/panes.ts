@@ -108,13 +108,15 @@ installPaneChrome(panesEl);
 panesEl.addEventListener("comments-submitting", (event) => {
   const pane = paneForTarget(event.target);
   const id = pane?.dataset.pane;
-  // Invariant: Submitting Artifact comments never changes pane visibility or
-  // the saved window layout, including while delivery is still pending.
-  if (id === ARTIFACTS_PANE_ID) return;
-  // Invariant: Other persisted comments retain their existing close behaviour
-  // without discarding another pane's staged draft.
-  if (id && closePane(id, true, true, true) && fileTabs.has(id))
-    desktopDock.showChat();
+  if (isMobile()) {
+    if (id && id !== ARTIFACTS_PANE_ID) closePane(id, true, true, true);
+    return;
+  }
+  // Desktop: keep the README/file/artifact tab open and focus or open Chat.
+  if (fullId) toggleFull(fullId);
+  desktopDock.showChat(true);
+  scrollEl.tabIndex = -1;
+  desktopDock.focusControl("chat", scrollEl);
 });
 
 const mq = matchMedia("(max-width: 700px)");
@@ -130,8 +132,7 @@ const desktopDock = new DesktopDock(panesEl, {
   prepare: (ids) => fileTabs.prepare(ids),
   restore: (ids) => {
     const extra = [...open].filter((id) => !ids.includes(id));
-    if (extra.length && (selectionCommentOwner() || pendingCommentCount()))
-      return false;
+    if (extra.length && selectionCommentOwner()) return false;
     for (const id of extra) closePane(id);
     for (const id of ids) {
       open.add(id);
@@ -534,6 +535,7 @@ interface OpenPaneOptions {
   // Keyboard opens focus the body; mobile modal opens focus the heading.
   focusTarget?: "heading" | "body";
   focusEntry?: boolean; // Desktop: new opens focus [data-pane-entry].
+  nearId?: string;
 }
 
 function usableFocusOrigin(
@@ -565,6 +567,7 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
       return false;
     if (isMobile())
       for (const paneId of Array.from(open)) closePane(paneId, true);
+    if (fullId) toggleFull(fullId);
     desktopDock.showChat(true);
     scrollEl.tabIndex = -1;
     desktopDock.focusControl("chat", scrollEl);
@@ -613,7 +616,7 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
   if (usableFocusOrigin(origin)) focusOrigins.set(id, origin);
   // Invariant: Phones replace their one overlay; desktop opens a tab without
   // discarding other windows. Automatic opens never take DOM focus.
-  desktopDock.opening(id, !focusHeading);
+  desktopDock.opening(id, !focusHeading, options.nearId);
   if (isMobile()) {
     open.clear();
     for (const paneId of Array.from(bodies.keys())) forgetPaneState(paneId);
@@ -886,8 +889,14 @@ function focusPaneContent(id: string, heading = false, entry = false): boolean {
   );
   const body = column?.querySelector<HTMLElement>(".pane-body");
   const input = entry && body?.querySelector<HTMLElement>("[data-pane-entry]");
+  const terminalInput = body?.querySelector<HTMLElement>(
+    ".terminal-host .xterm-helper-textarea",
+  );
   const title = column?.querySelector<HTMLElement>(".pane-title");
-  const target = input || (heading || body?.inert ? title : body);
+  const target =
+    input ||
+    (!body?.inert && terminalInput) ||
+    (heading || body?.inert ? title : body);
   if (!target) {
     if (isMobile() || !open.has(id)) return false;
     desktopDock.focusControl(id, () => bodies.get(id) ?? null);

@@ -855,6 +855,13 @@ export function keepUnsentSelection(pane: CommentPane): void {
     stageSelectionComment(false, false);
 }
 
+/** Stage any typed popover draft and close the floating popover on session switch. */
+export function saveOpenSelectionDraft(): void {
+  if (!selectionDraft) return;
+  keepUnsentSelection(selectionDraft.pane);
+  cancelSelectionComment();
+}
+
 function stageSelectionComment(allowEmpty = false, focusCard = true): void {
   const draft = selectionDraft;
   if (!draft) return;

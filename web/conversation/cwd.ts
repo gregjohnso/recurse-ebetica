@@ -41,11 +41,13 @@ export function showConversationCwd(conv: Conversation | null): void {
     paintCwd("");
     return;
   }
-  // Invariant: An agent can change directory during a turn; reread when its
-  // message count, run or status moves, and keep the last path meanwhile.
-  const key = `${conv.msg_count}:${conv.active_run ?? ""}:${conv.status}`;
+  // Invariant: An agent can change directory during or after a turn; reread
+  // when its message count, run, status, or updated stamp moves, and keep the
+  // last path meanwhile.
+  const node = state.nodes[conv.id];
+  const fallback = node?.cwd || node?.workdir || "";
+  const key = `${conv.msg_count}:${conv.active_run ?? ""}:${conv.status}:${node?.updated ?? ""}:${fallback}`;
   if (conv.id === shownId && key === shownKey) return;
-  const fallback = state.nodes[conv.id]?.workdir || "";
   if (conv.id !== shownId) paintCwd(fallback);
   shownId = conv.id;
   shownKey = key;
@@ -59,6 +61,12 @@ export function showConversationCwd(conv: Conversation | null): void {
     .then((body: { root?: unknown } | null) => {
       if (mine !== request) return;
       const cwd = (typeof body?.root === "string" && body.root) || fallback;
+      if (cwd)
+        window.dispatchEvent(
+          new CustomEvent("recurse:cwd-changed", {
+            detail: { cid: conv.id, root: cwd },
+          }),
+        );
       if (!cwd && !line.hidden) return;
       paintCwd(cwd);
     });

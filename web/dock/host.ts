@@ -117,15 +117,22 @@ export function loadDockStyles(): Promise<void> {
     link.id = "dockview-css";
     link.rel = "stylesheet";
     const version = document.body.dataset.version;
+    let triedFallback = !version;
     link.href = version
       ? `/static/dockview.css?v=${encodeURIComponent(version)}`
       : "/static/dockview.css";
     link.onload = () => resolve();
     link.onerror = () => {
+      if (!triedFallback) {
+        triedFallback = true;
+        link.href = "/static/dockview.css";
+        return;
+      }
       link.remove();
       reject(new Error("Window styles could not load"));
     };
     if (!existing) document.head.append(link);
+    if (link.sheet) resolve();
   });
 }
 
@@ -169,10 +176,8 @@ export function createDockHost(
       const strip =
         group.element.querySelector<HTMLElement>(".dv-tabs-container");
       if (!strip) continue;
-      strip.classList.remove("dock-compact");
       const width = strip.clientWidth;
       const extent = strip.scrollWidth;
-      strip.classList.toggle("dock-compact", extent > width);
       const active = strip.querySelector<HTMLElement>(".dv-active-tab");
       if (!active) continue;
       const prior = tabLayouts.get(strip);
@@ -703,18 +708,28 @@ export function createDockHost(
         )[0]?.activePanel
     );
   };
+  const captureScrollers = (root: HTMLElement) =>
+    [root, ...root.querySelectorAll<HTMLElement>("*")]
+      .filter((element) => element.scrollTop || element.scrollLeft)
+      .map(
+        (element) => [element, element.scrollTop, element.scrollLeft] as const,
+      );
   const restoreLayout = (layout: SerializedDockview | null): void => {
     const restoreFocus = captureFocus(document.documentElement);
+    const savedScrolls: (readonly [HTMLElement, number, number])[] = [];
     restoring = true;
     quiet = true;
     parking ||= document.createElement("div");
     parking.className = "dock-parking";
-    parking.hidden = true;
+    parking.inert = true;
     container.append(parking);
     try {
       for (const panel of api.panels) {
         const content = callbacks.element(panel.id);
-        if (content) adopt(parking, content);
+        if (content) {
+          savedScrolls.push(...captureScrollers(content));
+          adopt(parking, content);
+        }
       }
       pending.clear();
       if (layout) api.fromJSON(layout);
@@ -725,6 +740,13 @@ export function createDockHost(
     }
     stripFocus();
     place();
+    for (const [element, top, left] of savedScrolls) {
+      if (!element.isConnected) continue;
+      element.scrollTop = top;
+      element.scrollLeft = left;
+    }
+    if (savedScrolls.length)
+      window.dispatchEvent(new Event("recurse:dock-restored"));
     restoreFocus();
   };
   commands = createWindowCommands(api, {
@@ -793,7 +815,12 @@ export function createDockHost(
         restoreFocus();
       }
     },
-    show(spec: DockPanelSpec, background = false, closed?: DockPlace) {
+    show(
+      spec: DockPanelSpec,
+      background = false,
+      closed?: DockPlace,
+      nearId?: string,
+    ) {
       const existing = api.getPanel(spec.id);
       if (existing) {
         if (!background) {
@@ -807,8 +834,10 @@ export function createDockHost(
       const opening = commands.takeOpening();
       if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
       const chat = api.getPanel("chat");
+      const opener = nearId ? api.getPanel(nearId) : undefined;
       const near =
         opening?.group.activePanel ||
+        opener ||
         (spec.id === "chat" ? undefined : (spec.file && chat) || targetGroup());
       const reference = near || chat || api.activePanel;
       const active =
@@ -817,7 +846,7 @@ export function createDockHost(
           : null;
       quiet = background;
       try {
-        if (!opening && closed?.after === arrangement(api.toJSON()))
+        if (!opening && !opener && closed?.after === arrangement(api.toJSON()))
           reopen(spec.id, closed.before, background);
         else
           api.addPanel({

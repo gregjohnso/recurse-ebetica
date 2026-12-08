@@ -4,6 +4,7 @@
 import { $ } from "./dom.js";
 
 const phone = matchMedia("(max-width: 700px)");
+const embedded = document.documentElement.hasAttribute("data-embed");
 const controls = $("#conv-controls")!;
 const home = controls.parentElement!;
 const next = controls.nextElementSibling;
@@ -12,7 +13,7 @@ let touched = -Infinity;
 let last = 0;
 
 function place(): void {
-  if (phone.matches) scroll.before(controls);
+  if (phone.matches && !embedded) scroll.before(controls);
   else home.insertBefore(controls, next);
   controls.classList.remove("away");
 }

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { FffWorker } from "../extensions/extra/fff/fff_worker";
 import { registerExplorerRoutes } from "./explorer";
+import { registerTerminalRoutes } from "./terminal";
 
 import { buildInstance, type Instance } from "../agents/instance";
 import type { TranscriptQuery } from "../agents/durable/transcript";
@@ -662,6 +663,10 @@ export async function buildApp(options: AppOptions): Promise<App> {
     search: (cid, cwd, query, signal) =>
       durable.searchService(FffWorker).fileNames(cid, cwd, query, signal),
   });
+  const terminal = registerTerminalRoutes(router, {
+    cwd: filesDeps.imageCwd,
+    signal: instance.shutdownController.signal,
+  });
 
   const loopLag = new LoopLag({
     logger: logger("loop_lag", sink),
@@ -804,6 +809,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
       running = startServer({
         tailscaleSocket: socket,
         handler,
+        websocket: terminal.websocket,
         logger: web,
         host: o.host,
         port: o.port,
@@ -814,20 +820,21 @@ export async function buildApp(options: AppOptions): Promise<App> {
           // Invariant: Requests served during the drain may queue agent-store
           // writes: the store is disposed only once the drain ends or hits its
           // bound.
-          await explorer
-            .close()
-            .finally(() =>
-              instance.shutdown(drained).finally(() => config.close()),
-            );
+          await Promise.allSettled([
+            explorer.close(),
+            terminal.close(),
+          ]).finally(() =>
+            instance.shutdown(drained).finally(() => config.close()),
+          );
           await sink.file?.close().catch(() => undefined);
         },
       });
     } catch (error) {
       // Invariant: The watcher is already running: stop it before failing (port
       // in use).
-      await explorer
-        .close()
-        .finally(() => instance.shutdown().finally(() => config.close()));
+      await Promise.allSettled([explorer.close(), terminal.close()]).finally(
+        () => instance.shutdown().finally(() => config.close()),
+      );
       throw error;
     }
     loopLag.start();

@@ -9,6 +9,7 @@ import {
   browserCache,
   leaveBrowser,
   navigateBrowser,
+  refreshBrowser,
   renderBrowser,
 } from "./browser.js";
 import { read } from "./io.js";
@@ -31,6 +32,7 @@ registerPane({
     );
   },
   render: renderBrowser,
+  refresh: refreshBrowser,
 });
 
 /** Open a file path in the shared Explorer file tab, reusing any open tab. */

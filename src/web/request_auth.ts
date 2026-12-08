@@ -439,6 +439,8 @@ function operatorOnlyPath(path: string): boolean {
   return (
     normalized === "/api/settings" ||
     normalized.startsWith("/api/settings/") ||
+    normalized === "/api/terminal" ||
+    normalized.startsWith("/api/terminal/") ||
     normalized === "/api/pi" ||
     normalized.startsWith("/api/sidebar/") ||
     normalized === "/api/v1/agents/tags" ||

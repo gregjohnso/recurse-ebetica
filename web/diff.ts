@@ -15,6 +15,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { repeat } from "lit/directives/repeat.js";
 import { ref } from "lit/directives/ref.js";
 import { safeMarkdown } from "./thread-render/reply-html.js";
+import { ensureStylesheet } from "./util.js";
 import {
   fetchPaneData,
   focusPaneControl,
@@ -94,13 +95,7 @@ interface DiffEl extends HTMLElement {
   _diffHash?: string;
 }
 
-if (!document.getElementById("diff-pane-css")) {
-  const l = document.createElement("link");
-  l.id = "diff-pane-css";
-  l.rel = "stylesheet";
-  l.href = "/static/diff.css";
-  document.head.appendChild(l);
-}
+ensureStylesheet("diff-pane-css", "diff.css");
 
 // Mutation-invalidated per-agent summaries; ordinary polls reuse cache.
 const cache = new Map<string, CacheEntry>();

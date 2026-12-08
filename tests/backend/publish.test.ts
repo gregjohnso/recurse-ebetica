@@ -127,3 +127,48 @@ test("a publication records its path without copying; uploads stay at 25 MB", ()
     expect(await removeFile(collection, "owner", String(other.id))).toBe(true);
     expect(await publishedFiles(collection, "owner")).toHaveLength(1);
   }));
+
+test("publishing an image snapshots its bytes so overwriting the file preserves earlier turns", () =>
+  withCollection(async (collection) => {
+    const folder = join(collection, "..");
+    const figure = join(folder, "fig.png");
+    const png1 = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4,
+    ]);
+    const png2 = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6, 5,
+    ]);
+    await writeFile(figure, png1);
+    const first = await registerFile(
+      collection,
+      "owner",
+      "a".repeat(32),
+      "call-1",
+      "fig.png",
+      folder,
+    );
+    expect(first.path).toBeUndefined();
+    expect(first.inline_media_type).toBe("image/png");
+    expect(first.size).toBe(png1.length);
+
+    await writeFile(figure, png2);
+    const second = await registerFile(
+      collection,
+      "owner",
+      "b".repeat(32),
+      "call-2",
+      "fig.png",
+      folder,
+    );
+    expect(second.id).not.toBe(first.id);
+    expect(second.size).toBe(png2.length);
+
+    const firstBlob = new Uint8Array(
+      await Bun.file(join(collection, `${first.id}.blob`)).arrayBuffer(),
+    );
+    const secondBlob = new Uint8Array(
+      await Bun.file(join(collection, `${second.id}.blob`)).arrayBuffer(),
+    );
+    expect(firstBlob).toEqual(png1);
+    expect(secondBlob).toEqual(png2);
+  }));

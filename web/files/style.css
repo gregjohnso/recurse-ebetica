@@ -291,20 +291,15 @@
   .file-tab .files-back {
     display: none;
   }
-  .file-tab .files-view {
-    --files-detail-bar-height: calc(44px + 2 * var(--space-1));
-    scroll-padding-top: calc(var(--files-detail-bar-height) + var(--space-1));
-  }
-  .file-tab .files-detail-bar {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-raised);
-    box-sizing: border-box;
-    height: var(--files-detail-bar-height);
-    background: var(--panel);
+  #dock .file-tab > .pane-body.files-view {
+    padding: 0;
   }
   #dock .file-tab .files-detail-bar {
-    background: var(--bg);
+    display: none;
+  }
+  .file-tab .files-view {
+    --files-detail-bar-height: 0px;
+    scroll-padding-top: var(--space-1);
   }
 }
 .pane-body.files-view:has(> .files-detail > .image-zoom-viewport) {
@@ -524,6 +519,19 @@
   padding: 0;
   gap: 0;
 }
+.image-zoom-viewport:has(> .files-pdf[data-pdf-pages="multi"]) {
+  display: block;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+}
+.image-zoom-viewport:has(> .files-pdf[data-pdf-pages="multi"]) > .files-pdf {
+  margin-inline: auto;
+  transform: none;
+}
+.image-zoom-viewport:has(> .files-pdf[data-pdf-pages="multi"])
+  > .image-zoom-reset {
+  display: none;
+}
 .image-zoom-viewport .files-pdf[data-pdf-pages="multi"] {
   width: min(100cqw, 920px);
 }
@@ -637,6 +645,9 @@ button.files-preview-placeholder {
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border);
   background: var(--panel);
+}
+.pane-powerbar .files-detail-head {
+  background: transparent;
 }
 .files-detail-title {
   flex: 1;

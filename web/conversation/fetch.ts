@@ -535,12 +535,17 @@ export function startRelatedPrefetch(id: string): void {
   // otherwise stay stuck forever. Waiting work is deduplicated by queue key.
   backgroundWork.enqueue("warm-conversation:" + id, (signal) => {
     prefetchInFlight.add(id);
-    return fetchConvView(id, false, null, "prefetch", signal).finally(() => {
-      prefetchInFlight.delete(id);
-      // Invariant: An aborted warm read fetched nothing, so it must not start a
-      // cooldown that would skip this neighbour on the next poll.
-      if (!signal.aborted) prefetchedAt[id] = Date.now();
-    });
+    return fetchConvView(id, false, null, "prefetch", signal)
+      .then(async ({ conv }) => {
+        if (signal.aborted || !conv || id === state.selectedId) return;
+        if (conv.backend === "durable") await refreshRowThread(id, signal);
+      })
+      .finally(() => {
+        prefetchInFlight.delete(id);
+        // Invariant: An aborted warm read fetched nothing, so it must not start a
+        // cooldown that would skip this neighbour on the next poll.
+        if (!signal.aborted) prefetchedAt[id] = Date.now();
+      });
   });
 }
 

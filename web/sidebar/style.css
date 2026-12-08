@@ -51,6 +51,7 @@
 :where(#agent-list:focus-within) .agent.selected { --row-bg: var(--row-selected); background: var(--row-bg); }
 :where(#agent-list:focus-within) .agent.selected .title { color: var(--text-strong); }
 .agent.cursor { border-color: transparent; }
+.agent.cursor:not(.selected) { --row-bg: var(--row-hover); background: var(--row-bg); border-color: var(--row-cursor); }
 :where(#agent-list:focus-within) .agent.cursor, .agent.draft-row { border-color: var(--row-cursor); }
 /* Spec: compact sidebar overrides apply only on phones. */
 @media (max-width: 700px) {
@@ -62,7 +63,7 @@
   #agent-list .agent.cursor:not(.armed, .drop-ok, .drop-bad, .drag-source) { border-color: var(--row-cursor); }
   #sidebar #brand { padding: var(--space-3) var(--space-5); gap: var(--space-3); }
   #brand, .backend-heading strong { font-size: 0.9375rem; }
-  #agent-list .agent .agent-state { width: 12px; min-width: 12px; height: 12px; }
+  #agent-list .agent .agent-state { width: 14px; min-width: 14px; height: 14px; }
   #agent-list .agent .kids { padding-block: 0; }
 }
 /* One value moves both tray and contents, so they cannot overlap while settling. */
@@ -82,11 +83,6 @@
   #agent-list .agent[data-swiping] > .row1 { grid-area: 1 / 1; }
   #agent-list .agent[data-swiping="drag"] { transition: none; }
   #agent-list .agent[data-swiping] .row-actions { display: none; }
-  #agent-list .agent:not([data-swiping]) .phone-row-menu { display: inline-flex; position: absolute;
-    right: 2px; top: 50%; transform: translateY(-50%); background: var(--row-bg, var(--panel));
-    opacity: 0; pointer-events: none; z-index: var(--z-raised); }
-  #agent-list .agent:focus-visible .phone-row-menu, #agent-list .phone-row-menu:focus-visible {
-    opacity: 1; pointer-events: auto; }
   #agent-list .agent:has(.phone-row-menu) .row-actions { display: none; }
   .swipe-tray { display: flex; grid-area: 1 / 1; position: relative; justify-self: start; box-sizing: border-box;
     width: var(--swipe-size); min-width: 0; overflow: clip; align-items: center; gap: var(--space-3);
@@ -113,6 +109,8 @@
   border-color: var(--accent-dim); }
 .agent.drop-ok { border-color: var(--accent);
   --row-bg: color-mix(in srgb, var(--accent) 14%, var(--panel)); background: var(--row-bg); }
+.tree-section-header.drop-ok { border-radius: var(--radius-md); outline: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel)); }
 .agent.drop-bad { border-color: var(--danger);
   --row-bg: color-mix(in srgb, var(--danger) 12%, var(--panel)); background: var(--row-bg); cursor: no-drop; }
 .agent.drop-between { position: relative; }
@@ -128,57 +126,36 @@
 .agent .agent-state { width: 14px; min-width: 14px; height: 14px; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--muted); }
-.agent .state-mark { width: 10px; height: 10px; flex: none; border-radius: 50%;
-  border: 1px solid currentColor; background: currentColor; }
-.agent .agent-state.running, .agent .agent-state.working {
+.agent .state-mark { position: relative; width: 14px; height: 14px; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; background: none; }
+.agent .state-mark svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.agent .state-dot { pointer-events: none; }
+/* Activity + control colors: emerald green for agent activity/waiting,
+   muted gray for read idle (brightens when unread), warm orange when taken
+   over across all non-error states, amber for stopped/stopping, red for error. */
+.agent .agent-state:is(.running, .working, .waiting, .waiting-child) {
   color: var(--running-strong); }
-.agent .agent-state.running .state-mark, .agent .agent-state.working .state-mark {
-  background: transparent; border-width: 2px; border-top-color: transparent;
-  animation: state-spin 1.14s linear infinite; will-change: transform; }
-.agent .agent-state.working .state-mark { border-width: 1px; opacity: .75; }
-/* Needs input: a finished turn the operator has not seen, a yellow
-   asterisk (NEEDS_INPUT_ICON). */
-.agent .agent-state.needs-input { color: var(--warn); }
-.agent .agent-state.needs-input .state-mark { display: inline-flex;
-  width: 10px; height: 10px; border: 0; background: none; }
-.agent .agent-state.needs-input .state-mark svg { width: 100%; height: 100%; }
-/* Waiting: the agent's own turn settled but background work continues —
-   a hollow green ring with a centered dot, deliberately static while the
-   live-turn states spin, so a parked branch never reads as active. */
-.agent .agent-state.waiting { color: var(--running-strong); }
-.agent .agent-state.waiting .state-mark { background:
-  radial-gradient(circle, currentColor 1.5px, transparent 1.7px);
-  border-width: 1.5px; }
-.agent .agent-state.idle .state-mark { width: 8px; height: 8px;
-  border-width: 1.5px; background: transparent; }
-/* Taken over: the operator holds this agent. Its marks are the usual ones
-   (idle ring, spinner, waiting ring) in orange instead of green. */
-.agent .agent-state.taken-over .state-mark { width: 8px; height: 8px;
-  border-width: 1.5px; background: transparent; }
-.agent .agent-state.held:is(.taken-over, .running, .working, .waiting) {
+.agent .agent-state.idle { color: var(--text-faint); }
+.agent .agent-state.idle.unread { color: var(--text); }
+.agent .agent-state:is(.interrupting, .stopping, .interrupted) { color: var(--warn); }
+.agent .agent-state.held:not(.error) {
   color: color-mix(in oklch, var(--warn) 65%, var(--danger)); }
-.agent .agent-state.interrupting, .agent .agent-state.stopping { color: var(--warn); }
-.agent .agent-state.interrupting .state-mark,
-.agent .agent-state.stopping .state-mark { border-radius: 1px; } /* radius-check: allow a status mark */
-.agent .agent-state.interrupted { color: var(--warn); }
-.agent .agent-state.interrupted .state-mark { background: transparent; border-width: 2px; }
 .agent .agent-state.error { color: var(--danger); }
-.agent .agent-state.error .state-mark { border-radius: 1px; transform: rotate(45deg); } /* radius-check: allow a status mark */
-.agent .agent-state.unknown .state-mark { background: transparent; border-style: dotted; }
-.agent .agent-state.draft .state-mark { background: transparent; border-style: dashed; }
+.agent .agent-state:is(.running, .working) .state-glyph {
+  animation: state-spin 1.14s linear infinite; will-change: transform; }
+.agent .agent-state:is(.waiting, .waiting-child, .interrupting, .stopping, .deleting) .state-glyph {
+  animation: state-pulse 2.4s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) {
-  .agent .agent-state.running .state-mark,
-  .agent .agent-state.working .state-mark { animation: none; }
+  .agent .agent-state .state-glyph { animation: none; }
 }
 @media (forced-colors: active) {
-  .agent .agent-state.running .state-mark,
-  .agent .agent-state.working .state-mark { animation: none; }
-  /* Gradients flatten in forced colors: keep the waiting dot painted so
-     waiting never collapses into working. */
-  .agent .agent-state.waiting .state-mark { forced-color-adjust: none; }
+  .agent .agent-state .state-glyph { animation: none; }
 }
-.agent .title { flex: 1; min-width: 0; font-size: 0.84375rem; font-weight: 600;
+.agent .title { flex: 1; min-width: 0; font-size: 0.84375rem; font-weight: 400;
+  color: color-mix(in srgb, var(--text) 82%, var(--muted));
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent:is(.unread, .selected) .title { font-weight: 600; color: var(--text); }
 /* inline rename: the title turns into this field in place (F2 or long-press) */
 .agent .rename-input { flex: 1; min-width: 0; font-family: inherit;
   font-size: 0.84375rem; font-weight: 600; color: var(--text);
@@ -254,6 +231,7 @@
   /* Phones have a full-screen agent list below one conversation entry. */
   #sidebar #brand { min-height: calc(44px + env(safe-area-inset-top));
     box-sizing: border-box; padding: env(safe-area-inset-top) var(--space-3) 0; }
+  #sidebar #brand > img { display: none; }
   #brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #agent-list-actions { display: flex; flex: none; margin-left: auto; }
   #agent-list .agent { min-height: 34px; }
@@ -292,9 +270,11 @@
   .agent:has(.kids) .time { min-width: 3ch; }
 }
 
-#agent-list-foot { flex: none; display: flex; align-items: center; gap: var(--space-2);
-  padding: var(--space-2) var(--content-inset); border-top: 0; }
+#agent-list-foot { order: -1; flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: 0 0 0 var(--content-inset); border-top: 0; }
 #agent-list-foot:not(:has(> button)) { display: none; }
+#agent-list-foot > #settings-btn { order: -1; }
+#agent-list-foot > #new-side { margin-inline-start: auto; }
 #agent-list-foot > :is(#new-side, #settings-btn) {
   box-sizing: border-box; flex: none; width: 38px; height: 38px; min-width: 0; min-height: 0;
   margin: 0; padding: 0; border: 1px solid transparent;
@@ -311,6 +291,9 @@
     background: var(--row-hover); color: var(--text); }
 }
 #agent-list-foot .settings-label { display: none; }
+@media (max-width: 700px) {
+  #agent-list-foot { display: none; }
+}
 @media (min-width: 701px) {
   #sidebar:not(.desktop-hidden) ~ :is(#main, #panes, #pane-rail) #new-top { display: none; }
 }
@@ -323,6 +306,7 @@
    Fold targets extend above their bottom-aligned labels on phones. */
 .tree-section-header { display: flex; align-items: center; gap: var(--space-2);
   margin-top: var(--space-3); -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+#agent-list > .tree-section-header:first-child { margin-top: 0; }
 .tree-section-toggle { flex: 1; min-width: 0; display: flex; align-items: flex-end;
   gap: var(--space-2); padding: var(--space-2) var(--space-3) 0; border: 0; border-radius: 8px;
   background: none; color: var(--muted); font: inherit; font-size: 0.6875rem; font-weight: 700;

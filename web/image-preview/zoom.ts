@@ -116,7 +116,18 @@ export function installFrameZoom(
     const limitY = Math.max(0, (frame.offsetHeight * scale - height) / 2);
     return { bottom, height, limitX, limitY };
   };
+  const nativeScroll = () => frame.dataset.pdfPages === "multi";
   const paint = () => {
+    if (nativeScroll()) {
+      scale = 1;
+      x = 0;
+      y = 0;
+      alignedTop = false;
+      frame.style.transform = "";
+      viewport.dataset.zoomed = "false";
+      if (!controls) reset.hidden = true;
+      return;
+    }
     const { height, limitX, limitY } = viewportMetrics();
     if (!alignedTop && scale === 1 && frame.offsetHeight > height + 2) {
       y = limitY;
@@ -162,6 +173,7 @@ export function installFrameZoom(
     controls.zoomOut.onclick = () => stepZoom(0.5);
     viewport.addEventListener("keydown", (event) => {
       if (
+        nativeScroll() ||
         scale === 1 ||
         event.altKey ||
         event.ctrlKey ||
@@ -182,6 +194,7 @@ export function installFrameZoom(
   viewport.addEventListener(
     "wheel",
     (event) => {
+      if (nativeScroll()) return;
       event.preventDefault();
       const delta = wheelPixels(event, viewport);
       const { height } = viewportMetrics();
@@ -203,12 +216,21 @@ export function installFrameZoom(
     { passive: false },
   );
   viewport.addEventListener("dblclick", (event) => {
-    if (lastPointerTouch || (event.target as Element).closest("button")) return;
+    if (
+      nativeScroll() ||
+      lastPointerTouch ||
+      (event.target as Element).closest("button")
+    )
+      return;
     event.preventDefault();
     zoom(scale === 1 ? 2 : 1, event.clientX, event.clientY);
   });
   viewport.addEventListener("pointerdown", (event) => {
-    if ((event.target as Element).closest("button") || event.button !== 0)
+    if (
+      nativeScroll() ||
+      (event.target as Element).closest("button") ||
+      event.button !== 0
+    )
       return;
     lastPointerTouch = event.pointerType !== "mouse";
     if (!pointers.size) {

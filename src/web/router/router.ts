@@ -26,6 +26,8 @@ export interface Exchange {
   readonly state: Record<string, unknown>;
   /** Lift Bun's idle timeout for this request (long routes). */
   disableTimeout(): void;
+  /** Upgrade an HTTP request to a WebSocket on the active Bun server. */
+  upgrade?(data?: unknown): boolean;
 }
 
 type ParsedUrl = InstanceType<typeof URL>;

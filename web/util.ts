@@ -95,3 +95,16 @@ export function relTime(ts: number): string {
   if (s < 86400) return Math.floor(s / 3600) + "h";
   return Math.floor(s / 86400) + "d";
 }
+
+/** Attach a lazy static stylesheet once, versioned with the active frontend build. */
+export function ensureStylesheet(id: string, filename: string): void {
+  if (document.getElementById(id)) return;
+  const link = document.createElement("link");
+  link.id = id;
+  link.rel = "stylesheet";
+  const version = document.body?.dataset?.version;
+  link.href = version
+    ? `/static/${filename}?v=${encodeURIComponent(version)}`
+    : `/static/${filename}`;
+  document.head.appendChild(link);
+}

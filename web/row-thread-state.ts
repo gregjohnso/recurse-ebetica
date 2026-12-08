@@ -241,8 +241,11 @@ const COLD_READ_SHARE_MS = 10_000;
 // read settles a run. The same page feeds settled tools. Unavailable/stale
 // pages retain rows; instance changes rebuild instead of blanking the thread.
 // Overlapping first reads of one thread share a request.
-export function refreshRowThread(id: string): Promise<boolean> {
-  if (rowThreads.has(id)) return readRowThread(id);
+export function refreshRowThread(
+  id: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (rowThreads.has(id)) return readRowThread(id, signal);
   const epoch = rowThreadEpoch.get(id);
   const pending = coldReads.get(id);
   const at = performance.now();
@@ -252,14 +255,17 @@ export function refreshRowThread(id: string): Promise<boolean> {
     at - pending.at < COLD_READ_SHARE_MS
   )
     return pending.read;
-  const read = readRowThread(id).finally(() => {
+  const read = readRowThread(id, signal).finally(() => {
     if (coldReads.get(id)?.read === read) coldReads.delete(id);
   });
   coldReads.set(id, { epoch, at, read });
   return read;
 }
 
-async function readRowThread(id: string): Promise<boolean> {
+async function readRowThread(
+  id: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
   const held = rowThreads.get(id);
   const version = rowReadVersion.get(id);
   // Invariant: Per-request identity (row-thread.readSerialApplies, unit-tested
@@ -273,6 +279,8 @@ async function readRowThread(id: string): Promise<boolean> {
     try {
       const response = await backendFor(id).api(
         `/api/conversations/${id}/view?${query}`,
+        signal ? { signal } : undefined,
+        signal ? { availability: "optional", timeoutMs: 10_000 } : undefined,
       );
       if (!response.ok) return null;
       return (await response.json()) as ViewPage;
