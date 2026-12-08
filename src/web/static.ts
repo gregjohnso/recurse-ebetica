@@ -716,9 +716,12 @@ export function registerStaticRoutes(
       "text/html",
       PRIVATE_REVALIDATE,
     );
+    const rawHost = ex.request.headers.get("host") || ex.url.host;
+    const safeHost = /^[A-Za-z0-9._:\[\]-]+$/.test(rawHost) ? rawHost : "";
+    const wsConnect = safeHost ? ` ws://${safeHost} wss://${safeHost}` : "";
     response.headers.set(
       "content-security-policy",
-      "font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' data: blob:; object-src 'none'; base-uri 'self'",
+      `font-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'${wsConnect} data: blob:; object-src 'none'; base-uri 'self'`,
     );
     return response;
   });

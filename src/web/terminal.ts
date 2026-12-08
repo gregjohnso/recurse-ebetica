@@ -58,7 +58,13 @@ function sameOriginAllowed(request: Request): boolean {
     request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
     request.headers.get("host") ||
     new URL(request.url).host;
-  return parsed.host.toLowerCase() === host.toLowerCase();
+  const hostName = host
+    .replace(/^\[([^\]]+)\](?::\d+)?$/, "$1")
+    .replace(/:\d+$/, "");
+  return (
+    parsed.host.toLowerCase() === host.toLowerCase() ||
+    parsed.hostname.toLowerCase() === hostName.toLowerCase()
+  );
 }
 
 export function registerTerminalRoutes(

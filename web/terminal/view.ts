@@ -152,11 +152,18 @@ export function terminalController(
     }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const query = activeCid ? `?cid=${encodeURIComponent(activeCid)}` : "";
-    const ws = new WebSocket(
-      `${proto}//${location.host}/api/terminal/ws${query}`,
-    );
-    socket = ws;
+    const wsUrl = `${proto}//${location.host}/api/terminal/ws${query}`;
     setStatus("Connecting to terminal…");
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (error) {
+      setStatus(
+        `Terminal connection blocked: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return;
+    }
+    socket = ws;
 
     ws.addEventListener("open", () => {
       if (socket !== ws) return;

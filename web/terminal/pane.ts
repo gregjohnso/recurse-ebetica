@@ -47,17 +47,27 @@ registerPane({
       controller.mount(el, ctx.agentId);
       return;
     }
+    el.innerHTML = '<p class="terminal-status">Loading terminal…</p>';
     viewModule ??= import("./view.js");
-    void viewModule.then((mod) => {
-      controller = mod.terminalController((meta) => {
-        currentMeta = meta;
-        if (currentBody?.isConnected) paintPowerbar(currentBody);
+    void viewModule
+      .then((mod) => {
+        controller = mod.terminalController((meta) => {
+          currentMeta = meta;
+          if (currentBody?.isConnected) paintPowerbar(currentBody);
+        });
+        if (currentBody === el && el.isConnected) {
+          controller.mount(el, ctx.agentId);
+          controller.focus();
+        }
+      })
+      .catch((error) => {
+        viewModule = null;
+        if (currentBody === el && el.isConnected) {
+          el.textContent = `Could not load terminal: ${
+            error instanceof Error ? error.message : String(error)
+          }`;
+        }
       });
-      if (currentBody === el && el.isConnected) {
-        controller.mount(el, ctx.agentId);
-        controller.focus();
-      }
-    });
   },
   leave() {
     // Keep the persistent terminal session alive across pane/agent switches.
