@@ -708,18 +708,28 @@ export function createDockHost(
         )[0]?.activePanel
     );
   };
+  const captureScrollers = (root: HTMLElement) =>
+    [root, ...root.querySelectorAll<HTMLElement>("*")]
+      .filter((element) => element.scrollTop || element.scrollLeft)
+      .map(
+        (element) => [element, element.scrollTop, element.scrollLeft] as const,
+      );
   const restoreLayout = (layout: SerializedDockview | null): void => {
     const restoreFocus = captureFocus(document.documentElement);
+    const savedScrolls: (readonly [HTMLElement, number, number])[] = [];
     restoring = true;
     quiet = true;
     parking ||= document.createElement("div");
     parking.className = "dock-parking";
-    parking.hidden = true;
+    parking.inert = true;
     container.append(parking);
     try {
       for (const panel of api.panels) {
         const content = callbacks.element(panel.id);
-        if (content) adopt(parking, content);
+        if (content) {
+          savedScrolls.push(...captureScrollers(content));
+          adopt(parking, content);
+        }
       }
       pending.clear();
       if (layout) api.fromJSON(layout);
@@ -730,6 +740,13 @@ export function createDockHost(
     }
     stripFocus();
     place();
+    for (const [element, top, left] of savedScrolls) {
+      if (!element.isConnected) continue;
+      element.scrollTop = top;
+      element.scrollLeft = left;
+    }
+    if (savedScrolls.length)
+      window.dispatchEvent(new Event("recurse:dock-restored"));
     restoreFocus();
   };
   commands = createWindowCommands(api, {

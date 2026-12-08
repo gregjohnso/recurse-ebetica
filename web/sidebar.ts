@@ -45,6 +45,7 @@ import {
   showSelectedConversation,
 } from "./conversation/fetch.js";
 import { renderEmptyAgentList } from "./conversation/chrome.js";
+import { saveCurrentViewport } from "./conversation/thread.js";
 import { beginShowingConversation } from "./show-timing.js";
 import { beginPaneVisit, openPane, syncPanes } from "./panes.js";
 import { openArtifactLink } from "./artifacts/pane.js";
@@ -710,9 +711,12 @@ export function selectAgent(
   if (state.nodes[id]) announceNode(state.nodes[id], "Opened conversation");
   selectedRowReveal = requestSelectedRowReveal(id);
   state.openConvHash = "";
-  // Invariant: Cancel departed work before registering the new visit's probes.
-  // Re-selecting the same conversation keeps still-relevant work.
-  if (id !== outgoing) abandonBackgroundWarming();
+  // Invariant: Capture outgoing scroll before beginPaneVisit() can park or
+  // rebuild dock panels; cancel departed background warming as well.
+  if (id !== outgoing) {
+    saveCurrentViewport();
+    abandonBackgroundWarming();
+  }
   // End the old pane visit before the focused read. The new grid can paint
   // immediately, but its panes never receive the previous agent's data.
   beginPaneVisit(id);
