@@ -475,8 +475,8 @@ html:dir(rtl) #pane-menu { inset-inline-end: max(12px, env(safe-area-inset-left)
 .side-picker-chevron { position: absolute; top: 0; bottom: 0; inset-inline-end: 0; width: var(--side-chevron-box);
   display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
 .side-picker-chevron svg { width: 16px; height: 16px; }
-/* The embedded view shows only the conversation and its composer. */
-html[data-embed] :is(#sidebar, #topbar, #panes, #pane-rail, #pane-menu, #pane-backdrop, #conv-controls) {
+/* The embedded view hides outer chrome, keeping the thread, composer, and bottom controls. */
+html[data-embed] :is(#sidebar, #topbar, #panes, #pane-rail, #pane-menu, #pane-backdrop) {
   display: none !important; }
 
 /* ---------- Artifacts panel ---------- */

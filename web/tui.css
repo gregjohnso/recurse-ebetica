@@ -478,14 +478,14 @@ html[data-tui] #composer-wrap {
 html[data-tui] #composer-shell {
   max-width: 820px;
 }
-html[data-tui]:not([data-embed]) #composer {
+html[data-tui] #composer {
   background: var(--input-bg);
   border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
   border-radius: var(--radius-lg);
   padding: var(--space-2) var(--space-4);
   gap: var(--space-3);
 }
-html[data-tui]:not([data-embed]) #composer:focus-within {
+html[data-tui] #composer:focus-within {
   border-color: var(--accent);
 }
 html[data-tui] #attach svg,

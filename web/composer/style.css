@@ -359,7 +359,7 @@ width: min(300px, calc(100vw - 16px)); }
 .attachment-error svg { flex: none; width: 16px; height: 16px; margin-top: 1px; }
 
 @media (max-width: 700px) {
-  #composer-wrap { padding-top: var(--space-2);
+  html:not([data-embed]) #composer-wrap { padding-top: var(--space-2);
     padding-bottom: max(var(--space-3), env(safe-area-inset-bottom)); }
   #agent-finder-query { min-height: 44px; }
 }
@@ -381,7 +381,7 @@ width: min(300px, calc(100vw - 16px)); }
   gap: var(--space-2); min-width: 0; margin-top: var(--space-2); padding-inline: var(--space-1); }
 #conv-controls #downgrade-chip[hidden] { display: none; }
 @media (max-width: 700px) {
-  #composer-wrap { padding: 0 var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
+  html:not([data-embed]) #composer-wrap { padding: 0 var(--space-3) max(var(--space-2), env(safe-area-inset-bottom)); }
   /* phone-controls.ts moves the controls under the title bar, over the
      thread; they slide up behind it while the reader scrolls down. */
   #main { position: relative; }
@@ -396,7 +396,7 @@ width: min(300px, calc(100vw - 16px)); }
   #main:has(> #scroll.content-above) > #conv-controls:not(.away)::after { opacity: 1; }
   #topbar:has(~ #conv-controls:not(.away))::after { opacity: 0; }
   #main > #conv-controls.away { transform: translateY(-100%); }
-  #scroll { padding-top: var(--conv-controls-height, 0px); }
+  html:not([data-embed]) #scroll { padding-top: var(--conv-controls-height, 0px); }
   html:not([data-embed]) #composer {
     padding: var(--space-3);
     gap: 0 var(--space-2);
@@ -410,6 +410,16 @@ width: min(300px, calc(100vw - 16px)); }
     }
   }
 }
+html[data-embed] #composer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0 var(--space-2);
+  padding: var(--space-3);
+  & > :is(#attach, #send) { --composer-button-size: 28px; border-radius: var(--radius-sm); margin: 0; }
+}
+html[data-embed] #conv-controls,
+html[data-embed] #model-controls { flex-wrap: wrap; }
 @media (width > 700px) {
   html:not([data-embed]) #composer {
     display: grid;
@@ -434,7 +444,7 @@ width: min(300px, calc(100vw - 16px)); }
 }
 #conv-controls #downgrade-chip { height: 28px; min-height: 28px; }
 @media (max-width: 480px) {
-  #composer-wrap { padding-inline: var(--space-3); }
+  html:not([data-embed]) #composer-wrap { padding-inline: var(--space-3); }
   #context-control { width: 44px; }
 }
 /* Touch targets reach 44px without growing the visible controls. */
