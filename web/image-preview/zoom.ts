@@ -116,7 +116,18 @@ export function installFrameZoom(
     const limitY = Math.max(0, (frame.offsetHeight * scale - height) / 2);
     return { bottom, height, limitX, limitY };
   };
+  const nativeScroll = () => frame.dataset.pdfPages === "multi";
   const paint = () => {
+    if (nativeScroll()) {
+      scale = 1;
+      x = 0;
+      y = 0;
+      alignedTop = false;
+      frame.style.transform = "";
+      viewport.dataset.zoomed = "false";
+      if (!controls) reset.hidden = true;
+      return;
+    }
     const { height, limitX, limitY } = viewportMetrics();
     if (!alignedTop && scale === 1 && frame.offsetHeight > height + 2) {
       y = limitY;
@@ -149,7 +160,6 @@ export function installFrameZoom(
   const resizeObserver = new ResizeObserver(() => paint());
   resizeObserver.observe(viewport);
   resizeObserver.observe(frame);
-  const nativeScroll = () => frame.dataset.pdfPages === "multi";
   if (controls) {
     const stepZoom = (factor: number) => {
       const rect = viewport.getBoundingClientRect();
