@@ -4,7 +4,7 @@
 // Saved text passes through in memory only; nothing here logs it.
 import { HttpError } from "./router";
 
-export const EXPLORER_PAGE_SIZE = 48;
+export const EXPLORER_PAGE_SIZE = 256;
 export const EXPLORER_CHUNK_BYTES = 16 * 1024;
 export const EXPLORER_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 /** The largest text file the operator can edit or save. */
