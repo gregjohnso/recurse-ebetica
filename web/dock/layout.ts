@@ -1,7 +1,7 @@
 // Validates bounded native window layouts before restoring browser-owned state.
 // No dockview runtime import: phones and the UI-state store stay library-free.
 import type { SerializedDockview } from "dockview";
-import { fileTabDescriptor, MAX_OPEN_FILE_TABS } from "../panes/file-tabs.js";
+import { fileTabDescriptor } from "../panes/file-tabs.js";
 import {
   MAX_WINDOW_LAYOUT_CHARS,
   jsonClone,
@@ -47,8 +47,6 @@ export function validWindowLayout(
     )
       return null;
     const entries = Object.entries(panels);
-    if (entries.length > MAX_GROUPS) return null;
-    let files = 0;
     for (const [id, panel] of entries) {
       if (
         !object(panel) ||
@@ -70,7 +68,6 @@ export function validWindowLayout(
       const descriptor = fileTabDescriptor(id, panel.params);
       if ((id.startsWith("file:") || panel.params !== undefined) && !descriptor)
         return null;
-      if (descriptor && ++files > MAX_OPEN_FILE_TABS) return null;
       if (!known(id, panel.params)) return null;
     }
     const seen = new Set<string>();

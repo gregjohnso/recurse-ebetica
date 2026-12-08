@@ -20,8 +20,8 @@ interface FileTabPane extends PaneDef {
 }
 type Factory = (key: string, id: string) => FileTabPane | null;
 const sources = new Map<string, Factory>();
-export const MAX_OPEN_FILE_TABS = 8;
-const MAX_DEFINITIONS = 32;
+export const MAX_OPEN_FILE_TABS = Number.POSITIVE_INFINITY;
+const MAX_CLOSED_DEFINITIONS = 64;
 const MAX_KEY_LENGTH = 8192;
 
 /** Decode a canonical key before the source checks the identities in it. */
@@ -157,15 +157,11 @@ export class FileTabs {
     if (!matching) existing?.pane.release?.();
     this.entries.delete(id);
     this.entries.set(id, { descriptor, pane });
-    while (this.entries.size > MAX_DEFINITIONS) {
+    while (this.entries.size > MAX_CLOSED_DEFINITIONS) {
       const retired = [...this.entries.keys()].find(
         (key) => key !== id && !this.needed(key) && !this.retained(key),
       );
-      if (!retired) {
-        this.entries.delete(id);
-        pane.release?.();
-        return false;
-      }
+      if (!retired) break;
       this.entries.get(retired)?.pane.release?.();
       this.entries.delete(retired);
     }
@@ -192,12 +188,8 @@ export class FileTabs {
     this.entries.set(id, entry);
     return entry;
   }
-  canOpen(id?: string): boolean {
-    return (
-      (!!id && this.opened.has(id)) ||
-      [...this.opened].filter((key) => this.has(key)).length <
-        MAX_OPEN_FILE_TABS
-    );
+  canOpen(_id?: string): boolean {
+    return true;
   }
   create(
     source: string,
