@@ -157,7 +157,10 @@ if (!document.getElementById("files-pane-css")) {
   const link = document.createElement("link");
   link.id = "files-pane-css";
   link.rel = "stylesheet";
-  link.href = "/static/files.css";
+  const version = document.body.dataset.version;
+  link.href = version
+    ? `/static/files.css?v=${encodeURIComponent(version)}`
+    : "/static/files.css";
   document.head.appendChild(link);
 }
 
@@ -563,12 +566,40 @@ function detailTemplate(
     file.sources.some((source) => source.offset !== null) ||
     (!file.sources.length && file.id && !unavailable);
   const references = file.references > 1 ? `${file.references} references` : "";
+  const meta = metaLine(file, [references]);
+  const nav =
+    position.total > 1
+      ? html`<div class="files-nav">
+          ${iconButton(
+            "Previous file",
+            PREVIOUS_ICON,
+            () => stepFile(cid, -1, element),
+            "files-previous",
+            position.index === 0,
+          )}
+          <span class="files-position"
+            >${position.index + 1} of ${position.total}</span
+          >
+          ${iconButton(
+            "Next file",
+            NEXT_ICON,
+            () => stepFile(cid, 1, element),
+            "files-next",
+            position.index === position.total - 1,
+          )}
+        </div>`
+      : nothing;
   renderPowerbarControls(
     element,
     html`<header class="files-detail-head">
       ${backButton(cid, element)}
       <div class="files-detail-title">
-        <h3 class="files-name" title=${file.name}>${file.name}</h3>
+        <h3
+          class="files-name"
+          title=${meta ? `${file.name} — ${meta}` : file.name}
+        >
+          ${file.name}
+        </h3>
         ${versions.length > 1
           ? html`<details class="pane-powerbar-overflow">
               <summary aria-label="File options" title="File options">
@@ -580,6 +611,7 @@ function detailTemplate(
             </details>`
           : nothing}
       </div>
+      ${nav}
       <div class="files-actions">
         <span class="files-jump-status" role="status"></span>
         ${imageHref(cid, file) && !unavailable
@@ -619,28 +651,7 @@ function detailTemplate(
       aria-label=${file.name}
     >
       <div class="files-detail-bar">
-        ${position.total > 1
-          ? html`<div class="files-nav">
-              ${iconButton(
-                "Previous file",
-                PREVIOUS_ICON,
-                () => stepFile(cid, -1, element),
-                "files-previous",
-                position.index === 0,
-              )}
-              <span class="files-position"
-                >${position.index + 1} of ${position.total}</span
-              >
-              ${iconButton(
-                "Next file",
-                NEXT_ICON,
-                () => stepFile(cid, 1, element),
-                "files-next",
-                position.index === position.total - 1,
-              )}
-            </div>`
-          : nothing}
-        <span class="files-meta">${metaLine(file, [references])}</span>
+        <span class="files-meta">${meta}</span>
       </div>
       ${unavailable
         ? html`<div class="files-unavailable" role="status">
