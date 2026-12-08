@@ -1,4 +1,4 @@
-/** Desktop tree dragging chooses a parent, or pins when dropped into Pinned. */
+/** Desktop tree dragging chooses a parent, or moves roots across Pinned/Inbox/Archive. */
 import { listEl } from "../dom.js";
 import { state, DRAFT } from "../state.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
@@ -7,40 +7,78 @@ import type { Action } from "../../src/sidebar_script/index.js";
 import { runAction } from "./actions.js";
 import { shownTags } from "./tag-state.js";
 
-const PIN_ACTION: Action = {
-  label: "Pin",
-  icon: "pin",
-  ids: [],
-  set: ["pinned"],
-  clear: ["archived", "snoozed"],
+type SectionDropKind = "pinned" | "inbox" | "archive";
+
+const SECTION_ACTIONS: Record<SectionDropKind, Action> = {
+  pinned: {
+    label: "Pin",
+    icon: "pin",
+    ids: [],
+    set: ["pinned"],
+    clear: ["archived", "snoozed"],
+  },
+  inbox: {
+    label: "Move to Inbox",
+    icon: "unpin",
+    ids: [],
+    set: [],
+    clear: ["pinned", "archived", "snoozed"],
+  },
+  archive: {
+    label: "Archive",
+    icon: "archive",
+    ids: [],
+    set: ["archived"],
+    clear: ["pinned", "snoozed"],
+  },
+};
+
+const SECTION_NAME_TO_KIND: Record<string, SectionDropKind> = {
+  Pinned: "pinned",
+  Inbox: "inbox",
+  Active: "inbox",
+  Archive: "archive",
 };
 
 let sourceId: string | null = null;
 export const isDraggingAgent = (): boolean => sourceId !== null;
 
-function inPinnedSection(row: HTMLElement): boolean {
+function sectionKindOfHeader(
+  header: HTMLElement | null,
+): SectionDropKind | null {
+  const name = header?.dataset.section;
+  return name ? (SECTION_NAME_TO_KIND[name] ?? null) : null;
+}
+
+function sectionKindOfRow(row: HTMLElement): SectionDropKind | null {
   let cursor = row.previousElementSibling;
   while (cursor) {
     if (cursor.classList.contains("tree-section-header"))
-      return (cursor as HTMLElement).dataset.section === "Pinned";
+      return sectionKindOfHeader(cursor as HTMLElement);
     cursor = cursor.previousElementSibling;
   }
-  return false;
+  return null;
 }
 
-function isPinnedRoot(id: string): boolean {
+function currentSectionKind(id: string): SectionDropKind | null {
   const node = state.nodes[id];
-  if (!node || node.parent) return false;
+  if (!node || node.parent) return null;
   const tags = shownTags(id, Date.now() / 1000);
   const archived =
     Boolean(tags.snoozed) ||
     Boolean(tags.archived && tags.archived.at > (node.replied_at ?? 0));
-  return Boolean(tags.pinned) && !archived;
+  if (archived) return "archive";
+  return tags.pinned ? "pinned" : "inbox";
 }
 
 type DropTarget =
-  | { kind: "pin-header"; element: HTMLElement }
-  | { kind: "pin-edge"; row: HTMLElement; edge: "top" | "bottom" }
+  | { kind: "section-header"; section: SectionDropKind; element: HTMLElement }
+  | {
+      kind: "section-edge";
+      section: SectionDropKind;
+      row: HTMLElement;
+      edge: "top" | "bottom";
+    }
   | {
       kind: "reparent";
       row: HTMLElement;
@@ -56,9 +94,9 @@ export function initAgentDrag(
 ): void {
   const rowOf = (event: DragEvent) =>
     (event.target as Element | null)?.closest<HTMLElement>(".agent[data-id]");
-  const pinnedHeaderOf = (event: DragEvent) =>
+  const sectionHeaderOf = (event: DragEvent) =>
     (event.target as Element | null)?.closest<HTMLElement>(
-      '.tree-section-header[data-section="Pinned"]',
+      ".tree-section-header[data-section]",
     );
   const clear = () => {
     for (const row of listEl.querySelectorAll(
@@ -75,8 +113,14 @@ export function initAgentDrag(
     if (active) repaint();
   };
   const destination = (event: DragEvent): DropTarget | null => {
-    const header = pinnedHeaderOf(event);
-    if (header) return { kind: "pin-header", element: header };
+    const header = sectionHeaderOf(event) ?? null;
+    const headerSection = sectionKindOfHeader(header);
+    if (header && headerSection)
+      return {
+        kind: "section-header",
+        section: headerSection,
+        element: header,
+      };
     const row =
       rowOf(event) ??
       (event.target === listEl
@@ -101,8 +145,11 @@ export function initAgentDrag(
         : event.clientY >= box.bottom - 6
           ? "bottom"
           : null;
-    if (edge && !node.parent && inPinnedSection(row))
-      return { kind: "pin-edge", row, edge };
+    if (edge && !node.parent) {
+      const rowSection = sectionKindOfRow(row);
+      if (rowSection)
+        return { kind: "section-edge", section: rowSection, row, edge };
+    }
     return {
       kind: "reparent",
       row,
@@ -135,15 +182,15 @@ export function initAgentDrag(
     clear();
     const target = destination(event);
     if (!target) return;
-    if (target.kind === "pin-header") {
-      if (isPinnedRoot(sourceId)) return;
+    if (target.kind === "section-header") {
+      if (currentSectionKind(sourceId) === target.section) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       target.element.classList.add("drop-ok");
       return;
     }
-    if (target.kind === "pin-edge") {
-      if (isPinnedRoot(sourceId)) return;
+    if (target.kind === "section-edge") {
+      if (currentSectionKind(sourceId) === target.section) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       target.row.classList.add("drop-between");
@@ -180,14 +227,14 @@ export function initAgentDrag(
     const target = destination(event);
     end();
     if (!source || !target) return;
-    if (target.kind === "pin-header" || target.kind === "pin-edge") {
-      if (isPinnedRoot(source)) return;
+    if (target.kind === "section-header" || target.kind === "section-edge") {
+      if (currentSectionKind(source) === target.section) return;
       if (state.nodes[source]?.parent) move(source, null);
       const anchor =
-        target.kind === "pin-header"
+        target.kind === "section-header"
           ? target.element.getBoundingClientRect()
           : target.row.getBoundingClientRect();
-      void runAction(PIN_ACTION, [source], anchor);
+      void runAction(SECTION_ACTIONS[target.section], [source], anchor);
       return;
     }
     move(source, target.parent);
