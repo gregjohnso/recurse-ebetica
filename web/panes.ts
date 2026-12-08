@@ -535,6 +535,7 @@ interface OpenPaneOptions {
   // Keyboard opens focus the body; mobile modal opens focus the heading.
   focusTarget?: "heading" | "body";
   focusEntry?: boolean; // Desktop: new opens focus [data-pane-entry].
+  nearId?: string;
 }
 
 function usableFocusOrigin(
@@ -615,7 +616,7 @@ export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
   if (usableFocusOrigin(origin)) focusOrigins.set(id, origin);
   // Invariant: Phones replace their one overlay; desktop opens a tab without
   // discarding other windows. Automatic opens never take DOM focus.
-  desktopDock.opening(id, !focusHeading);
+  desktopDock.opening(id, !focusHeading, options.nearId);
   if (isMobile()) {
     open.clear();
     for (const paneId of Array.from(bodies.keys())) forgetPaneState(paneId);

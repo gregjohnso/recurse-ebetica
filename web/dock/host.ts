@@ -815,7 +815,12 @@ export function createDockHost(
         restoreFocus();
       }
     },
-    show(spec: DockPanelSpec, background = false, closed?: DockPlace) {
+    show(
+      spec: DockPanelSpec,
+      background = false,
+      closed?: DockPlace,
+      nearId?: string,
+    ) {
       const existing = api.getPanel(spec.id);
       if (existing) {
         if (!background) {
@@ -829,8 +834,10 @@ export function createDockHost(
       const opening = commands.takeOpening();
       if (api.hasMaximizedGroup()) api.exitMaximizedGroup();
       const chat = api.getPanel("chat");
+      const opener = nearId ? api.getPanel(nearId) : undefined;
       const near =
         opening?.group.activePanel ||
+        opener ||
         (spec.id === "chat" ? undefined : (spec.file && chat) || targetGroup());
       const reference = near || chat || api.activePanel;
       const active =
@@ -839,7 +846,7 @@ export function createDockHost(
           : null;
       quiet = background;
       try {
-        if (!opening && closed?.after === arrangement(api.toJSON()))
+        if (!opening && !opener && closed?.after === arrangement(api.toJSON()))
           reopen(spec.id, closed.before, background);
         else
           api.addPanel({

@@ -164,7 +164,11 @@ export function guardViewerClose(
   );
 }
 
-export async function openFile(view: Viewer, path: string): Promise<void> {
+export async function openFile(
+  view: Viewer,
+  path: string,
+  nearId?: string,
+): Promise<void> {
   if (phone.matches) return loadFile(view, path);
   view.previewRequest?.abort();
   const controller = new AbortController();
@@ -183,6 +187,7 @@ export async function openFile(view: Viewer, path: string): Promise<void> {
       "explorer",
       JSON.stringify([preview.root, preview.path]),
       { cid: view.cid, preview, paths },
+      nearId ? { nearId } : {},
     );
     view.notice = opened ? "" : "Close a file tab before opening another.";
   } catch (error) {
@@ -924,6 +929,7 @@ function syncMarkdownPreview(view: Viewer): void {
       void openFile(
         view,
         relPath.endsWith("/") ? `${target}/README.md` : target,
+        view.tabId ?? undefined,
       );
       return true;
     },
@@ -932,7 +938,7 @@ function syncMarkdownPreview(view: Viewer): void {
         sourceDoc || docPath,
         imagePath,
       );
-      void openFile(view, target);
+      void openFile(view, target, view.tabId ?? undefined);
       return true;
     },
   });
