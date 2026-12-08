@@ -1,8 +1,6 @@
 // Single persistent operator Terminal pane in the desktop right rail.
 // Lazy-loads xterm.js on first open so initial boot stays light.
-import { html } from "lit";
 import { registerPane } from "../panes.js";
-import { renderPowerbarControls } from "../panes/powerbar.js";
 import { TERMINAL_ICON } from "../icons.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
 import type { TerminalController } from "./view.js";
@@ -10,30 +8,6 @@ import type { TerminalController } from "./view.js";
 let viewModule: Promise<typeof import("./view.js")> | null = null;
 let controller: TerminalController | null = null;
 let currentBody: HTMLElement | null = null;
-let currentMeta: { running: boolean; cwd: string; exitCode: number | null } = {
-  running: false,
-  cwd: "",
-  exitCode: null,
-};
-
-const shortCwd = (cwd: string) =>
-  cwd ? cwd.split("/").filter(Boolean).slice(-2).join("/") : "";
-
-function paintPowerbar(body: HTMLElement): void {
-  const label = shortCwd(currentMeta.cwd);
-  renderPowerbarControls(
-    body,
-    html`<div class="terminal-head">
-      <span class="terminal-title">Terminal</span>
-      ${label
-        ? html`<span class="terminal-cwd" title=${currentMeta.cwd}
-            >${label}</span
-          >`
-        : ""}
-    </div>`,
-    true,
-  );
-}
 
 registerPane({
   id: "terminal",
@@ -42,7 +16,6 @@ registerPane({
   available: (ctx) => !parseConversationId(ctx.agentId).label,
   render(el, ctx) {
     currentBody = el;
-    paintPowerbar(el);
     if (controller) {
       controller.mount(el, ctx.agentId);
       return;
@@ -51,10 +24,7 @@ registerPane({
     viewModule ??= import("./view.js");
     void viewModule
       .then((mod) => {
-        controller = mod.terminalController((meta) => {
-          currentMeta = meta;
-          if (currentBody?.isConnected) paintPowerbar(currentBody);
-        });
+        controller = mod.terminalController(() => {});
         if (currentBody === el && el.isConnected) {
           controller.mount(el, ctx.agentId);
           controller.focus();

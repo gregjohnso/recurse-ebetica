@@ -34,31 +34,3 @@
 .terminal-status[hidden] {
   display: none;
 }
-.terminal-head {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-.terminal-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-sans);
-  font-size: 0.84375rem;
-  font-weight: 600;
-  color: var(--text-strong, var(--text));
-}
-.terminal-cwd {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 0.71875rem;
-}
