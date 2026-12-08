@@ -638,6 +638,9 @@ button.files-preview-placeholder {
   border-bottom: 1px solid var(--border);
   background: var(--panel);
 }
+.pane-powerbar .files-detail-head {
+  background: transparent;
+}
 .files-detail-title {
   flex: 1;
   min-width: 0;

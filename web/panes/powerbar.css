@@ -11,7 +11,8 @@
 .pane-powerbar .fs, .pane-powerbar .x { flex: none; margin-left: 0; }
 .pane-powerbar .artifact-header, .pane-powerbar .files-detail-head {
   flex: 1; min-width: 0; margin: 0; padding: 0; border: 0;
-  position: static; display: flex; align-items: center; gap: var(--space-2); }
+  position: static; display: flex; align-items: center; gap: var(--space-2);
+  background: transparent; }
 .pane-powerbar .artifact-title-select { flex: 1; width: 0; min-width: 0;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (pointer: coarse) { .pane-powerbar .artifact-title-select { min-width: 44px; border-radius: 0; } }
