@@ -113,6 +113,18 @@ export interface TerminalController {
 
 let singleton: TerminalController | null = null;
 
+function loadTerminalStyles(): Promise<void> {
+  return new Promise((resolve) => {
+    ensureStylesheet("terminal-pane-css", "terminal.css");
+    const link = document.getElementById(
+      "terminal-pane-css",
+    ) as HTMLLinkElement | null;
+    if (!link || link.sheet) return resolve();
+    link.addEventListener("load", () => resolve(), { once: true });
+    link.addEventListener("error", () => resolve(), { once: true });
+  });
+}
+
 export function terminalController(
   onMeta: (meta: {
     running: boolean;
@@ -121,7 +133,7 @@ export function terminalController(
   }) => void,
 ): TerminalController {
   if (singleton) return singleton;
-  ensureStylesheet("terminal-pane-css", "terminal.css");
+  const stylesReady = loadTerminalStyles();
 
   const host = document.createElement("div");
   host.className = "terminal-host";
@@ -332,9 +344,19 @@ export function terminalController(
         container.replaceChildren(host, statusEl);
       }
       if (!opened) {
-        term.open(host);
-        attachWebgl();
         opened = true;
+        void stylesReady.then(() => {
+          if (!host.isConnected) {
+            opened = false;
+            return;
+          }
+          term.open(host);
+          attachWebgl();
+          connect();
+          scheduleFit();
+          term.focus();
+        });
+        return;
       }
       connect();
       scheduleFit();
