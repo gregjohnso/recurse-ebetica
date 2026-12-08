@@ -519,6 +519,19 @@
   padding: 0;
   gap: 0;
 }
+.image-zoom-viewport:has(> .files-pdf[data-pdf-pages="multi"]) {
+  display: block;
+  overflow: auto;
+  touch-action: pan-x pan-y;
+}
+.image-zoom-viewport:has(> .files-pdf[data-pdf-pages="multi"]) > .files-pdf {
+  margin-inline: auto;
+  transform: none;
+}
+.image-zoom-viewport:has(> .files-pdf[data-pdf-pages="multi"])
+  > .image-zoom-reset {
+  display: none;
+}
 .image-zoom-viewport .files-pdf[data-pdf-pages="multi"] {
   width: min(100cqw, 920px);
 }

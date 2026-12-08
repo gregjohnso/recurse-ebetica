@@ -203,7 +203,10 @@ async function show(
         }
       }
     },
-    { rootMargin: "600px 0px" },
+    {
+      root: container.closest<HTMLElement>(".image-zoom-viewport") ?? null,
+      rootMargin: "600px 0px",
+    },
   );
   let held: HeldDocument | null = null;
   signal.addEventListener(
