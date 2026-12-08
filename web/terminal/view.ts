@@ -2,6 +2,7 @@
 // Connects to /api/terminal/ws, mirrors the active theme tokens, and auto-fits
 // inside resizable dock windows.
 import { Terminal, type ITheme } from "@xterm/xterm";
+import { CanvasAddon } from "@xterm/addon-canvas";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { ensureStylesheet } from "../util.js";
@@ -337,6 +338,9 @@ export function terminalController(
             return;
           }
           term.open(host);
+          try {
+            term.loadAddon(new CanvasAddon());
+          } catch {}
           connect();
           scheduleFit();
           term.focus();
