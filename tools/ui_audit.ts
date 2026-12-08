@@ -64,11 +64,16 @@ try {
     const plus = rect("#agent-list-foot #new-side");
     const chatCard = rect("#dock .dv-groupview");
     const railBtns = Array.from(
-      document.querySelectorAll<HTMLElement>("#pane-rail > button"),
+      document.querySelectorAll<HTMLElement>("#pane-rail .rail-btn"),
     ).filter(
       (b) => getComputedStyle(b).display !== "none" && b.offsetHeight > 0,
     );
-    const firstRail = railBtns[0]?.getBoundingClientRect() ?? null;
+    const firstRail =
+      Array.from(document.querySelectorAll<HTMLElement>("#pane-rail button"))
+        .find(
+          (b) => getComputedStyle(b).display !== "none" && b.offsetHeight > 0,
+        )
+        ?.getBoundingClientRect() ?? null;
     const railGap =
       railBtns.length >= 2
         ? Math.round(
