@@ -107,6 +107,7 @@ export function terminalController(
   let opened = false;
   let socket: WebSocket | null = null;
   let activeCid = "";
+  let shellExited = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let reconnectDelay = 500;
   let fitFrame = 0;
@@ -176,18 +177,21 @@ export function terminalController(
       if (msg.type === "output") {
         term.write(msg.data);
       } else if (msg.type === "meta") {
+        shellExited = !msg.running && msg.exitCode !== null;
         onMeta({
           running: msg.running,
           cwd: msg.cwd,
           exitCode: msg.exitCode,
         });
-        if (!msg.running && msg.exitCode !== null)
+        if (shellExited)
           setStatus(
-            `Shell exited (code ${msg.exitCode}). Click Restart to start a new shell.`,
+            `Shell exited (code ${msg.exitCode}). Press Enter to start a new shell.`,
           );
+        else setStatus("");
       } else if (msg.type === "exit") {
+        shellExited = true;
         setStatus(
-          `Shell exited (code ${msg.code}). Click Restart to start a new shell.`,
+          `Shell exited (code ${msg.code}). Press Enter to start a new shell.`,
         );
       }
     });
@@ -203,7 +207,19 @@ export function terminalController(
     });
   };
 
-  term.onData((data) => sendJson({ type: "input", data }));
+  term.onData((data) => {
+    if (shellExited) {
+      if (data === "\r" || data === "\n") {
+        shellExited = false;
+        setStatus("");
+        term.reset();
+        sendJson({ type: "restart" });
+        scheduleFit();
+      }
+      return;
+    }
+    sendJson({ type: "input", data });
+  });
   term.onResize(({ cols, rows }) => sendJson({ type: "resize", cols, rows }));
 
   const resizeObserver = new ResizeObserver(scheduleFit);
@@ -233,9 +249,22 @@ export function terminalController(
       subtree: true,
     });
 
+  let mountedContainer: HTMLElement | null = null;
+  const forwardFocus = () => {
+    if (opened && host.isConnected) term.focus();
+  };
+  host.addEventListener("pointerdown", () => {
+    requestAnimationFrame(forwardFocus);
+  });
+
   singleton = {
     mount(container: HTMLElement, cid: string) {
       activeCid = cid;
+      if (mountedContainer !== container) {
+        mountedContainer?.removeEventListener("focus", forwardFocus);
+        mountedContainer = container;
+        container.addEventListener("focus", forwardFocus);
+      }
       if (host.parentElement !== container) {
         container.replaceChildren(host, statusEl);
       }

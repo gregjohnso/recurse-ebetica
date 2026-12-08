@@ -889,8 +889,14 @@ function focusPaneContent(id: string, heading = false, entry = false): boolean {
   );
   const body = column?.querySelector<HTMLElement>(".pane-body");
   const input = entry && body?.querySelector<HTMLElement>("[data-pane-entry]");
+  const terminalInput = body?.querySelector<HTMLElement>(
+    ".terminal-host .xterm-helper-textarea",
+  );
   const title = column?.querySelector<HTMLElement>(".pane-title");
-  const target = input || (heading || body?.inert ? title : body);
+  const target =
+    input ||
+    (!body?.inert && terminalInput) ||
+    (heading || body?.inert ? title : body);
   if (!target) {
     if (isMobile() || !open.has(id)) return false;
     desktopDock.focusControl(id, () => bodies.get(id) ?? null);

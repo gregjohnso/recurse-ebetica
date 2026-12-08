@@ -1,12 +1,10 @@
 // Single persistent operator Terminal pane in the desktop right rail.
 // Lazy-loads xterm.js on first open so initial boot stays light.
 import { html } from "lit";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { registerPane } from "../panes.js";
 import { renderPowerbarControls } from "../panes/powerbar.js";
-import { REFRESH_ICON, TERMINAL_ICON } from "../icons.js";
+import { TERMINAL_ICON } from "../icons.js";
 import { parseConversationId } from "../backends/conversation-id/index.js";
-import { state } from "../state.js";
 import type { TerminalController } from "./view.js";
 
 let viewModule: Promise<typeof import("./view.js")> | null = null;
@@ -32,18 +30,6 @@ function paintPowerbar(body: HTMLElement): void {
             >${label}</span
           >`
         : ""}
-      <button
-        type="button"
-        class="icon-btn"
-        title="Restart shell in active agent folder"
-        aria-label="Restart shell"
-        @click=${() => {
-          const node = state.nodes[state.selectedId];
-          controller?.restart(node?.cwd || node?.workdir || undefined);
-        }}
-      >
-        ${unsafeHTML(REFRESH_ICON)}
-      </button>
     </div>`,
     true,
   );
