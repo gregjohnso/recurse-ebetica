@@ -265,6 +265,42 @@ try {
     }
   }
 
+  // Open Changes (Diff) pane if available and verify its powerbar matches Explorer
+  const diffRail = page.locator('#pane-rail button[data-pane="diff"]');
+  if ((await diffRail.count()) > 0 && (await diffRail.isVisible())) {
+    await diffRail.click();
+    await page.waitForTimeout(700);
+    const diffBar = await page.evaluate(() => {
+      const bar = document.querySelector<HTMLElement>(
+        '#dock .pane-col[data-pane="diff"] > .pane-powerbar',
+      );
+      const btn = bar?.querySelector<HTMLElement>(
+        ".pane-powerbar-overflow > summary",
+      );
+      return bar
+        ? {
+            barH: Math.round(bar.getBoundingClientRect().height),
+            borderBottom: getComputedStyle(bar).borderBottomWidth,
+            bg: getComputedStyle(bar).backgroundColor,
+            btnW: btn ? Math.round(btn.getBoundingClientRect().width) : null,
+            btnH: btn ? Math.round(btn.getBoundingClientRect().height) : null,
+          }
+        : null;
+    });
+    if (diffBar && explorerTabMetrics) {
+      check(
+        "Changes (Diff) powerbar matches Explorer header",
+        Math.abs(diffBar.barH - (explorerTabMetrics.barH ?? 0)) <= 4 &&
+          diffBar.borderBottom === explorerTabMetrics.borderBottom &&
+          diffBar.bg === explorerTabMetrics.bg &&
+          (diffBar.btnW === null ||
+            (diffBar.btnW === explorerTabMetrics.btnW &&
+              diffBar.btnH === explorerTabMetrics.btnH)),
+        `diff=(h:${diffBar.barH},b:${diffBar.borderBottom},btn:${diffBar.btnW}x${diffBar.btnH}) vs explorer=(h:${explorerTabMetrics.barH},btn:${explorerTabMetrics.btnW}x${explorerTabMetrics.btnH})`,
+      );
+    }
+  }
+
   // 2. Jobwatch TUI audit (same page, toggle data-tui without mutating saved config)
   await page.evaluate(() =>
     document.documentElement.setAttribute("data-tui", ""),
