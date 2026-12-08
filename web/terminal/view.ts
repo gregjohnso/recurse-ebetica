@@ -100,13 +100,8 @@ function readTheme(): ITheme {
   };
 }
 
-function readMonoFont(): string {
-  return (
-    getComputedStyle(document.documentElement)
-      .getPropertyValue("--font-mono")
-      .trim() || "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace"
-  );
-}
+const TERMINAL_FONT_FAMILY =
+  'Monaco, Menlo, "JetBrains Mono", ui-monospace, monospace';
 
 export interface TerminalController {
   mount(container: HTMLElement, cid: string): void;
@@ -136,8 +131,8 @@ export function terminalController(
   const term = new Terminal({
     cursorBlink: true,
     convertEol: false,
-    fontFamily: readMonoFont(),
-    fontSize: 12.5,
+    fontFamily: TERMINAL_FONT_FAMILY,
+    fontSize: 12,
     lineHeight: 1.25,
     scrollback: 5000,
     theme: readTheme(),
@@ -280,7 +275,6 @@ export function terminalController(
 
   const syncTheme = () => {
     term.options.theme = readTheme();
-    term.options.fontFamily = readMonoFont();
     scheduleFit();
   };
   const themeObserver = new MutationObserver(syncTheme);
