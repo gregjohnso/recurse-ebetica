@@ -1062,10 +1062,12 @@ export const viewerCache: Pick<
       view.repaint();
       const top = savedViewportScroll.get(element);
       if (top) {
-        requestAnimationFrame(() => {
+        const restore = () => {
           const vp = element.querySelector<HTMLElement>(".image-zoom-viewport");
           if (vp) vp.scrollTop = top;
-        });
+        };
+        restore();
+        requestAnimationFrame(restore);
       }
     }
   },

@@ -286,8 +286,10 @@ async function show(
     (entries) => {
       for (const seen of entries) {
         const canvas = seen.target as HTMLCanvasElement;
-        if (!seen.isIntersecting) release(canvas);
-        else if (!canvas.dataset.drawn) {
+        if (!seen.isIntersecting) {
+          // Keep rendered page bitmaps warm while a cached tab is detached.
+          if (canvas.isConnected) release(canvas);
+        } else if (!canvas.dataset.drawn) {
           canvas.dataset.drawn = "pending";
           held.touchedAt = Date.now();
           void drawPage(held.doc, canvas, container, drawing).catch(() => {
