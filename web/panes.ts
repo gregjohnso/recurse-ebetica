@@ -60,7 +60,10 @@ for (const [id, icon] of [
 const registry: PaneDef[] = [];
 const open = new Set<string>();
 const bodies = new Map<string, HTMLElement>();
-const cachedPaneScroll = new WeakMap<HTMLElement, number>();
+const cachedPaneScroll = new WeakMap<
+  HTMLElement,
+  { outer: number; inner: number }
+>();
 let mobileActive: string | null = null;
 let railHash = "";
 let fullId: string | null = null;
@@ -493,10 +496,13 @@ function forgetPaneState(id: string): void {
     } catch {}
   if (!body || !ownerId || !agentId || !definition?.cache) return;
   delete body.dataset.paneFocusWhenReady;
-  cachedPaneScroll.set(
-    body,
-    isMobile() ? (body.parentElement?.scrollTop ?? 0) : body.scrollTop,
+  const innerScroller = body.querySelector<HTMLElement>(
+    ".image-zoom-viewport, .explorer-editor",
   );
+  cachedPaneScroll.set(body, {
+    outer: isMobile() ? (body.parentElement?.scrollTop ?? 0) : body.scrollTop,
+    inner: innerScroller?.scrollTop ?? 0,
+  });
   const context = buildCtxFor(agentId);
   const scope = paneCacheScope(id, ownerId, context, definition);
   if (scope) {
@@ -1091,9 +1097,15 @@ function layout(explicitPane?: string): void {
   );
   syncFull();
   for (const body of bodies.values()) {
-    const top = cachedPaneScroll.get(body);
-    if (top === undefined) continue;
-    (mobile ? body.parentElement! : body).scrollTop = top;
+    const saved = cachedPaneScroll.get(body);
+    if (saved === undefined) continue;
+    (mobile ? body.parentElement! : body).scrollTop = saved.outer;
+    if (saved.inner) {
+      const innerScroller = body.querySelector<HTMLElement>(
+        ".image-zoom-viewport, .explorer-editor",
+      );
+      if (innerScroller) innerScroller.scrollTop = saved.inner;
+    }
     cachedPaneScroll.delete(body);
   }
 }

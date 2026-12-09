@@ -1032,8 +1032,6 @@ export function navigateFile(view: Viewer, command: PaneNavigation): boolean {
   return true;
 }
 
-const savedViewportScroll = new WeakMap<HTMLElement, number>();
-
 function stopViewer(view: Viewer, releaseMedia = true): void {
   view.previewRequest?.abort();
   view.markdownRender?.abort();
@@ -1060,15 +1058,6 @@ export const viewerCache: Pick<
         else void loadFile(view, view.file);
       }
       view.repaint();
-      const top = savedViewportScroll.get(element);
-      if (top) {
-        const restore = () => {
-          const vp = element.querySelector<HTMLElement>(".image-zoom-viewport");
-          if (vp) vp.scrollTop = top;
-        };
-        restore();
-        requestAnimationFrame(restore);
-      }
     }
   },
   dispose(element) {
@@ -1136,8 +1125,6 @@ export function viewerFor(
 export function leaveViewer(element: HTMLElement): void {
   const view = viewers.get(element);
   if (!view) return;
-  const vp = element.querySelector<HTMLElement>(".image-zoom-viewport");
-  if (vp) savedViewportScroll.set(element, vp.scrollTop);
   // Keep rendered PDF/image/Markdown DOM warm while paneInstances retains it;
   // viewerCache.dispose releases media on eviction or 24h expiry.
   stopViewer(view, false);
