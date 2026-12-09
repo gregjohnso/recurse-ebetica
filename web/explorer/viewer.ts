@@ -1032,16 +1032,18 @@ export function navigateFile(view: Viewer, command: PaneNavigation): boolean {
   return true;
 }
 
-function stopViewer(view: Viewer): void {
+const savedViewportScroll = new WeakMap<HTMLElement, number>();
+
+function stopViewer(view: Viewer, releaseMedia = true): void {
   view.previewRequest?.abort();
   view.markdownRender?.abort();
   view.previewLoading = false;
-  releaseViewers(view.element);
+  if (releaseMedia) releaseViewers(view.element);
 }
 
 export const viewerCache: Pick<
   PaneCacheDef,
-  "version" | "generation" | "resume"
+  "version" | "generation" | "resume" | "dispose"
 > = {
   version: 1,
   generation: () => "staged-comments",
@@ -1058,6 +1060,22 @@ export const viewerCache: Pick<
         else void loadFile(view, view.file);
       }
       view.repaint();
+      const top = savedViewportScroll.get(element);
+      if (top) {
+        requestAnimationFrame(() => {
+          const vp = element.querySelector<HTMLElement>(".image-zoom-viewport");
+          if (vp) vp.scrollTop = top;
+        });
+      }
+    }
+  },
+  dispose(element) {
+    const view = viewers.get(element);
+    if (view) {
+      stopViewer(view, true);
+      view.disposed = true;
+    } else {
+      releaseViewers(element);
     }
   },
 };
@@ -1116,7 +1134,11 @@ export function viewerFor(
 export function leaveViewer(element: HTMLElement): void {
   const view = viewers.get(element);
   if (!view) return;
-  stopViewer(view);
+  const vp = element.querySelector<HTMLElement>(".image-zoom-viewport");
+  if (vp) savedViewportScroll.set(element, vp.scrollTop);
+  // Keep rendered PDF/image/Markdown DOM warm while paneInstances retains it;
+  // viewerCache.dispose releases media on eviction or 24h expiry.
+  stopViewer(view, false);
   view.disposed = true;
   const key = view.element._rs
     ? currentCommentKey(view.element as CommentPane)
