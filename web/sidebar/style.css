@@ -230,14 +230,14 @@
   #agent-list { padding: 0 var(--space-2) max(var(--space-4), env(safe-area-inset-bottom)); }
   /* Phones have a full-screen agent list below one conversation entry. */
   #sidebar #brand { min-height: calc(44px + env(safe-area-inset-top));
-    box-sizing: border-box; padding: env(safe-area-inset-top) var(--space-3) 0; }
-  #sidebar #brand > img { display: none; }
-  #brand-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #agent-list-actions { display: flex; flex: none; margin-left: auto; }
+    box-sizing: border-box; padding: env(safe-area-inset-top) var(--space-2) 0; }
+  #sidebar #brand > img, #brand-name { display: none; }
+  #agent-list-actions { display: flex; flex: 1; align-items: center; justify-content: space-between; margin-left: 0; }
   #agent-list .agent { min-height: 34px; }
   .tree-section-toggle { min-height: 32px; align-items: center; }
-  #brand #settings-btn { width: 44px; height: 44px; padding: 0; border: 0;
-    justify-content: center; color: var(--text); }
+  #brand #settings-btn { order: -1; width: 44px; height: 44px; padding: 0; border: 0;
+    justify-content: center; color: var(--muted); }
+  #brand #new-list { margin-left: auto; color: var(--muted); }
   #brand #settings-btn .settings-label, #sidebar-foot, #new-side { display: none; }
 }
 @media (pointer: coarse) {
