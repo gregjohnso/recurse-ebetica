@@ -347,7 +347,10 @@ export function available(ctx: PaneContext): boolean | undefined {
   // matching version keeps its warm button while the probe converges the tail
   // pages. An open pane's refresh belongs to update(), never to this reset.
   if (!paneOpen && value.conversationVersion !== version) {
-    reset(value, ctx.conv?.message_log_generation ?? null, true);
+    const nextGen = ctx.conv?.message_log_generation ?? null;
+    if (value.initialized && value.generation === nextGen)
+      revalidate(value, nextGen);
+    else reset(value, nextGen, true);
     value.conversationVersion = version;
   }
   // Invariant: First discovery needs a snapshot with files or an error. An open
