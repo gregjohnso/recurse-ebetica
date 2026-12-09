@@ -10,26 +10,74 @@ const MAX_CANVAS_PIXELS = 1 << 23;
 const MAX_CACHE_ENTRIES = 16;
 const MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const MAX_CACHED_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_WARM_DOCS = 12;
+const WARM_TTL_MS = 24 * 60 * 60 * 1000;
 const ASSETS = "/static/pdfjs/";
 
 let library: Promise<typeof import("pdfjs-dist")> | null = null;
+let sharedWorker: InstanceType<typeof import("pdfjs-dist").PDFWorker> | null =
+  null;
 const views = new Map<HTMLElement, AbortController>();
-const pdfByteCache = new Map<string, Uint8Array>();
+const pdfByteCache = new Map<
+  string,
+  { bytes: Uint8Array; touchedAt: number }
+>();
 let pdfCacheBytes = 0;
 
+interface WarmDoc {
+  url: string;
+  doc: PDFDocumentProxy;
+  destroy: () => void;
+  touchedAt: number;
+  activeViews: number;
+  pins: number;
+  closing: boolean;
+}
+const pdfDocCache = new Map<string, WarmDoc>();
+const documents = new WeakMap<HTMLCanvasElement, WarmDoc>();
+
+function pruneWarmCaches(now = Date.now()): void {
+  for (const [url, entry] of pdfByteCache) {
+    if (now - entry.touchedAt > WARM_TTL_MS) {
+      pdfCacheBytes -= entry.bytes.byteLength;
+      pdfByteCache.delete(url);
+    }
+  }
+  for (const [url, entry] of pdfDocCache) {
+    if (
+      now - entry.touchedAt > WARM_TTL_MS &&
+      entry.activeViews === 0 &&
+      entry.pins === 0
+    ) {
+      pdfDocCache.delete(url);
+      entry.closing = true;
+      entry.destroy();
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.setInterval(() => pruneWarmCaches(), 15 * 60 * 1000);
+}
+
 function readCachedPdf(url: string): Uint8Array | null {
-  const bytes = pdfByteCache.get(url);
-  if (!bytes) return null;
+  const now = Date.now();
+  pruneWarmCaches(now);
+  const entry = pdfByteCache.get(url);
+  if (!entry) return null;
+  entry.touchedAt = now;
   pdfByteCache.delete(url);
-  pdfByteCache.set(url, bytes);
-  return bytes;
+  pdfByteCache.set(url, entry);
+  return entry.bytes;
 }
 
 function writeCachedPdf(url: string, bytes: Uint8Array): void {
   if (bytes.byteLength > MAX_CACHED_FILE_BYTES) return;
+  const now = Date.now();
+  pruneWarmCaches(now);
   const existing = pdfByteCache.get(url);
   if (existing) {
-    pdfCacheBytes -= existing.byteLength;
+    pdfCacheBytes -= existing.bytes.byteLength;
     pdfByteCache.delete(url);
   }
   while (
@@ -38,19 +86,24 @@ function writeCachedPdf(url: string, bytes: Uint8Array): void {
   ) {
     const oldest = pdfByteCache.keys().next().value;
     if (oldest === undefined) break;
-    pdfCacheBytes -= pdfByteCache.get(oldest)!.byteLength;
+    pdfCacheBytes -= pdfByteCache.get(oldest)!.bytes.byteLength;
     pdfByteCache.delete(oldest);
   }
-  pdfByteCache.set(url, bytes);
+  pdfByteCache.set(url, { bytes, touchedAt: now });
   pdfCacheBytes += bytes.byteLength;
 }
-interface HeldDocument {
-  doc: PDFDocumentProxy;
-  pins: number;
-  closing: boolean;
-  destroy: () => void;
+
+function evictWarmDocs(): void {
+  while (pdfDocCache.size > MAX_WARM_DOCS) {
+    const victim = [...pdfDocCache.values()].find(
+      (entry) => entry.activeViews === 0 && entry.pins === 0,
+    );
+    if (!victim) break;
+    pdfDocCache.delete(victim.url);
+    victim.closing = true;
+    victim.destroy();
+  }
 }
-const documents = new WeakMap<HTMLCanvasElement, HeldDocument>();
 
 /** Keep a PDF available for a pending crop even after its viewer closes. */
 export function holdPdfPage(source: HTMLCanvasElement): {
@@ -60,6 +113,7 @@ export function holdPdfPage(source: HTMLCanvasElement): {
   const held = documents.get(source);
   if (!held) throw new Error("PDF page unavailable");
   held.pins++;
+  held.touchedAt = Date.now();
   const page = Number(source.dataset.page);
   let released = false;
   return {
@@ -68,7 +122,7 @@ export function holdPdfPage(source: HTMLCanvasElement): {
       if (released) return;
       released = true;
       held.pins--;
-      if (!held.pins && held.closing) held.destroy();
+      if (!held.pins && held.closing && held.activeViews === 0) held.destroy();
     },
   };
 }
@@ -164,21 +218,62 @@ async function loadPdfBytes(
   return data.slice();
 }
 
-async function show(
-  container: HTMLElement,
+async function acquireDocument(
   url: string,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<WarmDoc> {
+  const now = Date.now();
+  pruneWarmCaches(now);
+  const existing = pdfDocCache.get(url);
+  if (existing && !existing.closing) {
+    existing.touchedAt = now;
+    existing.activeViews++;
+    pdfDocCache.delete(url);
+    pdfDocCache.set(url, existing);
+    return existing;
+  }
   const [lib, data] = await Promise.all([pdfjs(), loadPdfBytes(url, signal)]);
   signal.throwIfAborted();
+  sharedWorker ??= new lib.PDFWorker();
   const task = lib.getDocument({
     data,
+    worker: sharedWorker,
     enableXfa: false,
     cMapUrl: `${ASSETS}cmaps/`,
     standardFontDataUrl: `${ASSETS}standard_fonts/`,
     iccUrl: `${ASSETS}iccs/`,
     wasmUrl: `${ASSETS}wasm/`,
   });
+  const onAbortBeforeLoad = () => {
+    void task.destroy();
+  };
+  signal.addEventListener("abort", onAbortBeforeLoad, { once: true });
+  let doc: PDFDocumentProxy;
+  try {
+    doc = await task.promise;
+  } finally {
+    signal.removeEventListener("abort", onAbortBeforeLoad);
+  }
+  const warm: WarmDoc = {
+    url,
+    doc,
+    destroy: () => void task.destroy(),
+    touchedAt: Date.now(),
+    activeViews: 1,
+    pins: 0,
+    closing: false,
+  };
+  pdfDocCache.set(url, warm);
+  evictWarmDocs();
+  return warm;
+}
+
+async function show(
+  container: HTMLElement,
+  url: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const held = await acquireDocument(url, signal);
   const drawing = new Map<HTMLCanvasElement, RenderTask>();
   const release = (canvas: HTMLCanvasElement) => {
     drawing.get(canvas)?.cancel();
@@ -194,12 +289,10 @@ async function show(
         if (!seen.isIntersecting) release(canvas);
         else if (!canvas.dataset.drawn) {
           canvas.dataset.drawn = "pending";
-          void task.promise
-            .then((doc) => drawPage(doc, canvas, container, drawing))
-            .catch(() => {
-              if (canvas.dataset.drawn === "pending")
-                delete canvas.dataset.drawn;
-            });
+          held.touchedAt = Date.now();
+          void drawPage(held.doc, canvas, container, drawing).catch(() => {
+            if (canvas.dataset.drawn === "pending") delete canvas.dataset.drawn;
+          });
         }
       }
     },
@@ -208,24 +301,21 @@ async function show(
       rootMargin: "600px 0px",
     },
   );
-  let held: HeldDocument | null = null;
   signal.addEventListener(
     "abort",
     () => {
       observer.disconnect();
       for (const canvas of drawing.keys()) release(canvas);
-      if (held) {
-        held.closing = true;
-        if (!held.pins) held.destroy();
-      } else void task.destroy();
+      held.activeViews = Math.max(0, held.activeViews - 1);
+      held.touchedAt = Date.now();
+      if (held.closing && held.activeViews === 0 && held.pins === 0)
+        held.destroy();
     },
     { once: true },
   );
-  const doc = await task.promise;
-  held = { doc, pins: 0, closing: false, destroy: () => void task.destroy() };
-  const first = (await doc.getPage(1)).getViewport({ scale: 1 });
+  const first = (await held.doc.getPage(1)).getViewport({ scale: 1 });
   signal.throwIfAborted();
-  const count = Math.min(doc.numPages, MAX_PAGES);
+  const count = Math.min(held.doc.numPages, MAX_PAGES);
   container.dataset.pdfPages = count === 1 ? "single" : "multi";
   if (first.width > 0 && first.height > 0)
     container.style.setProperty(
@@ -235,12 +325,15 @@ async function show(
   const pages = Array.from({ length: count }, (_, index) => {
     const canvas = document.createElement("canvas");
     canvas.className = "files-pdf-page";
-    documents.set(canvas, held!);
+    documents.set(canvas, held);
     canvas.dataset.page = String(index + 1);
     canvas.width = 0;
     canvas.height = 0;
     canvas.setAttribute("role", "img");
-    canvas.setAttribute("aria-label", `Page ${index + 1} of ${doc.numPages}`);
+    canvas.setAttribute(
+      "aria-label",
+      `Page ${index + 1} of ${held.doc.numPages}`,
+    );
     canvas.style.aspectRatio = `${first.width} / ${first.height}`;
     return canvas;
   });
@@ -253,10 +346,10 @@ async function show(
       return frame;
     }),
   );
-  if (doc.numPages > count)
+  if (held.doc.numPages > count)
     container.append(
       note(
-        `Showing the first ${count} of ${doc.numPages} pages. Download the file to see the rest.`,
+        `Showing the first ${count} of ${held.doc.numPages} pages. Download the file to see the rest.`,
       ),
     );
   for (const canvas of pages) observer.observe(canvas);

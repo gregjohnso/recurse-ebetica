@@ -4,7 +4,6 @@ import { DRAFT } from "../state.js";
 import { syncPanes } from "../panes.js";
 import { decodeFileTabKey, registerFileTabSource } from "../panes/index.js";
 import { ATTACHMENT_FILE_ICON } from "../icons.js";
-import { commentKey, comments } from "../artifacts/index.js";
 import type { PaneContext, PaneNavigation } from "../types.js";
 import type { ExplorerPreview } from "../../src/web/explorer_io.js";
 import { focusBrowser, inlineFileIsOpen, MAX_ROWS } from "./browser.js";
@@ -12,7 +11,6 @@ import { absolutePath, read } from "./io.js";
 import {
   backToFiles,
   guardViewerClose,
-  hasUnsaved,
   leaveViewer,
   navigateFile,
   phone,
@@ -22,6 +20,12 @@ import {
   viewerFor,
   visiblePath,
 } from "./viewer.js";
+
+const WARM_PREVIEW_TTL_MS = 24 * 60 * 60 * 1000;
+const warmPreviews = new Map<
+  string,
+  { preview: ExplorerPreview; touchedAt: number }
+>();
 
 function navigate(element: HTMLElement, command: PaneNavigation): boolean {
   const view = viewerAt(element);
@@ -86,11 +90,7 @@ registerFileTabSource("explorer", (key, id) => {
     cache: {
       ...viewerCache,
       key({ agentId }) {
-        const key = commentKey(agentId, `explorer:${absolutePath(root, path)}`);
-        return (key && comments.get(key)?.size) ||
-          hasUnsaved(agentId, absolutePath(root, path))
-          ? agentId
-          : null;
+        return agentId && agentId !== DRAFT ? agentId : null;
       },
     },
     leave: leaveViewer,
@@ -113,6 +113,10 @@ registerFileTabSource("explorer", (key, id) => {
         return;
       release();
       paths = seed.paths.slice(0, MAX_ROWS);
+      warmPreviews.set(`${seed.cid}\n${root}\n${path}`, {
+        preview: seed.preview,
+        touchedAt: Date.now(),
+      });
       prepared = {
         cid: seed.cid,
         controller: new AbortController(),
@@ -125,9 +129,18 @@ registerFileTabSource("explorer", (key, id) => {
       if (inlineFileIsOpen(ctx.agentId, path, root)) return false;
       if (!prepared || prepared.cid !== ctx.agentId) {
         release();
+        const warmKey = `${ctx.agentId}\n${root}\n${path}`;
+        const cached = warmPreviews.get(warmKey);
+        const fresh =
+          cached && Date.now() - cached.touchedAt <= WARM_PREVIEW_TTL_MS
+            ? cached
+            : null;
+        if (cached && !fresh) warmPreviews.delete(warmKey);
         const attempt: Prepared = {
           cid: ctx.agentId,
           controller: new AbortController(),
+          preview: fresh?.preview,
+          exists: fresh ? true : undefined,
         };
         prepared = attempt;
         const url = `/api/conversations/${encodeURIComponent(ctx.agentId)}/tree/file?${new URLSearchParams({ path: absolutePath(root, path) })}`;
@@ -140,9 +153,12 @@ registerFileTabSource("explorer", (key, id) => {
               preview.root === root &&
               preview.path === path &&
               preview.kind !== "missing";
+            if (attempt.exists)
+              warmPreviews.set(warmKey, { preview, touchedAt: Date.now() });
+            else warmPreviews.delete(warmKey);
           })
           .catch(() => {
-            if (prepared === attempt) attempt.exists = false;
+            if (prepared === attempt && !fresh) attempt.exists = false;
           })
           .finally(() => {
             if (prepared === attempt && !attempt.controller.signal.aborted)

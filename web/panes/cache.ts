@@ -16,9 +16,12 @@ interface Entry<T> {
   context: PaneContext;
   policy: PaneCacheDef;
   generation: string | null | undefined;
+  touchedAt: number;
 }
 
-const MAX_RETAINED_PANES = 12;
+const MAX_RETAINED_PANES = 32;
+const MAX_RETAINED_AGE_MS = 24 * 60 * 60 * 1000;
+const PRUNE_INTERVAL_MS = 15 * 60 * 1000;
 
 function key(scope: PaneCacheScope): string {
   return JSON.stringify([scope.paneId, scope.ownerId, scope.instanceKey]);
@@ -38,7 +41,21 @@ export function validPaneCacheDef(
 export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
   private entries = new Map<string, Entry<T>>();
 
-  constructor(private readonly maxEntries = MAX_RETAINED_PANES) {}
+  constructor(
+    private readonly maxEntries = MAX_RETAINED_PANES,
+    private readonly maxAgeMs = MAX_RETAINED_AGE_MS,
+  ) {
+    if (typeof window !== "undefined" && this.maxAgeMs > 0) {
+      window.setInterval(() => this.pruneExpired(), PRUNE_INTERVAL_MS);
+    }
+  }
+
+  private pruneExpired(now = Date.now()): void {
+    if (this.maxAgeMs <= 0) return;
+    for (const [cacheKey, entry] of this.entries) {
+      if (now - entry.touchedAt > this.maxAgeMs) this.remove(cacheKey, entry);
+    }
+  }
 
   private dispose(entry: Entry<T>): void {
     try {
@@ -60,9 +77,18 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
     context: PaneContext,
     policy?: PaneCacheDef,
   ): void {
+    const now = Date.now();
+    this.pruneExpired(now);
     if (!validPaneCacheDef(policy) || this.maxEntries <= 0) {
       if (policy)
-        this.dispose({ scope, value, context, policy, generation: undefined });
+        this.dispose({
+          scope,
+          value,
+          context,
+          policy,
+          generation: undefined,
+          touchedAt: now,
+        });
       return;
     }
     const cacheKey = key(scope);
@@ -73,7 +99,14 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
     } catch {
       generation = undefined;
     }
-    this.entries.set(cacheKey, { scope, value, context, policy, generation });
+    this.entries.set(cacheKey, {
+      scope,
+      value,
+      context,
+      policy,
+      generation,
+      touchedAt: now,
+    });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value as string | undefined;
       if (oldest === undefined) break;
@@ -86,6 +119,7 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
     context: PaneContext,
     policy?: PaneCacheDef,
   ): T | null {
+    this.pruneExpired();
     if (!validPaneCacheDef(policy)) return null;
     const cacheKey = key(scope);
     const entry = this.entries.get(cacheKey);
@@ -131,6 +165,7 @@ export class PaneInstanceCache<T extends HTMLElement = HTMLElement> {
   }
 
   retains(paneId: string, ownerId?: string): boolean {
+    this.pruneExpired();
     return [...this.entries.values()].some(
       (entry) =>
         entry.scope.paneId === paneId &&
