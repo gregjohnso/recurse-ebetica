@@ -29,8 +29,8 @@ test("selection validates real files, preserves extra keys, and renders system C
       }),
     );
     const invalid = await readTheme(path);
-    expect(invalid.theme).toBe("Material Dark");
-    expect(invalid.dark).toBe("Material Dark");
+    expect(invalid.theme).toBe("Studio Steel Dark");
+    expect(invalid.dark).toBe("Studio Steel Dark");
     expect(invalid.problems).toHaveLength(2);
     const system = await writeTheme(path, {
       theme: "system",
@@ -48,7 +48,7 @@ test("selection validates real files, preserves extra keys, and renders system C
     );
     await writeFile(path, "{");
     const malformed = await readTheme(path);
-    expect(malformed.theme).toBe("Material Dark");
+    expect(malformed.theme).toBe("Studio Steel Dark");
     expect(malformed.problems).toHaveLength(1);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -165,7 +165,7 @@ test("custom palettes validate independently, appear in choices, and generate se
     expect(invalid.problems).toHaveLength(2);
     expect(invalid.problems[0]).toContain("expected an array");
     expect(invalid.problems[1]).toContain("Invalid theme");
-    expect(invalid.theme).toBe("Material Dark");
+    expect(invalid.theme).toBe("Studio Steel Dark");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

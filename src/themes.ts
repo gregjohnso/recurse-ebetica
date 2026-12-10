@@ -416,9 +416,9 @@ const familyFor = (name: string) =>
 
 /** Defaults for missing/invalid themes.json or removed themes. */
 export const themeDefaults = {
-  theme: "Material Dark",
-  dark: "Material Dark",
-  light: "Studio Light",
+  theme: "Studio Steel Dark",
+  dark: "Studio Steel Dark",
+  light: "Studio Steel Light",
 };
 export const defaultThemeCss = renderThemeCss(
   themePalettes.find((p) => p.name === themeDefaults.theme)!,
