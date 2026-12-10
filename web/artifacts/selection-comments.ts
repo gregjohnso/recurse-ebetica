@@ -346,30 +346,44 @@ function positionPopover(): void {
   popover.style.maxHeight = "";
   popover.style.overflowY = "";
   if (file) resizeTextarea(popoverInput);
+  const vv = window.visualViewport;
+  const vpTop = vv ? vv.offsetTop : 0;
+  const vpWidth = vv ? vv.width : innerWidth;
+  const vpBottom = vv ? vv.offsetTop + vv.height : innerHeight;
+  const coarse = matchMedia("(pointer: coarse)").matches;
   const paneRight = draft.edit
-    ? pane.getBoundingClientRect().right
-    : innerWidth;
+    ? Math.min(pane.getBoundingClientRect().right, vpWidth)
+    : vpWidth;
   const width = popover.offsetWidth;
   const height = popover.offsetHeight;
-  const left = Math.max(8, Math.min(rect.right + 8, paneRight - width - 8));
+  const left = coarse
+    ? Math.max(8, Math.min((vpWidth - width) / 2, paneRight - width - 8))
+    : Math.max(8, Math.min(rect.right + 8, paneRight - width - 8));
   const review = pane
     .querySelector(".doc-reviewed:not([inert])")
     ?.getBoundingClientRect();
   const limit =
     review?.height && left < review.right && left + width > review.left
-      ? review.top
-      : innerHeight;
-  const below = rect.bottom + 8;
-  const top = Math.max(
-    8,
+      ? Math.min(review.top, vpBottom)
+      : vpBottom;
+  const anchor = coarse
+    ? (draft.edit?.anchor ?? draft.range).getBoundingClientRect()
+    : rect;
+  const belowGap = coarse && !draft.edit && !draft.box ? 36 : 8;
+  const aboveGap = coarse && !draft.edit && !draft.box ? 68 : 8;
+  const below = anchor.bottom + belowGap;
+  let top =
     below + height <= limit - 8
       ? below
-      : Math.min(rect.top, limit) - height - 8,
-  );
+      : Math.min(anchor.top, limit) - height - aboveGap;
+  if (top < vpTop + 8) {
+    top = Math.max(vpTop + 8, limit - height - 8);
+  }
   popover.style.left = `${left}px`;
   popover.style.top = `${top}px`;
-  if (limit !== innerHeight) {
-    popover.style.maxHeight = `${Math.max(0, limit - top - 8)}px`;
+  const availHeight = Math.max(0, limit - top - 8);
+  if (limit !== innerHeight || height > availHeight) {
+    popover.style.maxHeight = `${availHeight}px`;
     popover.style.overflowY = "auto";
   }
 }
@@ -382,14 +396,30 @@ let selectionGeneration = 0;
 function sourceIsCurrent(source: SelectionSource): boolean {
   return source.active && source.doc === document;
 }
+function paneForNode(node: Node | null): CommentPane | null {
+  for (
+    let el = node instanceof Element ? node : (node?.parentElement ?? null);
+    el;
+    el = el.parentElement
+  )
+    if (commentPanes.has(el)) return el as CommentPane;
+  return null;
+}
 function selectionRange(source: SelectionSource): SelectionSnapshot | null {
-  const pane = commentMount.current,
-    displayed = pane && displayedInfo(pane);
-  if (!pane || !displayed || !sourceIsCurrent(source)) return null;
+  if (!sourceIsCurrent(source)) return null;
   const selection = source.doc.defaultView?.getSelection();
-  const root = reportRoot(pane);
-  if (!selection || selection.isCollapsed || !selection.rangeCount || !root)
-    return null;
+  if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+  let pane = commentMount.current;
+  if (!pane || !pane.isConnected || !pane.contains(selection.anchorNode)) {
+    const owned = paneForNode(selection.anchorNode);
+    if (owned?.isConnected) {
+      commentMount.current = owned;
+      pane = owned;
+    }
+  }
+  const displayed = pane && displayedInfo(pane);
+  const root = pane && reportRoot(pane);
+  if (!pane || !displayed || !root) return null;
   const range = selectionCommentRange(selection, root);
   if (
     !root.contains(range.startContainer) ||
@@ -429,6 +459,7 @@ function createSelectionSource(
     blocked: false,
     blockedRange: null,
     offerToken: 0,
+    touchSettleTimer: 0,
   };
 }
 function editorHasChanges(): boolean {
@@ -719,15 +750,9 @@ function onSelectionPointerDown(
   source: SelectionSource,
   event: PointerEvent,
 ): void {
-  for (
-    let node = event.target instanceof Element ? event.target : null;
-    node;
-    node = node.parentElement
-  )
-    if (commentPanes.has(node)) {
-      commentMount.current = node as CommentPane;
-      break;
-    }
+  if (event.target instanceof Node && popover.contains(event.target)) return;
+  const owned = paneForNode(event.target instanceof Node ? event.target : null);
+  if (owned) commentMount.current = owned;
   beginSelectionInteraction(source, event);
   source.pointerIds.add(event.pointerId);
 }
@@ -739,6 +764,8 @@ function beginSelectionInteraction(
   source: SelectionSource,
   event: Event,
 ): void {
+  clearTimeout(source.touchSettleTimer);
+  source.touchSettleTimer = 0;
   if (!selectionInteractionActive(source)) {
     source.changed = false;
     source.rangeAtStart = currentSelectionRange(source)?.cloneRange() ?? null;
@@ -753,6 +780,8 @@ function onSelectionPointerUp(
   event: PointerEvent,
 ): void {
   source.pointerIds.delete(event.pointerId);
+  if (event.pointerType === "touch" && source.pointerIds.size === 0)
+    source.touch = false;
   finishSelectionInteraction(source);
 }
 function finishSelectionInteraction(
@@ -760,6 +789,8 @@ function finishSelectionInteraction(
   cancelled = false,
 ): void {
   if (selectionInteractionActive(source)) return;
+  clearTimeout(source.touchSettleTimer);
+  source.touchSettleTimer = 0;
   const range = cancelled ? currentSelectionRange(source) : null;
   const changed = cancelled
     ? range &&
@@ -772,6 +803,8 @@ function finishSelectionInteraction(
   else if (cancelled) invalidateSelectionSequence(source);
 }
 function invalidateSelectionSequence(source: SelectionSource): void {
+  clearTimeout(source.touchSettleTimer);
+  source.touchSettleTimer = 0;
   source.changed = false;
   source.blocked = true;
   source.blockedRange = currentSelectionRange(source)?.cloneRange() ?? null;
@@ -787,12 +820,16 @@ function onSelectionPointerCancel(
   finishSelectionInteraction(source, true);
 }
 function onSelectionTouchStart(source: SelectionSource, event: Event): void {
+  if (event.target instanceof Node && popover.contains(event.target)) return;
+  const owned = paneForNode(event.target instanceof Node ? event.target : null);
+  if (owned) commentMount.current = owned;
   beginSelectionInteraction(source, event);
   source.touch = true;
 }
 function onSelectionTouchEnd(source: SelectionSource, cancelled = false): void {
-  if (!source.touch) return;
+  if (!source.touch && source.pointerIds.size === 0) return;
   source.touch = false;
+  source.pointerIds.clear();
   finishSelectionInteraction(source, cancelled);
 }
 function onSelectionScroll(source: SelectionSource, event: Event): void {
@@ -801,7 +838,8 @@ function onSelectionScroll(source: SelectionSource, event: Event): void {
     (event.target instanceof Node && popover.contains(event.target))
   )
     return;
-  invalidateSelectionSequence(source);
+  if (!(selectionInteractionActive(source) && source.changed))
+    invalidateSelectionSequence(source);
   positionPopover();
 }
 function installSelectionInteractions(source: SelectionSource): void {
@@ -810,6 +848,18 @@ function installSelectionInteractions(source: SelectionSource): void {
     if (!source.active) return;
     if (selectionInteractionActive(source)) {
       source.changed = true;
+      if (source.touch || matchMedia("(pointer: coarse)").matches) {
+        // Mobile browsers (especially iOS Safari) can swallow pointerup/touchend
+        // during native selection handle drags; settle once selectionchange pauses.
+        clearTimeout(source.touchSettleTimer);
+        source.touchSettleTimer = window.setTimeout(() => {
+          source.touchSettleTimer = 0;
+          if (!selectionInteractionActive(source)) return;
+          source.touch = false;
+          source.pointerIds.clear();
+          finishSelectionInteraction(source);
+        }, 180);
+      }
       return;
     }
     if (source.blocked) {
@@ -850,6 +900,8 @@ addEventListener(
   true,
 );
 addEventListener("resize", () => positionPopover());
+window.visualViewport?.addEventListener("resize", () => positionPopover());
+window.visualViewport?.addEventListener("scroll", () => positionPopover());
 export function keepUnsentSelection(pane: CommentPane): void {
   if (selectionDraft?.pane === pane && popoverInput.value.trim())
     stageSelectionComment(false, false);

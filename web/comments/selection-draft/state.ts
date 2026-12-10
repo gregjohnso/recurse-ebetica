@@ -21,6 +21,7 @@ export interface SelectionSource {
   blocked: boolean;
   blockedRange: Range | null;
   offerToken: number;
+  touchSettleTimer: number;
 }
 
 export interface SelectionDraft {
