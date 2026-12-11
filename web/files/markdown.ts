@@ -98,12 +98,13 @@ export function filesMarkdown(
       return undefined;
     }
   };
+  const docPath = file.path ?? file.source_path;
   renderDocumentMarkdown(body, text, {
     title: file.name,
     previous: ready && (ready.preview!.text ?? ""),
     signal,
     agentId: cid,
-    documentPath: file.source_path,
+    documentPath: docPath,
     doubleClickImages: true,
     onImageFrame: registerInlineBoxFrame,
     resolveRelative: (path, image) => {

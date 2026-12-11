@@ -583,6 +583,35 @@ export const browserCache: PaneCacheDef = {
 };
 
 const knownRoots = new Map<string, string>();
+let pendingReveal: { cid: string; path: string } | null = null;
+
+async function revealFolder(view: Browser, absPath: string): Promise<void> {
+  if (view.viewer.disposed) return;
+  const rootItem = folder(view, "");
+  if (!rootItem.loaded) await loadFolder(view, rootItem);
+  if (view.viewer.disposed || !view.root) return;
+  const normalized = absPath.replace(/\/+$/, "");
+  const root = view.root.replace(/\/+$/, "");
+  if (normalized !== root && !normalized.startsWith(`${root}/`)) return;
+  const rel = normalized === root ? "" : normalized.slice(root.length + 1);
+  if (view.query.trim()) setQuery(view, "");
+  const parts = rel ? rel.split("/").filter(Boolean) : [];
+  let current = "";
+  for (const part of parts) {
+    current = current ? `${current}/${part}` : part;
+    const item = folder(view, current);
+    if (!item.loaded) await loadFolder(view, item);
+    if (view.viewer.disposed) return;
+  }
+  if (rel) {
+    focusPath(view, rel);
+    view.element
+      .querySelector<HTMLElement>(
+        `.explorer-row[data-path="${CSS.escape(rel)}"]`,
+      )
+      ?.scrollIntoView({ block: "nearest" });
+  }
+}
 
 function reloadForRoot(view: Browser, root: string): void {
   if (!root || view.viewer.disposed || !view.root || view.root === root) return;
@@ -598,6 +627,19 @@ function reloadForRoot(view: Browser, root: string): void {
   void loadFolder(view, folder(view, ""));
   if (view.query.trim()) setQuery(view, view.query);
 }
+
+window.addEventListener("recurse:explorer-reveal", (event) => {
+  const detail = (event as CustomEvent<{ cid?: string; path?: string }>).detail;
+  if (!detail?.cid || !detail.path) return;
+  const body = paneBody();
+  const view = body && browsers.get(body);
+  if (view && view.cid === detail.cid && !view.viewer.disposed) {
+    pendingReveal = null;
+    void revealFolder(view, detail.path);
+  } else {
+    pendingReveal = { cid: detail.cid, path: detail.path };
+  }
+});
 
 window.addEventListener("recurse:cwd-changed", (event) => {
   const detail = (event as CustomEvent<{ cid?: string; root?: string }>).detail;
@@ -618,6 +660,11 @@ export function renderBrowser(
     if (latest && prior.root && latest !== prior.root)
       reloadForRoot(prior, latest);
     else paint(prior);
+    if (pendingReveal?.cid === cid) {
+      const target = pendingReveal.path;
+      pendingReveal = null;
+      void revealFolder(prior, target);
+    }
     return;
   }
   if (prior) stopBrowser(prior);
@@ -641,7 +688,12 @@ export function renderBrowser(
     }),
   };
   browsers.set(element, view);
-  void loadFolder(view, folder(view, ""));
+  const load = loadFolder(view, folder(view, ""));
+  if (pendingReveal?.cid === cid) {
+    const target = pendingReveal.path;
+    pendingReveal = null;
+    void load.then(() => revealFolder(view, target));
+  }
 }
 
 export function refreshBrowser(

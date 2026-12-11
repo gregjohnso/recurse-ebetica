@@ -924,18 +924,36 @@ function syncMarkdownPreview(view: Viewer): void {
           `/api/conversations/${encodeURIComponent(view.cid)}/path-image?${new URLSearchParams({ path: target, thumbnail: "1", v: String(view.refreshNonce) })}`,
         );
       }
-      return endpoint(view.cid, "/raw", {
-        path: relPath.endsWith("/") ? `${target}/README.md` : target,
-      });
+      if (relPath.endsWith("/"))
+        return endpoint(view.cid, "", { path: target });
+      return endpoint(view.cid, "/raw", { path: target });
     },
     openRelative: (relPath) => {
       if (!relPath) return false;
       const target = resolveMarkdownRelativePath(docPath, relPath);
-      void openFile(
-        view,
-        relPath.endsWith("/") ? `${target}/README.md` : target,
-        view.tabId ?? undefined,
-      );
+      if (relPath.endsWith("/")) {
+        const readme = `${target}/README.md`;
+        void read<ExplorerPreview>(
+          view.cid,
+          endpoint(view.cid, "/file", { path: readme }),
+          AbortSignal.timeout(5_000),
+        )
+          .then((preview) => {
+            if (preview.path)
+              void openFile(view, readme, view.tabId ?? undefined);
+            else throw new Error("not a file");
+          })
+          .catch(() => {
+            openPane("explorer", { focusTarget: "body" });
+            window.dispatchEvent(
+              new CustomEvent("recurse:explorer-reveal", {
+                detail: { cid: view.cid, path: target },
+              }),
+            );
+          });
+        return true;
+      }
+      void openFile(view, target, view.tabId ?? undefined);
       return true;
     },
     openImagePath: (imagePath, sourceDoc) => {
