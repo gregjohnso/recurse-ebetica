@@ -134,6 +134,7 @@ async function loadFolder(
     );
     if (controller.signal.aborted || view.viewer.disposed) return;
     view.root = page.root;
+    if (page.root) knownRoots.set(view.cid, page.root);
     item.entries = [
       ...new Map(
         [...item.entries, ...page.entries].map((entry) => [entry.name, entry]),

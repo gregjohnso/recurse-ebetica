@@ -60,14 +60,18 @@ export function showConversationCwd(conv: Conversation | null): void {
     .catch(() => null)
     .then((body: { root?: unknown } | null) => {
       if (mine !== request) return;
-      const cwd = (typeof body?.root === "string" && body.root) || fallback;
-      if (cwd)
+      const liveRoot = typeof body?.root === "string" ? body.root : "";
+      if (liveRoot) {
         window.dispatchEvent(
           new CustomEvent("recurse:cwd-changed", {
-            detail: { cid: conv.id, root: cwd },
+            detail: { cid: conv.id, root: liveRoot },
           }),
         );
-      if (!cwd && !line.hidden) return;
-      paintCwd(cwd);
+        paintCwd(liveRoot);
+        return;
+      }
+      // Invariant: Keep the last authoritative chdir path on a transient read
+      // failure instead of reverting to the initial workdir fallback.
+      if (line.hidden && fallback) paintCwd(fallback);
     });
 }
