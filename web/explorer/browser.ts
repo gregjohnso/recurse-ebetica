@@ -592,8 +592,17 @@ async function revealFolder(view: Browser, absPath: string): Promise<void> {
   if (view.viewer.disposed || !view.root) return;
   const normalized = absPath.replace(/\/+$/, "");
   const root = view.root.replace(/\/+$/, "");
-  if (normalized !== root && !normalized.startsWith(`${root}/`)) return;
-  const rel = normalized === root ? "" : normalized.slice(root.length + 1);
+  let rel: string | null = null;
+  if (normalized === root) rel = "";
+  else if (normalized.startsWith(`${root}/`))
+    rel = normalized.slice(root.length + 1);
+  else {
+    const base = root.split("/").pop();
+    const marker = base ? `/${base}/` : "";
+    const idx = marker ? normalized.lastIndexOf(marker) : -1;
+    if (idx >= 0) rel = normalized.slice(idx + marker.length);
+  }
+  if (rel === null) return;
   if (view.query.trim()) setQuery(view, "");
   const parts = rel ? rel.split("/").filter(Boolean) : [];
   let current = "";
