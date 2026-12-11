@@ -131,6 +131,11 @@ export function installReferenceImageViewer(
   attachment: (cid: string, id: string) => unknown,
 ): void {
   const activate = (event: MouseEvent) => {
+    if (
+      event.detail !== 0 &&
+      (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+    )
+      return;
     const image = (event.target as Element).closest?.("img");
     if (!image || image.closest("button, a, .explorer-binary")) return;
     const owner = imageDocument(image);

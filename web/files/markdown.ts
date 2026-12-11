@@ -3,6 +3,7 @@
 // version of a published file highlights what is new since its reviewed one.
 import { html, type TemplateResult } from "lit";
 import { renderDocumentMarkdown } from "../document-markdown.js";
+import { registerInlineBoxFrame } from "../comments/box/index.js";
 import {
   changesHeader,
   reviewedVersion,
@@ -104,6 +105,7 @@ export function filesMarkdown(
     agentId: cid,
     documentPath: file.source_path,
     doubleClickImages: true,
+    onImageFrame: registerInlineBoxFrame,
     resolveRelative: (path, image) => {
       const item = sibling(path);
       return item ? source.href(item, image) : null;

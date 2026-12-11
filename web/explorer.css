@@ -245,7 +245,9 @@
   margin: var(--space-6) 0;
 }
 .explorer-markdown.artifact-doc .content .artifact-image-frame {
-  display: block;
+  display: grid;
+  width: fit-content;
+  max-width: 100%;
   margin: var(--space-5) auto;
   border-radius: var(--radius-md);
 }

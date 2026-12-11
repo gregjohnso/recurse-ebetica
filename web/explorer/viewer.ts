@@ -32,7 +32,10 @@ import {
   type CommentPane,
 } from "../artifacts/index.js";
 import { commentMount } from "../comments/selection-draft/index.js";
-import { installBoxComments } from "../comments/box/index.js";
+import {
+  installBoxComments,
+  registerInlineBoxFrame,
+} from "../comments/box/index.js";
 import {
   detailImage,
   mountViewers,
@@ -911,6 +914,7 @@ function syncMarkdownPreview(view: Viewer): void {
     agentId: view.cid,
     signal: controller.signal,
     documentPath: docPath,
+    onImageFrame: registerInlineBoxFrame,
     resolveRelative: (relPath, isImage) => {
       if (!relPath) return null;
       const target = resolveMarkdownRelativePath(docPath, relPath);
