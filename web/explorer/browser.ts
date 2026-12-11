@@ -642,7 +642,7 @@ window.addEventListener("recurse:explorer-reveal", (event) => {
   if (!detail?.cid || !detail.path) return;
   const body = paneBody();
   const view = body && browsers.get(body);
-  if (view && view.cid === detail.cid && !view.viewer.disposed) {
+  if (view && view.cid === detail.cid && !view.viewer.disposed && view.root) {
     pendingReveal = null;
     void revealFolder(view, detail.path);
   } else {

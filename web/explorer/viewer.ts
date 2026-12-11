@@ -944,12 +944,12 @@ function syncMarkdownPreview(view: Viewer): void {
             else throw new Error("not a file");
           })
           .catch(() => {
-            openPane("explorer", { focusTarget: "body" });
             window.dispatchEvent(
               new CustomEvent("recurse:explorer-reveal", {
                 detail: { cid: view.cid, path: target },
               }),
             );
+            openPane("explorer", { focusTarget: "body" });
           });
         return true;
       }
