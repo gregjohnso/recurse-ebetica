@@ -939,7 +939,7 @@ function syncMarkdownPreview(view: Viewer): void {
           AbortSignal.timeout(5_000),
         )
           .then((preview) => {
-            if (preview.path)
+            if (preview.path && preview.kind !== "missing")
               void openFile(view, readme, view.tabId ?? undefined);
             else throw new Error("not a file");
           })
