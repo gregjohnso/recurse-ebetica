@@ -112,7 +112,7 @@ export class AgentTools {
     }
     const lines = [
       `Effort levels (model · reasoning); new conversations use ${defaultLevel}. Lower for mechanical`,
-      "work, higher for design and debugging. Subagents inherit yours unless given --effort.",
+      `work, higher for design and debugging. Subagents use level ${defaultLevel} unless given --effort.`,
     ];
     if (Object.keys(ladder).length === 0) {
       lines.push(

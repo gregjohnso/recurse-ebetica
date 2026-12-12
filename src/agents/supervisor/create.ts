@@ -469,7 +469,7 @@ export class SupervisorCreate {
       o.model ?? null,
       o.effort ?? null,
       o.level ?? null,
-      parentConv,
+      o.side ? parentConv : null,
       o.operatorSelectedModel === true,
     );
     if (

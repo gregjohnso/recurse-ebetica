@@ -21,7 +21,6 @@ import {
   AgentClosed,
   CID_RE,
   MailboxFull,
-  validLevel,
   type AgentStore,
   type ConversationRecord,
   type ConversationStore,
@@ -528,24 +527,6 @@ export class AgentTree {
           throw new ValueError("spawn creator not found");
         if ((creatorConv.parent ?? null) !== parent)
           throw new ValueError("spawn creator parent changed");
-        if ((req.model ?? null) === null && (req.effort ?? null) === null) {
-          const level = validLevel(creatorConv.level);
-          if (level !== null) extra.level = level;
-          else {
-            let creatorModel: string;
-            try {
-              creatorModel = this.deps.config.models.chatModel(
-                (creatorConv.model ?? null) as string | null,
-              ).id;
-            } catch (error) {
-              if (!isValueError(error)) throw error;
-              creatorModel = this.deps.config.models.chatModel().id;
-            }
-            model = this.deps.config.models.isFileProviderModel(creatorModel)
-              ? this.deps.config.models.chatModel().id
-              : creatorModel;
-          }
-        }
         extra.workdir = this.deps.conversations.effectiveWorkdir(creatorConv);
       }
     }
