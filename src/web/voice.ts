@@ -10,7 +10,8 @@ const GEMINI_LIVE_MODEL = "models/gemini-4-live";
 const GEMINI_LIVE_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const DEFAULT_VOICE_NAME = "Aoede";
-const WATCH_INTERVAL_MS = 1200;
+const WATCH_INTERVAL_MS = 900;
+const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const MAX_SNIPPET_CHARS = 1600;
 
@@ -48,6 +49,11 @@ interface VoiceSession {
   cid: string;
   ready: boolean;
   closed: boolean;
+  speakingAllowed: boolean;
+  deliveredThisTurn: boolean;
+  pendingUserTranscript: string;
+  lastSentKey: string;
+  lastSentAt: number;
   lastRepliedAt: number | null;
   lastAssistantText: string;
   watchTimer: ReturnType<typeof setInterval> | null;
@@ -79,12 +85,10 @@ function buildSystemInstruction(
 ): string {
   const name = agent?.title || agent?.id || "the active agent";
   const lines = [
-    `You ARE the live voice relay (ears and voice) for the Recurse coding agent "${name}".`,
-    "You are NOT an independent assistant. Your job is to connect the operator directly to this agent by voice.",
-    "STRICT RULE: For EVERY substantive message, question, instruction, or reaction from the operator, ALWAYS call send_to_agent immediately with what the operator said — do NOT try to answer technical questions, write code, or claim you did work yourself.",
-    "When calling send_to_agent, give only a tiny 2–5 word acknowledgment (like 'Got it, on it' or 'Passing that over') and wait for the agent's real reply.",
-    "Only skip send_to_agent for pure conversational filler ('hold on', 'never mind', 'thanks', 'stop talking') or when they only ask for status (call read_agent_reply or list_agents).",
-    "Whenever a [Reply from active agent] notification arrives, speak the agent's answer directly to the operator in FIRST PERSON ('I updated...', 'I checked...') in crisp, natural spoken English (1–3 sentences unless they ask for more). Never read raw code, hashes, or long file paths verbatim.",
+    `You are a silent voice-to-text-to-voice relay for the Recurse coding agent "${name}".`,
+    "You are NEVER an independent chatbot. NEVER answer the operator yourself, NEVER make small talk, and NEVER speak acknowledgments like 'got it' or 'on it'.",
+    "When the operator speaks, call send_to_agent ONCE with their exact words and emit NO speech afterward.",
+    "ONLY speak when you receive a message starting with [Reply from active agent]. When that arrives, speak ONLY the agent's reply directly to the operator in FIRST PERSON, naturally and concisely (summarizing any code, hashes, or long file paths into plain spoken English).",
   ];
   if (agent) {
     lines.push(
@@ -92,18 +96,18 @@ function buildSystemInstruction(
     );
   }
   if (recent.length) {
-    lines.push("\nRecent messages in this conversation (for context only):");
-    for (const m of recent.slice(-6)) {
-      const snippet = trimSnippet(m.text, 320);
+    lines.push("\nRecent context:");
+    for (const m of recent.slice(-4)) {
+      const snippet = trimSnippet(m.text, 240);
       if (snippet) lines.push(`- ${m.role}: ${snippet}`);
     }
   }
   const active = allAgents
     .filter((a) => a.status === "running" || a.status === "waiting")
-    .slice(0, 8);
+    .slice(0, 6);
   if (active.length) {
     lines.push(
-      `\nCurrently busy agents: ${active.map((a) => `${a.title || a.id} (${a.status})`).join(", ")}.`,
+      `\nBusy agents: ${active.map((a) => `${a.title || a.id} (${a.status})`).join(", ")}.`,
     );
   }
   return lines.join("\n");
@@ -212,6 +216,35 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     }
   };
 
+  const deliverDeduped = async (
+    session: VoiceSession,
+    target: string,
+    rawMessage: string,
+  ): Promise<{ ok: boolean; deduplicated?: boolean; agent: string }> => {
+    const message = rawMessage.trim();
+    const norm = `${target}\n${message.toLowerCase().replace(/\s+/g, " ")}`;
+    const now = Date.now();
+    const info = await deps.getAgent(target).catch(() => null);
+    const agent = info?.title || target;
+    if (
+      session.lastSentKey === norm &&
+      now - session.lastSentAt < DEDUPE_WINDOW_MS
+    ) {
+      return { ok: true, deduplicated: true, agent };
+    }
+    session.lastSentKey = norm;
+    session.lastSentAt = now;
+    session.deliveredThisTurn = true;
+    session.pendingUserTranscript = "";
+    await deps.deliver(target, message);
+    sendClient(session.ws, {
+      type: "sent",
+      agent,
+      message: trimSnippet(message, 140),
+    });
+    return { ok: true, agent };
+  };
+
   const handleToolCall = async (
     session: VoiceSession,
     calls: Array<{
@@ -247,21 +280,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               response: { error: "Message is empty." },
             });
           } else {
-            await deps.deliver(target, message);
-            const info = await deps.getAgent(target);
-            sendClient(session.ws, {
-              type: "sent",
-              agent: info?.title || target,
-              message: trimSnippet(message, 140),
-            });
+            const sent = await deliverDeduped(session, target, message);
             responses.push({
               id: call.id,
               name,
               response: {
-                ok: true,
-                agent: info?.title || target,
-                status:
-                  "Delivered to the agent. Wait for [Reply from active agent] to speak the real answer.",
+                ...sent,
+                instruction:
+                  "Delivered. Do NOT speak now; stay silent until [Reply from active agent] arrives.",
               },
             });
           }
@@ -469,36 +495,56 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       if (!sc) return;
 
       if (sc.interrupted) {
+        session.speakingAllowed = false;
         sendClient(session.ws, { type: "interrupted" });
       }
       if (sc.inputTranscription?.text) {
+        session.speakingAllowed = false;
+        session.pendingUserTranscript += sc.inputTranscription.text;
         sendClient(session.ws, {
           type: "transcript",
           role: "user",
           text: sc.inputTranscription.text,
         });
       }
-      if (sc.outputTranscription?.text) {
-        sendClient(session.ws, {
-          type: "transcript",
-          role: "assistant",
-          text: sc.outputTranscription.text,
-        });
-      }
-      if (sc.modelTurn?.parts) {
-        for (const part of sc.modelTurn.parts) {
-          const data = part.inlineData?.data;
-          if (data) {
-            sendClient(session.ws, {
-              type: "audio",
-              data,
-              mimeType: part.inlineData?.mimeType || "audio/pcm;rate=24000",
-            });
+      // Strictly gate output audio/transcript so only real active-agent replies speak.
+      if (session.speakingAllowed) {
+        if (sc.outputTranscription?.text) {
+          sendClient(session.ws, {
+            type: "transcript",
+            role: "assistant",
+            text: sc.outputTranscription.text,
+          });
+        }
+        if (sc.modelTurn?.parts) {
+          for (const part of sc.modelTurn.parts) {
+            const data = part.inlineData?.data;
+            if (data) {
+              sendClient(session.ws, {
+                type: "audio",
+                data,
+                mimeType: part.inlineData?.mimeType || "audio/pcm;rate=24000",
+              });
+            }
           }
         }
       }
       if (sc.turnComplete) {
-        sendClient(session.ws, { type: "turnComplete" });
+        if (session.speakingAllowed) {
+          session.speakingAllowed = false;
+          sendClient(session.ws, { type: "turnComplete" });
+        } else {
+          // If Gemini didn't call send_to_agent for the operator's spoken turn,
+          // forward the captured input transcript directly so nothing is ever dropped.
+          const leftover = session.pendingUserTranscript.trim();
+          const alreadyDelivered = session.deliveredThisTurn;
+          session.pendingUserTranscript = "";
+          session.deliveredThisTurn = false;
+          if (!alreadyDelivered && leftover.length >= 2 && session.cid) {
+            void deliverDeduped(session, session.cid, leftover).catch(() => {});
+          }
+          sendClient(session.ws, { type: "state", state: "ready" });
+        }
       }
     });
 
@@ -545,6 +591,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           session.lastRepliedAt = current.replied_at;
           if (nextText) session.lastAssistantText = nextText;
           if (nextText) {
+            session.speakingAllowed = true;
+            session.pendingUserTranscript = "";
+            session.deliveredThisTurn = false;
             sendUpstream(session, {
               clientContent: {
                 turns: [
@@ -594,6 +643,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         cid: ws.data.cid,
         ready: false,
         closed: false,
+        speakingAllowed: false,
+        deliveredThisTurn: false,
+        pendingUserTranscript: "",
+        lastSentKey: "",
+        lastSentAt: 0,
         lastRepliedAt: null,
         lastAssistantText: "",
         watchTimer: null,
