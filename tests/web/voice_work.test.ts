@@ -65,7 +65,7 @@ function makeBoundary(
         offset: 1.5,
         role: "assistant" as const,
         content: opts.voiceReplies.before,
-        model_responses: [{ model: "gemini-4-live", provider: "google" }],
+        model_responses: [{ model: "custom-voice-v1", provider: "voice" }],
       },
       summary: null,
     });
@@ -129,7 +129,7 @@ test("voiceWorkTaskPreview matches only [voice-work] prefix and leaves typed and
   );
 });
 
-test("splitVoiceWorkBoundary keeps gemini-4-live replies outside the fold and computes status labels", () => {
+test("splitVoiceWorkBoundary keeps voice (provider=voice and legacy gemini-4-live) replies outside the fold and computes status labels", () => {
   const b = makeBoundary("[voice-work] Check failing tests", {
     tools: 3,
     codingReply: "Detailed breakdown of 3 tests.",

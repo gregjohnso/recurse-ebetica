@@ -8,6 +8,7 @@ import type {
   AgentState,
   Conversation,
   Harness,
+  JsonObject,
 } from "@earendil-works/pi-durable";
 import type { DurableHost } from "./host.ts";
 import { stampMessage } from "../../runtime";
@@ -236,10 +237,8 @@ export function cancel(
 }
 
 /**
- * Append a passive `recurse.note` entry (user or assistant) without starting
- * a coding-agent run. User notes carry operator provenance; assistant notes
- * use a valid zero-usage AssistantMessage so view projection and later turns
- * handle them cleanly.
+ * Append a display-only `recurse.note` entry (user or assistant) without
+ * starting a run or adding messages to model context.
  */
 export async function writeNote(
   host: DurableHost,
@@ -247,6 +246,7 @@ export async function writeNote(
   role: "user" | "assistant",
   text: string,
   requestId: string,
+  meta?: { provider?: string; model?: string },
 ): Promise<boolean> {
   if (host.deleting(cid) || host.closing) return false;
   return host.serial(cid, async () => {
@@ -254,19 +254,18 @@ export async function writeNote(
       return false;
     const { conversation } = await host.open(cid);
     const now = Date.now();
-    const message =
+    const displayMessage: JsonObject =
       role === "user"
         ? {
-            role: "user" as const,
+            role: "user",
             content: stampMessage({ content: text, origin: "operator" }, cid),
             timestamp: now,
           }
         : {
-            role: "assistant" as const,
-            content: [{ type: "text" as const, text }],
-            api: "google-generative-ai" as const,
-            provider: "google" as const,
-            model: "gemini-4-live",
+            role: "assistant",
+            content: [{ type: "text", text }],
+            provider: meta?.provider ?? "voice",
+            model: meta?.model ?? "voice",
             usage: {
               input: 0,
               output: 0,
@@ -281,7 +280,7 @@ export async function writeNote(
                 total: 0,
               },
             },
-            stopReason: "stop" as const,
+            stopReason: "stop",
             timestamp: now,
           };
     await conversation.submit(
@@ -290,7 +289,7 @@ export async function writeNote(
         requestId,
         entry: {
           kind: "recurse.note",
-          model: [message],
+          data: { displayMessage },
         },
       },
       context,

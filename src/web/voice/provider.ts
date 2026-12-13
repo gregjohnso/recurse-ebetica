@@ -1,9 +1,6 @@
-// Provider-agnostic contract for real-time voice backends (Gemini Live,
-// OpenAI Realtime, chained STT+TTS, etc.). Keeps wire protocols isolated from
-// HTTP/WebSocket routing, sentence streaming, and agent bridging.
-
-export const VOICE_MODES = ["relay", "live"] as const;
-export type VoiceMode = (typeof VOICE_MODES)[number];
+// Provider-agnostic contract for real-time Live voice backends (Gemini Live,
+// OpenAI Realtime, etc.). Keeps wire protocols isolated from HTTP/WebSocket
+// routing, session state, and agent bridging.
 
 export const VOICE_THINKING_LEVELS = [
   "minimal",
@@ -20,7 +17,6 @@ export interface VoiceProviderCapabilities {
   readonly model: string;
   readonly voices: readonly string[];
   readonly defaultVoice: string;
-  readonly modes: readonly VoiceMode[];
   readonly inputSampleRate: number;
   readonly outputSampleRate: number;
   readonly thinkingLevels?: readonly VoiceThinkingLevel[];
@@ -48,7 +44,6 @@ export interface VoiceToolResponse {
 
 export interface VoiceConnectOptions {
   voice: string;
-  mode: VoiceMode;
   systemInstruction: string;
   tools?: readonly VoiceToolDeclaration[];
   thinkingLevel?: VoiceThinkingLevel;

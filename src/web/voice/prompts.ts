@@ -1,6 +1,6 @@
-// Pure provider-agnostic helpers for voice relay and live modes: sentence
-// boundary detection, echo suppression, flush timing, activity classification,
-// assistant text extraction, system instructions, and live tool declarations.
+// Pure provider-agnostic Live voice helpers: activity classification,
+// spoken-text formatting, context window formatting, system instructions,
+// context-switch notes, and tool declarations.
 
 import type { VoiceToolDeclaration } from "./provider";
 
@@ -11,15 +11,12 @@ export const LIVE_CONNECT_MESSAGES = 20;
 export const LIVE_CONNECT_MAX_CHARS = 12_000;
 export const LIVE_SWITCH_MESSAGES = 12;
 export const LIVE_SWITCH_MAX_CHARS = 6_000;
+
 const SHORT_UPDATE_MAX_CHARS = 220;
 const SHORT_UPDATE_MAX_SENTENCES = 2;
 const LIVE_RECENT_WINDOW = 6;
 const LIVE_RECENT_MSG_CHARS = 1200;
 const LIVE_EARLIER_MSG_CHARS = 450;
-const MIN_STREAM_SENTENCE_CHARS = 20;
-const TRANSCRIPT_FLUSH_SENTENCE_MS = 750;
-const TRANSCRIPT_FLUSH_CLAUSE_MS = 1800;
-const SENTENCE_END_RE = /[.?!]["')\]]*\s*$/;
 const BASH_TOOL_RE = /^(?:bash|shell|exec|terminal)$/i;
 const EDIT_TOOL_RE = /^(?:write|edit|apply_patch|patch|notebook_edit)$/i;
 const READ_TOOL_RE = /^(?:read|grep|find|search|ls|glob)$/i;
@@ -37,6 +34,7 @@ export interface VoiceAgentSummary {
 }
 
 export interface VoiceMessageSnippet {
+  id: number;
   role: string;
   text: string;
   fromVoice?: boolean;
@@ -44,9 +42,6 @@ export interface VoiceMessageSnippet {
 
 export interface VoiceLiveState {
   status: string;
-  runId: string | null;
-  liveText: string;
-  generationKey: string | null;
   toolRunning?: boolean;
   activity?: string | null;
   replied_at?: number | null;
@@ -170,6 +165,15 @@ export function classifyLiveActivity(
 
 export const describeVoiceActivity = classifyLiveActivity;
 
+export function stripForSpeech(text: string): string {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[`*_~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function trimSnippet(text: string, max = MAX_SNIPPET_CHARS): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
@@ -186,167 +190,6 @@ export function isShortAgentUpdate(text: string): boolean {
     .map((part) => part.trim())
     .filter(Boolean);
   return sentences.length <= SHORT_UPDATE_MAX_SENTENCES;
-}
-
-function hasUnclosedFence(prefix: string): boolean {
-  const matches = prefix.match(/```/g);
-  return matches !== null && matches.length % 2 === 1;
-}
-
-/**
- * Extract complete sentences from streaming assistant text starting at `fromIndex`.
- * Splits on `.`, `!`, `?` (followed by whitespace or end-of-stream, skipping
- * mid-stream path tails like `src/web/voice.` and unclosed code fences) or
- * paragraph breaks (`\n\n`) once the candidate has at least 20 trimmed chars.
- */
-export function extractCompleteSentences(
-  text: string,
-  fromIndex: number,
-): { sentences: string[]; nextIndex: number } {
-  const sentences: string[] = [];
-  let cursor = fromIndex;
-  const len = text.length;
-  let i = fromIndex;
-
-  while (i < len) {
-    if (text[i] === "\n") {
-      let j = i;
-      let newlines = 0;
-      while (
-        j < len &&
-        (text[j] === "\n" ||
-          text[j] === "\r" ||
-          text[j] === " " ||
-          text[j] === "\t")
-      ) {
-        if (text[j] === "\n") newlines++;
-        j++;
-      }
-      if (newlines >= 2) {
-        const candidate = text.slice(cursor, i).trim();
-        if (
-          candidate.length >= MIN_STREAM_SENTENCE_CHARS &&
-          !hasUnclosedFence(text.slice(0, i))
-        ) {
-          sentences.push(candidate);
-          cursor = j;
-          i = j;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    const ch = text[i];
-    if (ch === "." || ch === "!" || ch === "?") {
-      let end = i + 1;
-      while (
-        end < len &&
-        (text[end] === "." || text[end] === "!" || text[end] === "?")
-      ) {
-        end++;
-      }
-      while (
-        end < len &&
-        (text[end] === '"' ||
-          text[end] === "'" ||
-          text[end] === ")" ||
-          text[end] === "]")
-      ) {
-        end++;
-      }
-      const atEnd = end === len;
-      const followedBySpace = !atEnd && /\s/.test(text[end]!);
-      if (atEnd || followedBySpace) {
-        const isTrailingPathDot =
-          atEnd &&
-          ch === "." &&
-          end === i + 1 &&
-          /[/_\\][A-Za-z0-9_-]+$/.test(text.slice(cursor, i));
-        const candidate = text.slice(cursor, end).trim();
-        if (
-          !isTrailingPathDot &&
-          candidate.length >= MIN_STREAM_SENTENCE_CHARS &&
-          !hasUnclosedFence(text.slice(0, end))
-        ) {
-          sentences.push(candidate);
-          cursor = end;
-          i = end;
-          continue;
-        }
-      }
-      i = end;
-      continue;
-    }
-
-    i++;
-  }
-
-  return { sentences, nextIndex: cursor };
-}
-
-export function isSelfEcho(
-  candidate: string,
-  spoken: string,
-  elapsedMs: number,
-): boolean {
-  if (!spoken || elapsedMs > 4_000) return false;
-  const norm = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  const c = norm(candidate);
-  const sp = norm(spoken);
-  return c.length >= 6 && !!sp && sp.includes(c);
-}
-
-/**
- * Detect unmistakable long verbatim acoustic self-echo (>=36 normalized chars
- * appearing verbatim in what the voice assistant just spoke within 15s), used
- * even when Live generated a reply to its own echo.
- */
-export function isVerbatimLongEcho(
-  candidate: string,
-  spoken: string,
-  elapsedMs: number,
-): boolean {
-  if (!spoken || elapsedMs > 15_000) return false;
-  const norm = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  const c = norm(candidate);
-  const sp = norm(spoken);
-  return c.length >= 36 && !!sp && sp.includes(c);
-}
-
-export function transcriptFlushDelayMs(
-  text: string,
-  overrideMs?: number,
-): number {
-  if (overrideMs !== undefined) return overrideMs;
-  return SENTENCE_END_RE.test(text.trim())
-    ? TRANSCRIPT_FLUSH_SENTENCE_MS
-    : TRANSCRIPT_FLUSH_CLAUSE_MS;
-}
-
-export function buildRelaySystemInstruction(
-  agent: VoiceAgentSummary | null,
-): string {
-  const name = agent?.title || agent?.id || "the active agent";
-  return [
-    `You are ONLY a verbatim text-to-speech voice output for the coding agent "${name}".`,
-    "The operator always speaks English (en-US). Always transcribe and interpret operator speech strictly in English.",
-    "NEVER answer, comment on, or react to the operator's spoken audio yourself.",
-    "ONLY speak when you receive a text input starting with [SPEAK].",
-    "When you receive [SPEAK], read the text after [SPEAK] STRICTLY VERBATIM word-for-word in a natural English voice, with zero paraphrasing, zero commentary, and zero additions; only skip raw markdown formatting characters like backticks or asterisks.",
-    "For any other audio input from the operator, respond with nothing.",
-  ].join("\n");
 }
 
 function stripProvenanceLines(text: string): string {
@@ -369,7 +212,7 @@ function stripProvenanceLines(text: string): string {
 }
 
 /**
- * Format recent conversation turns for Live Mode context, keeping the last 6
+ * Format recent conversation turns for Live context, keeping the last 6
  * turns longer (up to 1,200 chars each) and earlier turns compact (up to 450
  * chars each), bounded by `maxChars` while preserving the newest turns.
  */

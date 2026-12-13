@@ -1,15 +1,13 @@
-// Public barrel for the voice module: provider contract, adapters, helpers,
-// and operator-only HTTP/WebSocket route registration.
+// Public barrel for the Live voice module: provider contract, adapters,
+// prompts/helpers, and operator-only HTTP/WebSocket route registration.
 
 export {
   DEFAULT_LIVE_THINKING_LEVEL,
-  VOICE_MODES,
   VOICE_THINKING_LEVELS,
   VoiceConnectError,
   type VoiceBackendConnection,
   type VoiceBackendEvent,
   type VoiceConnectOptions,
-  type VoiceMode,
   type VoiceProvider,
   type VoiceProviderCapabilities,
   type VoiceThinkingLevel,
@@ -35,23 +33,21 @@ export {
   VOICE_WORK_PREFIX,
   buildLiveContextSwitchNote,
   buildLiveSystemInstruction,
-  buildRelaySystemInstruction,
   classifyLiveActivity,
   describeVoiceActivity,
   extractAssistantText,
-  extractCompleteSentences,
   formatLiveContextMessages,
-  isSelfEcho,
   isShortAgentUpdate,
-  transcriptFlushDelayMs,
+  stripForSpeech,
   trimSnippet,
   type VoiceAgentSummary,
   type VoiceLiveState,
   type VoiceMessageSnippet,
-} from "./relay_helpers";
+} from "./prompts";
 
 export {
   registerVoiceRoutes,
   type VoiceRoutesDeps,
   type VoiceSocketData,
+  type VoiceTurnMeta,
 } from "./routes";

@@ -732,37 +732,24 @@ export async function buildApp(options: AppOptions): Promise<App> {
     liveState: async (cid) => {
       const c = conversations.load(cid, { withPending: false });
       if (!c) return null;
-      const [liveStatus, runId] = durable.liveStatus(cid);
+      const [liveStatus] = durable.liveStatus(cid);
       const shells = shellView(cid);
       const runningShell = shells.items.some((s) => s.status === "running");
       if (liveStatus !== "running") {
         return {
           status: typeof c.status === "string" ? c.status : "idle",
-          runId: null,
-          liveText: "",
-          generationKey: null,
           toolRunning: runningShell,
           activity: runningShell ? "running a command" : null,
           replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
         };
       }
       const live = await durable.live(cid).catch(() => undefined);
-      const liveText = extractAssistantText(live?.generation?.message?.content);
-      const attempt = live?.generation?.attempt ?? 0;
-      const activeRunId =
-        live?.run?.taskId !== undefined ? String(live.run.taskId) : runId;
-      const generationKey = live?.generation?.message
-        ? `${activeRunId ?? "run"}:${attempt}`
-        : null;
       const { activity, toolRunning } = describeVoiceActivity(
         live,
         runningShell,
       );
       return {
         status: "running",
-        runId: activeRunId ?? runId,
-        liveText,
-        generationKey,
         toolRunning,
         activity,
         replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
@@ -774,9 +761,13 @@ export async function buildApp(options: AppOptions): Promise<App> {
       if (!page) return [];
       const rows =
         (page.rows as Array<[number, Record<string, unknown>]>) ?? [];
-      const out: Array<{ role: string; text: string; fromVoice?: boolean }> =
-        [];
-      for (const [, entry] of rows) {
+      const out: Array<{
+        id: number;
+        role: string;
+        text: string;
+        fromVoice?: boolean;
+      }> = [];
+      for (const [entryId, entry] of rows) {
         const msg = entry.message as
           | {
               role?: string;
@@ -790,11 +781,12 @@ export async function buildApp(options: AppOptions): Promise<App> {
         if (!text.trim()) continue;
         const fromVoice =
           entry.kind === "recurse.note" ||
+          msg.provider === "voice" ||
           (msg.provider === "google" && msg.model === "gemini-4-live");
         out.push(
           fromVoice
-            ? { role: msg.role, text, fromVoice: true }
-            : { role: msg.role, text },
+            ? { id: entryId, role: msg.role, text, fromVoice: true }
+            : { id: entryId, role: msg.role, text },
         );
       }
       return out.slice(-limit);
@@ -808,12 +800,12 @@ export async function buildApp(options: AppOptions): Promise<App> {
       delivery.requestRun(cid);
       return id;
     },
-    recordVoiceTurn: async (cid, role, text) => {
+    recordVoiceTurn: async (cid, role, text, meta) => {
       requireActionReady();
       const conv = conversations.load(cid, { withPending: false });
       if (!conv || !durable.owns(conv)) return false;
       const requestId = `voice:${role}:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
-      const ok = await durable.writeNote(cid, role, text, requestId);
+      const ok = await durable.writeNote(cid, role, text, requestId, meta);
       if (ok) durable.viewChanged(cid);
       return ok;
     },

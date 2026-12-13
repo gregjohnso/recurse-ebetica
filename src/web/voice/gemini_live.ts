@@ -1,10 +1,9 @@
 // Gemini Live (BidiGenerateContent) adapter implementing VoiceProvider.
-// Owns the Gemini-specific WebSocket URL, setup payload, audio framing, and
-// toolCall/toolResponse wire translation; keeps the stored API key server-side.
+// Owns the Gemini-specific WebSocket URL, setup payload, thinking config,
+// audio framing, and toolCall/toolResponse wire translation.
 
 import {
   DEFAULT_LIVE_THINKING_LEVEL,
-  VOICE_MODES,
   VOICE_THINKING_LEVELS,
   VoiceConnectError,
   type VoiceBackendConnection,
@@ -59,7 +58,6 @@ export function createGeminiLiveProvider(
       model: GEMINI_LIVE_MODEL_NAME,
       voices: GEMINI_VOICES,
       defaultVoice: DEFAULT_VOICE_NAME,
-      modes: VOICE_MODES,
       inputSampleRate: INPUT_SAMPLE_RATE,
       outputSampleRate: OUTPUT_SAMPLE_RATE,
       thinkingLevels: VOICE_THINKING_LEVELS,
@@ -88,10 +86,9 @@ export function createGeminiLiveProvider(
       );
       let closed = false;
       let interactionInProgress = false;
-      const isLive = connectOpts.mode === "live";
       const thinkingLevel: VoiceThinkingLevel =
         connectOpts.thinkingLevel ?? DEFAULT_LIVE_THINKING_LEVEL;
-      const nonBlockingTools = isLive && thinkingLevel !== "minimal";
+      const nonBlockingTools = thinkingLevel !== "minimal";
 
       const sendJson = (payload: unknown): void => {
         if (closed || upstream.readyState !== WebSocket.OPEN) return;
@@ -131,13 +128,9 @@ export function createGeminiLiveProvider(
                   prebuiltVoiceConfig: { voiceName: connectOpts.voice },
                 },
               },
-              ...(isLive
-                ? {
-                    thinkingConfig: {
-                      thinkingLevel: thinkingLevel.toUpperCase(),
-                    },
-                  }
-                : {}),
+              thinkingConfig: {
+                thinkingLevel: thinkingLevel.toUpperCase(),
+              },
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},

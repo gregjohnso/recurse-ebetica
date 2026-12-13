@@ -718,8 +718,9 @@ export class DurableHost {
     role: "user" | "assistant",
     text: string,
     requestId: string,
+    meta?: { provider?: string; model?: string },
   ): Promise<boolean> {
-    return writeNote(this, cid, role, text, requestId);
+    return writeNote(this, cid, role, text, requestId, meta);
   }
 
   /** Run `step` after the conversation's earlier sends and clear requests. */

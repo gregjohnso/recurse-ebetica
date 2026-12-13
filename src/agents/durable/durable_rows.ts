@@ -166,7 +166,10 @@ export function projectionEntries(
     const id = String(entry.id);
     const base = { id, parentId, _offset: Number(entry.id) };
     parentId = id;
-    const message = entry.model?.[0] as Rec | undefined;
+    const message = (entry.model?.[0] ??
+      (entry.kind === "recurse.note"
+        ? (entry.data as Rec | undefined)?.displayMessage
+        : undefined)) as Rec | undefined;
     const imported = importedEntry(entry);
     const note =
       entry.kind === "pi.user" ? shellNotice(message?.content) : null;

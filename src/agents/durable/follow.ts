@@ -524,7 +524,8 @@ export async function followConversation(input: FollowInput): Promise<{
             change.record.kind === AgentDoc.definition.kind) ||
           (change.type === "entry" &&
             (change.value.kind === "pi.compaction" ||
-              change.value.kind === "recurse.note")),
+              (change.value.kind === "recurse.note" &&
+                (change.value.model?.length ?? 0) > 0))),
       )
     )
       input.contextChanged?.();

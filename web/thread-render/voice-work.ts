@@ -15,7 +15,9 @@ function isVoiceAssistantEntry(
 ): boolean {
   return Boolean(
     entry?.model_responses?.length &&
-    entry.model_responses.every((res) => res.model === "gemini-4-live"),
+    entry.model_responses.every(
+      (res) => res.provider === "voice" || res.model === "gemini-4-live",
+    ),
   );
 }
 
