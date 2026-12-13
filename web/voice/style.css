@@ -94,7 +94,7 @@
 .voice-select {
   flex: none;
   height: 28px;
-  max-width: 92px;
+  max-width: 84px;
   padding: 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -103,6 +103,9 @@
   font: inherit;
   font-size: 0.71875rem;
   cursor: pointer;
+}
+.voice-mode-select {
+  max-width: 68px;
 }
 .voice-select:focus-visible,
 .voice-action-btn:focus-visible {
@@ -158,7 +161,11 @@
   }
   .voice-select {
     height: 32px;
-    max-width: 78px;
+    max-width: 66px;
+    padding: 0 var(--space-1);
+  }
+  .voice-mode-select {
+    max-width: 60px;
   }
   .voice-action-btn {
     width: 32px;

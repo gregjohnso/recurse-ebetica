@@ -9,6 +9,7 @@ import { createAmbientBed, type AmbientController } from "./ambient.js";
 const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
 const VOICE_STORAGE_KEY = "recurse.voiceName";
+const MODE_STORAGE_KEY = "recurse.voiceMode";
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 1200;
 const USER_SPEECH_AMBIENT_SUPPRESS_MS = 2500;
@@ -19,6 +20,11 @@ const RES_BARGE_IN_FLOOR = 0.035;
 const RES_DUCK_GAIN = 0.04;
 const BUILDING_ACTIVITY_RE =
   /\b(?:command|build|running|editing|writing|patching)\b/i;
+const VOICE_MODES = [
+  { value: "relay", label: "Relay" },
+  { value: "live", label: "Live" },
+] as const;
+type VoiceMode = (typeof VOICE_MODES)[number]["value"];
 const DEFAULT_VOICES = [
   "Aoede",
   "Puck",
@@ -246,6 +252,25 @@ export function installVoiceComms(): void {
 
   const actions = document.createElement("div");
   actions.className = "voice-actions";
+  const modeSelect = document.createElement("select");
+  modeSelect.className = "voice-select voice-mode-select";
+  modeSelect.title = "Voice mode";
+  modeSelect.setAttribute("aria-label", "Voice mode");
+  let selectedMode: VoiceMode = "relay";
+  try {
+    const savedMode = localStorage.getItem(MODE_STORAGE_KEY);
+    if (savedMode === "relay" || savedMode === "live") selectedMode = savedMode;
+  } catch {}
+  modeSelect.replaceChildren(
+    ...VOICE_MODES.map(({ value, label }) => {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = label;
+      opt.selected = value === selectedMode;
+      return opt;
+    }),
+  );
+
   const voiceSelect = document.createElement("select");
   voiceSelect.className = "voice-select";
   voiceSelect.title = "Voice";
@@ -282,7 +307,7 @@ export function installVoiceComms(): void {
   endBtn.setAttribute("aria-label", "End voice call");
   endBtn.innerHTML = STOP_ICON;
 
-  actions.append(voiceSelect, muteBtn, endBtn);
+  actions.append(modeSelect, voiceSelect, muteBtn, endBtn);
   bar.append(dot, copy, actions);
   shell.prepend(bar);
 
@@ -654,6 +679,7 @@ export function installVoiceComms(): void {
     const params = new URLSearchParams();
     if (cid) params.set("cid", cid);
     if (selectedVoice) params.set("voice", selectedVoice);
+    params.set("mode", selectedMode);
     const qs = params.toString() ? `?${params.toString()}` : "";
     const socket = new WebSocket(
       `${proto}//${location.host}/api/voice/ws${qs}`,
@@ -878,6 +904,17 @@ export function installVoiceComms(): void {
     muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
     muteBtn.setAttribute("aria-label", muteBtn.title);
     if (phase === "listening") setPhase("listening");
+  });
+
+  modeSelect.addEventListener("change", () => {
+    selectedMode = modeSelect.value === "live" ? "live" : "relay";
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, selectedMode);
+    } catch {}
+    if (phase !== "idle" && phase !== "error") {
+      teardown(false);
+      void start();
+    }
   });
 
   voiceSelect.addEventListener("change", () => {

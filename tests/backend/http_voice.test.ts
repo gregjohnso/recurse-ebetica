@@ -8,6 +8,7 @@ import {
   describeVoiceActivity,
   extractCompleteSentences,
   registerVoiceRoutes,
+  transcriptFlushDelayMs,
   type VoiceLiveState,
   type VoiceMessageSnippet,
 } from "../../src/web/voice";
@@ -112,7 +113,7 @@ test("voice websocket enforces operator auth and same-origin and preserves cid",
   ).rejects.toThrow("cross-origin WebSocket rejected");
 
   let upgradedData: unknown = null;
-  const ex = exchange("/api/voice/ws?cid=abc123&voice=Puck", {
+  const ex = exchange("/api/voice/ws?cid=abc123&voice=Puck&mode=live", {
     operator: true,
     host: "127.0.0.1:8787",
     origin: "http://127.0.0.1:8787",
@@ -124,15 +125,23 @@ test("voice websocket enforces operator auth and same-origin and preserves cid",
   };
   const upgraded = await dispatch(ex);
   expect(upgraded.status).toBe(101);
-  expect(upgradedData).toEqual({ kind: "voice", cid: "abc123", voice: "Puck" });
+  expect(upgradedData).toEqual({
+    kind: "voice",
+    cid: "abc123",
+    voice: "Puck",
+    mode: "live",
+  });
 
   let fallbackData: unknown = null;
-  const exBad = exchange("/api/voice/ws?cid=abc123&voice=NotAVoice", {
-    operator: true,
-    host: "127.0.0.1:8787",
-    origin: "http://127.0.0.1:8787",
-    upgrade: true,
-  });
+  const exBad = exchange(
+    "/api/voice/ws?cid=abc123&voice=NotAVoice&mode=invalid",
+    {
+      operator: true,
+      host: "127.0.0.1:8787",
+      origin: "http://127.0.0.1:8787",
+      upgrade: true,
+    },
+  );
   exBad.upgrade = (data: unknown) => {
     fallbackData = data;
     return true;
@@ -142,6 +151,7 @@ test("voice websocket enforces operator auth and same-origin and preserves cid",
     kind: "voice",
     cid: "abc123",
     voice: "Aoede",
+    mode: "relay",
   });
 });
 
@@ -1040,6 +1050,280 @@ test("streaming voice speaks sentences incrementally, queues behind turnComplete
     await waitFor(() => spokenPrompts.length === 4);
     expect(Date.now() - finishStarted).toBeLessThan(600);
     expect(spokenPrompts).toEqual([s1, s2, t1, tail]);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});
+
+test("relay mode smart punctuation pause timing and live mode native speech, tool calling, and async agent updates", async () => {
+  expect(transcriptFlushDelayMs("Run the tests.")).toBe(750);
+  expect(transcriptFlushDelayMs("Is it green?")).toBe(750);
+  expect(transcriptFlushDelayMs("Ship it!")).toBe(750);
+  expect(transcriptFlushDelayMs("Can you check the voice bar and")).toBe(1800);
+  expect(transcriptFlushDelayMs("Mid clause", 45)).toBe(45);
+
+  const upstreamReceived: Array<Record<string, unknown>> = [];
+  let upstreamSocket: { send(data: string): void } | null = null;
+
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      open(ws) {
+        upstreamSocket = ws;
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        upstreamReceived.push(msg);
+        if (msg.clientContent) {
+          ws.close(1007, "clientContent forbidden");
+          return;
+        }
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+        }
+      },
+    },
+  });
+
+  const subscribers = new Set<() => void>();
+  const notifyView = () => {
+    for (const fn of subscribers) fn();
+  };
+  const delivered: Array<{ cid: string; content: string }> = [];
+  const messages: VoiceMessageSnippet[] = [
+    { role: "assistant", text: "Previous context: tests passed on main." },
+  ];
+  let live: VoiceLiveState = {
+    status: "idle",
+    runId: null,
+    liveText: "",
+    generationKey: null,
+    toolRunning: false,
+    activity: null,
+    replied_at: 1000,
+  };
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 5000,
+    livePollIntervalMs: 40,
+    listAgents: () => [
+      {
+        id: "agent-1",
+        title: "recurse",
+        status: live.status,
+        queued: 0,
+        replied_at: live.replied_at ?? null,
+        cwd: "/tmp",
+      },
+    ],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "recurse",
+      status: live.status,
+      queued: 0,
+      replied_at: live.replied_at ?? null,
+      cwd: "/tmp",
+      activity: live.activity ?? null,
+    }),
+    liveState: async () => ({ ...live }),
+    subscribe: (_cid, listener) => {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+    recentMessages: async () => [...messages],
+    deliver: async (cid, content) => {
+      delivered.push({ cid, content });
+      live = {
+        status: "running",
+        runId: "run-live-1",
+        liveText: "",
+        generationKey: null,
+        toolRunning: true,
+        activity: "running a command",
+        replied_at: 1000,
+      };
+      notifyView();
+      return "msg-live-1";
+    },
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&mode=live`,
+    );
+    ws.onmessage = (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    };
+    const waitFor = (pred: () => boolean, timeoutMs = 2000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(
+                `Timed out; upstream=${JSON.stringify(upstreamReceived)} events=${JSON.stringify(received)}`,
+              ),
+            );
+          setTimeout(check, 15);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some(
+        (m) => m.type === "state" && m.state === "ready" && m.mode === "live",
+      ),
+    );
+
+    // Verify setup includes function tools and recent context seed.
+    const setupMsg = upstreamReceived.find((m) => "setup" in m)?.setup as
+      | {
+          tools?: Array<{ functionDeclarations?: Array<{ name?: string }> }>;
+          systemInstruction?: { parts?: Array<{ text?: string }> };
+        }
+      | undefined;
+    const toolNames = (setupMsg?.tools?.[0]?.functionDeclarations ?? []).map(
+      (d) => d.name,
+    );
+    expect(toolNames).toEqual([
+      "send_to_agent",
+      "read_agent_reply",
+      "list_agents",
+    ]);
+    expect(setupMsg?.systemInstruction?.parts?.[0]?.text ?? "").toContain(
+      "Previous context: tests passed on main.",
+    );
+
+    // 1. Native speech-to-speech plays immediately in live mode without [SPEAK] gating,
+    // and inputTranscription is NOT auto-delivered to the agent.
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "Hey, what are we working on?" },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "Tests passed on main." },
+          modelTurn: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: "audio/pcm;rate=24000",
+                  data: Buffer.from([5, 6, 7, 8]).toString("base64"),
+                },
+              },
+            ],
+          },
+          turnComplete: true,
+        },
+      }),
+    );
+    await waitFor(() => received.some((m) => m.type === "turnComplete"));
+    expect(delivered).toEqual([]);
+    expect(received.filter((m) => m.type === "audio").length).toBe(1);
+    expect(
+      received
+        .filter((m) => m.type === "transcript" && m.role === "assistant")
+        .map((m) => m.text),
+    ).toEqual(["Tests passed on main."]);
+
+    // 2. Gemini Live invokes list_agents, read_agent_reply, and send_to_agent.
+    upstreamSocket!.send(
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [
+            { id: "c1", name: "list_agents", args: {} },
+            { id: "c2", name: "read_agent_reply", args: { limit: 2 } },
+            {
+              id: "c3",
+              name: "send_to_agent",
+              args: { message: "Run the full lint check" },
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(() => upstreamReceived.some((m) => "toolResponse" in m));
+    expect(delivered).toEqual([
+      { cid: "agent-1", content: "[voice] Run the full lint check" },
+    ]);
+    const toolRes = upstreamReceived.find((m) => "toolResponse" in m)
+      ?.toolResponse as {
+      functionResponses?: Array<{
+        id?: string;
+        name?: string;
+        response?: Record<string, unknown>;
+      }>;
+    };
+    expect(toolRes?.functionResponses?.map((r) => r.name)).toEqual([
+      "list_agents",
+      "read_agent_reply",
+      "send_to_agent",
+    ]);
+    expect(toolRes?.functionResponses?.[2]?.response?.ok).toBe(true);
+
+    // 3. When the async agent finishes, live mode announces via realtimeInput.text (never clientContent).
+    messages.push({
+      role: "assistant",
+      text: "Lint passed with zero warnings.",
+    });
+    live = {
+      status: "idle",
+      runId: null,
+      liveText: "",
+      generationKey: null,
+      toolRunning: false,
+      activity: null,
+      replied_at: 1001,
+    };
+    notifyView();
+    await waitFor(() =>
+      upstreamReceived.some((m) => {
+        const text = (m.realtimeInput as { text?: string } | undefined)?.text;
+        return typeof text === "string" && text.includes("[AGENT_UPDATE]");
+      }),
+    );
+    expect(upstreamReceived.some((m) => "clientContent" in m)).toBe(false);
+    const updateMsg = upstreamReceived.find((m) => {
+      const text = (m.realtimeInput as { text?: string } | undefined)?.text;
+      return typeof text === "string" && text.includes("[AGENT_UPDATE]");
+    });
+    expect(
+      (updateMsg?.realtimeInput as { text?: string } | undefined)?.text ?? "",
+    ).toContain("Lint passed with zero warnings.");
 
     ws.close(1000, "test complete");
   } finally {
