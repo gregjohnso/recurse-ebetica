@@ -20,6 +20,7 @@ export const APP_CSS_SOURCES = [
   "web/conversation/style.css",
   "web/thread-render/style.css",
   "web/composer/style.css",
+  "web/voice/style.css",
   "web/prompt/style.css",
   "web/context/style.css",
   "web/artifacts/style.css",

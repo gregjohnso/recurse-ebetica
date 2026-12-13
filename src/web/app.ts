@@ -752,6 +752,11 @@ export async function buildApp(options: AppOptions): Promise<App> {
       delivery.requestRun(cid);
       return id;
     },
+    log: (event, fields) =>
+      logEvent(web, event === "voice_upstream_error" ? WARNING : INFO, event, {
+        fields,
+      }),
+    logFile: join(paths.DATA_DIR, "logs", "voice.jsonl"),
     signal: instance.shutdownController.signal,
   });
 
@@ -774,11 +779,17 @@ export async function buildApp(options: AppOptions): Promise<App> {
         );
       else terminal.websocket.message(ws, raw);
     },
-    close(ws: Parameters<typeof terminal.websocket.close>[0]) {
+    close(
+      ws: Parameters<typeof terminal.websocket.close>[0],
+      code?: number,
+      reason?: string,
+    ) {
       const data = ws.data as { kind?: string } | undefined;
       if (data?.kind === "voice")
         voice.websocket.close(
           ws as Parameters<typeof voice.websocket.close>[0],
+          code,
+          reason,
         );
       else terminal.websocket.close(ws);
     },

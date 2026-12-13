@@ -2,14 +2,18 @@
 #voice-bar {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  flex-wrap: nowrap;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 38px;
   margin-bottom: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--panel);
   color: var(--text);
-  font-size: 0.8125rem;
+  font-size: 0.78125rem;
   line-height: 1.35;
 }
 #voice-bar[hidden] {
@@ -41,22 +45,35 @@
   background: var(--danger);
 }
 .voice-copy {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--space-3);
+  overflow: hidden;
 }
 .voice-status {
+  flex: 0 1 auto;
+  min-width: 0;
   font-weight: 600;
   color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.voice-copy:has(.voice-caption:not(:empty)) .voice-status {
+  max-width: 45%;
 }
 #voice-bar[data-state="error"] .voice-status {
   color: var(--error-text);
 }
 .voice-caption {
+  flex: 1 1 0;
+  min-width: 0;
   color: var(--muted);
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -68,23 +85,28 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 .voice-select {
+  flex: none;
   height: 28px;
+  max-width: 92px;
   padding: 0 var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--panel-2);
   color: var(--text);
   font: inherit;
-  font-size: 0.75rem;
+  font-size: 0.71875rem;
   cursor: pointer;
 }
-.voice-select:focus-visible {
+.voice-select:focus-visible,
+.voice-action-btn:focus-visible {
   outline: 2px solid var(--accent-dim);
 }
 .voice-action-btn {
+  position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -116,6 +138,28 @@
   }
   .voice-action-btn.end:hover {
     background: color-mix(in srgb, var(--danger) 14%, var(--panel));
+  }
+}
+@media (max-width: 700px) {
+  #voice-bar {
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+  }
+  .voice-copy {
+    gap: var(--space-2);
+  }
+  .voice-actions {
+    gap: var(--space-1);
+  }
+  .voice-select {
+    max-width: 78px;
+  }
+}
+@media (pointer: coarse) {
+  .voice-action-btn::after {
+    content: "";
+    position: absolute;
+    inset: -8px -2px;
   }
 }
 #voice-btn.active {

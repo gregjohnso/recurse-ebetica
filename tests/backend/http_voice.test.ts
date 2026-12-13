@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startServer } from "../../src/server";
 import { Router, jsonResponse } from "../../src/web/router";
 import {
@@ -230,6 +233,12 @@ test("simulated multi-turn voice conversation gates unprompted speech, deduplica
   // 2. Fake Recurse conversation state driven by delivered operator messages.
   const delivered: string[] = [];
   const messages: VoiceMessageSnippet[] = [];
+  const loggedEvents: Array<{
+    event: string;
+    fields?: Record<string, unknown>;
+  }> = [];
+  const logDir = await mkdtemp(join(tmpdir(), "recurse-voice-log-"));
+  const logFile = join(logDir, "logs", "voice.jsonl");
   let status = "idle";
   let repliedAt: number | null = 1000;
 
@@ -239,6 +248,8 @@ test("simulated multi-turn voice conversation gates unprompted speech, deduplica
     upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
     watchIntervalMs: 40,
     transcriptFlushMs: 50,
+    log: (event, fields) => loggedEvents.push({ event, fields }),
+    logFile,
     listAgents: () => [
       {
         id: "agent-1",
@@ -336,7 +347,7 @@ test("simulated multi-turn voice conversation gates unprompted speech, deduplica
     // Session MUST still be open after Turn 1 completes!
     expect(closedEarly).toBe(false);
     expect(ws.readyState).toBe(WebSocket.OPEN);
-    expect(delivered).toEqual(["check the tests"]);
+    expect(delivered).toEqual(["[voice] check the tests"]);
 
     // Turn 2 over the SAME live socket!
     ws.send(new Int16Array([500, 600, 700, 800]).buffer);
@@ -346,7 +357,10 @@ test("simulated multi-turn voice conversation gates unprompted speech, deduplica
 
     expect(closedEarly).toBe(false);
     expect(ws.readyState).toBe(WebSocket.OPEN);
-    expect(delivered).toEqual(["check the tests", "ship it now"]);
+    expect(delivered).toEqual([
+      "[voice] check the tests",
+      "[voice] ship it now",
+    ]);
 
     // Verify ZERO unprompted chatbot text/audio leaked!
     const assistantTranscripts = received
@@ -357,13 +371,39 @@ test("simulated multi-turn voice conversation gates unprompted speech, deduplica
       "Pushed to main and deployed.",
     ]);
     expect(received.filter((m) => m.type === "audio").length).toBe(2);
-    // Verify we NEVER sent clientContent to upstream!
+    // Verify we NEVER sent clientContent to upstream and requested strictly verbatim [SPEAK] readback.
     expect(upstreamReceived.some((m) => "clientContent" in m)).toBe(false);
+    const setupMsg = upstreamReceived.find((m) => "setup" in m)?.setup as
+      | { systemInstruction?: { parts?: Array<{ text?: string }> } }
+      | undefined;
+    expect(setupMsg?.systemInstruction?.parts?.[0]?.text ?? "").toContain(
+      "STRICTLY VERBATIM",
+    );
 
     ws.close(1000, "test complete");
+    await waitFor(() =>
+      loggedEvents.some((e) => e.event === "voice_client_close"),
+    );
+
+    // Verify structured events logged to callback and voice.jsonl without secrets or raw audio.
+    const names = loggedEvents.map((e) => e.event);
+    expect(names).toContain("voice_open");
+    expect(names).toContain("voice_ready");
+    expect(names).toContain("voice_sent");
+    expect(names).toContain("voice_speak");
+    expect(names).toContain("voice_client_close");
+    await new Promise((r) => setTimeout(r, 80));
+    const jsonl = await readFile(logFile, "utf8");
+    const parsed = jsonl
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(parsed.map((r) => r.event)).toEqual(names);
+    expect(jsonl).not.toContain("test-gemini-key");
   } finally {
     await voice.close();
     await srv.close();
     mockUpstream.stop(true);
+    await rm(logDir, { recursive: true, force: true });
   }
 });

@@ -3,12 +3,15 @@
 // renders a compact status/caption bar above the composer.
 import { $ } from "../dom.js";
 import { DRAFT, embedded, state } from "../state.js";
-import { ensureStylesheet } from "../util.js";
 import { STOP_ICON, VOICE_ICON, VOICE_MUTE_ICON } from "../icons.js";
+import { createAmbientBed, type AmbientController } from "./ambient.js";
 
 const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
 const VOICE_STORAGE_KEY = "recurse.voiceName";
+const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
+const AMBIENT_START_DELAY_MS = 1200;
+const BUILDING_ACTIVITY_RE = /\b(?:command|build|running)\b/i;
 const DEFAULT_VOICES = [
   "Aoede",
   "Puck",
@@ -44,6 +47,10 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
     this._eps = 1e-4;
     this._micEnergy = 0;
     this._refEnergy = 0;
+    // Gentle RMS noise-floor gate with 400ms hold so room hum never triggers
+    // phantom transcripts while normal speech and barge-in pass instantaneously.
+    this._gateThreshold = 0.008;
+    this._gateHoldSamples = 0;
     this.port.onmessage = (ev) => {
       const ref = ev.data;
       if (!(ref instanceof Float32Array)) return;
@@ -98,6 +105,16 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
         }
       }
       out[i] = err;
+    }
+    let sumSq = 0;
+    for (let i = 0; i < out.length; i++) sumSq += out[i] * out[i];
+    const rms = Math.sqrt(sumSq / out.length);
+    if (rms > this._gateThreshold) {
+      this._gateHoldSamples = Math.round(sampleRate * 0.4);
+    } else if (this._gateHoldSamples > 0) {
+      this._gateHoldSamples = Math.max(0, this._gateHoldSamples - out.length);
+    } else {
+      out.fill(0);
     }
     this._buf.push(out);
     this._len += out.length;
@@ -255,6 +272,10 @@ export function installVoiceComms(): void {
 
   let phase: VoicePhase = "idle";
   let muted = false;
+  let userClosing = false;
+  let fatalError = false;
+  let reconnectAttempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let ws: WebSocket | null = null;
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
@@ -264,13 +285,54 @@ export function installVoiceComms(): void {
   let playEl: HTMLAudioElement | null = null;
   let silentGain: GainNode | null = null;
   let workletUrl: string | null = null;
+  let ambient: AmbientController | null = null;
+  let ambientDelayTimer: ReturnType<typeof setTimeout> | null = null;
+  let ambientActive = false;
+  let pendingAmbientMode: "thinking" | "building" = "thinking";
   let nextPlayTime = 0;
   const activeSources = new Set<AudioBufferSourceNode>();
   let captionRole: "user" | "assistant" | null = null;
   let captionText = "";
 
+  const clearReconnectTimer = () => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  };
+
+  const clearAmbientDelay = () => {
+    if (ambientDelayTimer) {
+      clearTimeout(ambientDelayTimer);
+      ambientDelayTimer = null;
+    }
+  };
+
+  const fadeOutAmbient = () => {
+    clearAmbientDelay();
+    ambientActive = false;
+    ambient?.setMode("off");
+  };
+
+  const requestAmbient = (mode: "thinking" | "building") => {
+    pendingAmbientMode = mode;
+    if (ambientActive) {
+      ambient?.setMode(mode);
+      return;
+    }
+    if (ambientDelayTimer) return;
+    ambientDelayTimer = setTimeout(() => {
+      ambientDelayTimer = null;
+      if (phase === "tool") {
+        ambientActive = true;
+        ambient?.setMode(pendingAmbientMode);
+      }
+    }, AMBIENT_START_DELAY_MS);
+  };
+
   const setPhase = (next: VoicePhase, label?: string) => {
     phase = next;
+    if (next !== "tool") fadeOutAmbient();
     bar.dataset.state = next;
     bar.hidden = next === "idle";
     btn.classList.toggle("connecting", next === "connecting");
@@ -325,6 +387,7 @@ export function installVoiceComms(): void {
   };
 
   const stopPlayback = () => {
+    fadeOutAmbient();
     for (const src of activeSources) {
       try {
         src.stop();
@@ -371,17 +434,27 @@ export function installVoiceComms(): void {
   };
 
   const teardown = (keepError = false) => {
+    userClosing = !keepError;
+    reconnectAttempt = 0;
+    clearReconnectTimer();
+    clearAmbientDelay();
+    ambientActive = false;
     stopPlayback();
+    if (ambient) {
+      ambient.destroy();
+      ambient = null;
+    }
     if (ws) {
+      const sock = ws;
+      ws = null;
       try {
         if (
-          ws.readyState === WebSocket.OPEN ||
-          ws.readyState === WebSocket.CONNECTING
+          sock.readyState === WebSocket.OPEN ||
+          sock.readyState === WebSocket.CONNECTING
         ) {
-          ws.close(1000, "hangup");
+          sock.close(1000, "hangup");
         }
       } catch {}
-      ws = null;
     }
     if (captureNode) {
       try {
@@ -443,12 +516,144 @@ export function installVoiceComms(): void {
     ws.send(pcm.buffer);
   };
 
+  const scheduleReconnect = () => {
+    if (userClosing || fatalError || !stream || !audioCtx) {
+      if (phase !== "error") teardown(false);
+      return;
+    }
+    stopPlayback();
+    if (reconnectAttempt >= RECONNECT_BACKOFF_MS.length) {
+      setPhase("error", "Voice disconnected — tap mic to reconnect.");
+      teardown(true);
+      return;
+    }
+    const delay = RECONNECT_BACKOFF_MS[reconnectAttempt++]!;
+    setPhase("connecting", "Reconnecting…");
+    clearReconnectTimer();
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (userClosing || fatalError || !stream || !audioCtx) return;
+      openSocket();
+    }, delay);
+  };
+
+  const openSocket = () => {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const cid =
+      state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
+    const params = new URLSearchParams();
+    if (cid) params.set("cid", cid);
+    if (selectedVoice) params.set("voice", selectedVoice);
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    const socket = new WebSocket(
+      `${proto}//${location.host}/api/voice/ws${qs}`,
+    );
+    socket.binaryType = "arraybuffer";
+    ws = socket;
+
+    socket.addEventListener("message", (event) => {
+      if (ws !== socket || typeof event.data !== "string") return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(event.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (msg.type === "state") {
+        const s = String(msg.state ?? "");
+        if (s === "ready") {
+          reconnectAttempt = 0;
+          setPhase("listening");
+        } else if (s === "tool") {
+          setPhase(
+            "tool",
+            msg.detail === "send_to_agent"
+              ? "Sending to agent…"
+              : "Checking agents…",
+          );
+          requestAmbient("thinking");
+        } else if (s === "error") {
+          if (msg.recoverable === true) {
+            return;
+          }
+          fatalError = true;
+          setPhase("error", String(msg.detail || "Voice error."));
+          teardown(true);
+        }
+      } else if (msg.type === "sent" && typeof msg.message === "string") {
+        const agent = typeof msg.agent === "string" ? msg.agent : "agent";
+        playReceiptChime();
+        setPhase("tool", `Working…`);
+        requestAmbient("thinking");
+        captionRole = null;
+        captionText = "";
+        captionEl.textContent = `Sent to ${agent}: ${msg.message}`;
+      } else if (msg.type === "working") {
+        const sec =
+          typeof msg.elapsedSec === "number" && msg.elapsedSec > 0
+            ? ` (${msg.elapsedSec}s)`
+            : "";
+        const activity =
+          typeof msg.activity === "string" && msg.activity
+            ? msg.activity
+            : null;
+        const act = activity ? ` · ${activity}` : "";
+        if (phase !== "speaking") {
+          setPhase("tool", `Working${act}${sec}`);
+          requestAmbient(
+            activity && BUILDING_ACTIVITY_RE.test(activity)
+              ? "building"
+              : "thinking",
+          );
+        }
+      } else if (msg.type === "audio" && typeof msg.data === "string") {
+        playPcmChunk(msg.data);
+      } else if (msg.type === "interrupted") {
+        stopPlayback();
+        setPhase("listening");
+      } else if (msg.type === "turnComplete") {
+        if (activeSources.size === 0 && phase === "speaking")
+          setPhase("listening");
+      } else if (
+        msg.type === "transcript" &&
+        typeof msg.text === "string" &&
+        (msg.role === "user" || msg.role === "assistant")
+      ) {
+        if (captionRole !== msg.role) {
+          captionRole = msg.role;
+          captionText = "";
+        }
+        captionText = `${captionText}${msg.text}`.slice(-240);
+        const prefix = msg.role === "user" ? "You: " : "Recurse: ";
+        captionEl.textContent = `${prefix}${captionText.trim()}`;
+      }
+    });
+
+    socket.addEventListener("error", () => {
+      // Browser always follows an error event with a close event, which drives
+      // auto-reconnect or fatal teardown cleanly.
+    });
+
+    socket.addEventListener("close", (ev) => {
+      if (ws !== socket) return;
+      ws = null;
+      if (userClosing || fatalError || ev.code === 1011) {
+        if (phase !== "error") teardown(false);
+        return;
+      }
+      scheduleReconnect();
+    });
+  };
+
   const start = async () => {
-    ensureStylesheet("voice-style", "voice.css");
     if (!navigator.mediaDevices?.getUserMedia) {
       setPhase("error", "Microphone requires HTTPS and browser support.");
       return;
     }
+    userClosing = false;
+    fatalError = false;
+    reconnectAttempt = 0;
+    clearReconnectTimer();
     captionRole = null;
     captionText = "";
     captionEl.textContent = "";
@@ -492,6 +697,8 @@ export function installVoiceComms(): void {
         playSink = audioCtx.destination;
       }
 
+      ambient = createAmbientBed(audioCtx, playSink ?? audioCtx.destination);
+
       if (audioCtx.audioWorklet) {
         workletUrl = URL.createObjectURL(
           new Blob([WORKLET_CODE], { type: "application/javascript" }),
@@ -522,91 +729,7 @@ export function installVoiceComms(): void {
       return;
     }
 
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const cid =
-      state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
-    const params = new URLSearchParams();
-    if (cid) params.set("cid", cid);
-    if (selectedVoice) params.set("voice", selectedVoice);
-    const qs = params.toString() ? `?${params.toString()}` : "";
-    const socket = new WebSocket(
-      `${proto}//${location.host}/api/voice/ws${qs}`,
-    );
-    socket.binaryType = "arraybuffer";
-    ws = socket;
-
-    socket.addEventListener("message", (event) => {
-      if (ws !== socket || typeof event.data !== "string") return;
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(event.data) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      if (msg.type === "state") {
-        const s = String(msg.state ?? "");
-        if (s === "ready") setPhase("listening");
-        else if (s === "tool")
-          setPhase(
-            "tool",
-            msg.detail === "send_to_agent"
-              ? "Sending to agent…"
-              : "Checking agents…",
-          );
-        else if (s === "error") {
-          setPhase("error", String(msg.detail || "Voice error."));
-          teardown(true);
-        }
-      } else if (msg.type === "sent" && typeof msg.message === "string") {
-        const agent = typeof msg.agent === "string" ? msg.agent : "agent";
-        playReceiptChime();
-        setPhase("tool", `Working…`);
-        captionRole = null;
-        captionText = "";
-        captionEl.textContent = `Sent to ${agent}: ${msg.message}`;
-      } else if (msg.type === "working") {
-        const sec =
-          typeof msg.elapsedSec === "number" && msg.elapsedSec > 0
-            ? ` (${msg.elapsedSec}s)`
-            : "";
-        const act =
-          typeof msg.activity === "string" && msg.activity
-            ? ` · ${msg.activity}`
-            : "";
-        if (phase !== "speaking") setPhase("tool", `Working${act}${sec}`);
-      } else if (msg.type === "audio" && typeof msg.data === "string") {
-        playPcmChunk(msg.data);
-      } else if (msg.type === "interrupted") {
-        stopPlayback();
-        setPhase("listening");
-      } else if (msg.type === "turnComplete") {
-        if (activeSources.size === 0 && phase === "speaking")
-          setPhase("listening");
-      } else if (
-        msg.type === "transcript" &&
-        typeof msg.text === "string" &&
-        (msg.role === "user" || msg.role === "assistant")
-      ) {
-        if (captionRole !== msg.role) {
-          captionRole = msg.role;
-          captionText = "";
-        }
-        captionText = `${captionText}${msg.text}`.slice(-240);
-        const prefix = msg.role === "user" ? "You: " : "Recurse: ";
-        captionEl.textContent = `${prefix}${captionText.trim()}`;
-      }
-    });
-
-    socket.addEventListener("error", () => {
-      if (ws !== socket) return;
-      setPhase("error", "Voice connection failed.");
-      teardown(true);
-    });
-
-    socket.addEventListener("close", () => {
-      if (ws !== socket) return;
-      if (phase !== "error") teardown(false);
-    });
+    openSocket();
   };
 
   btn.addEventListener("click", () => {

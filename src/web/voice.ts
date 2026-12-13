@@ -4,6 +4,8 @@
 // with zero chatbot tool-turn latency, and speaks only the active agent's
 // completed replies back over 24 kHz PCM with instant barge-in.
 import type { ServerWebSocket } from "bun";
+import { appendFile, mkdir } from "node:fs/promises";
+import { dirname } from "node:path";
 import { agentMarked, isOperator } from "./request_auth";
 import { HttpError, jsonResponse, type Router } from "./router";
 
@@ -28,6 +30,7 @@ const PROGRESS_SPEAK_MS = 6000;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const MAX_SNIPPET_CHARS = 1600;
+const VOICE_MESSAGE_PREFIX = "[voice] ";
 
 export interface VoiceSocketData {
   readonly kind: "voice";
@@ -56,6 +59,8 @@ interface VoiceRoutesDeps {
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
   deliver(cid: string, content: string): Promise<string | null>;
+  log?(event: string, fields?: Record<string, unknown>): void;
+  logFile?: string;
   signal?: AbortSignal;
   upstreamUrl?: string;
   watchIntervalMs?: number;
@@ -128,16 +133,34 @@ function isSelfEcho(
 function buildSystemInstruction(agent: VoiceAgentSummary | null): string {
   const name = agent?.title || agent?.id || "the active agent";
   return [
-    `You are ONLY the spoken voice output for the coding agent "${name}".`,
-    "NEVER answer the operator's spoken questions yourself.",
+    `You are ONLY a verbatim text-to-speech voice output for the coding agent "${name}".`,
+    "NEVER answer, comment on, or react to the operator's spoken audio yourself.",
     "ONLY speak when you receive a text input starting with [SPEAK].",
-    "When you receive [SPEAK], read or concisely speak that exact message to the operator in first person, in a natural conversational tone, summarizing any code blocks, hashes, or long paths into plain English.",
+    "When you receive [SPEAK], read the text after [SPEAK] STRICTLY VERBATIM word-for-word in a natural voice, with zero paraphrasing, zero commentary, and zero additions; only skip raw markdown formatting characters like backticks or asterisks.",
     "For any other audio input from the operator, respond with nothing.",
   ].join("\n");
 }
 
 export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
   const sessions = new Map<ServerWebSocket<VoiceSocketData>, VoiceSession>();
+  let logChain: Promise<void> | null = null;
+
+  const recordEvent = (event: string, fields: Record<string, unknown> = {}) => {
+    try {
+      deps.log?.(event, fields);
+    } catch {}
+    if (!deps.logFile) return;
+    const logFile = deps.logFile;
+    const line = `${JSON.stringify({ ts: new Date().toISOString(), event, ...fields })}\n`;
+    const base =
+      logChain ??
+      mkdir(dirname(logFile), { recursive: true })
+        .then(() => {})
+        .catch(() => {});
+    logChain = base
+      .then(() => appendFile(logFile, line, "utf8"))
+      .catch(() => {});
+  };
 
   const sendClient = (ws: ServerWebSocket<VoiceSocketData>, msg: unknown) => {
     try {
@@ -216,7 +239,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.lastSentKey = norm;
     session.lastSentAt = now;
     try {
-      await deps.deliver(session.cid, message);
+      await deps.deliver(session.cid, `${VOICE_MESSAGE_PREFIX}${message}`);
+      recordEvent("voice_sent", {
+        cid: session.cid,
+        chars: message.length,
+      });
       const info = await deps.getAgent(session.cid).catch(() => null);
       sendClient(session.ws, {
         type: "sent",
@@ -229,10 +256,15 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
   const connectUpstream = async (session: VoiceSession) => {
     const key = await deps.apiKey();
     if (!key) {
+      recordEvent("voice_upstream_error", {
+        cid: session.cid,
+        detail: "missing_gemini_key",
+      });
       sendClient(session.ws, {
         type: "state",
         state: "error",
         detail: "Gemini API key not configured in Settings → Providers.",
+        recoverable: false,
       });
       try {
         session.ws.close(1011, "missing gemini key");
@@ -300,10 +332,16 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
       if (msg.setupComplete) {
         session.ready = true;
+        const agentTitle = agent?.title || session.cid || null;
+        recordEvent("voice_ready", {
+          cid: session.cid,
+          voice: session.voice,
+          agentTitle,
+        });
         sendClient(session.ws, {
           type: "state",
           state: "ready",
-          agentTitle: agent?.title || session.cid || null,
+          agentTitle,
         });
         for (const chunk of session.pendingAudio.splice(0)) {
           sendUpstream(session, {
@@ -316,14 +354,20 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       }
 
       if (msg.goAway) {
+        recordEvent("voice_upstream_close", {
+          cid: session.cid,
+          code: 1000,
+          reason: "goAway",
+        });
         sendClient(session.ws, {
           type: "state",
           state: "error",
-          detail: "Voice session limit reached — tap mic to reconnect.",
+          detail: "Voice session limit reached — reconnecting…",
+          recoverable: true,
         });
         closeSession(session, "goAway");
         try {
-          session.ws.close(1000, "goAway");
+          session.ws.close(1012, "goAway");
         } catch {}
         return;
       }
@@ -404,24 +448,35 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
     upstream.addEventListener("error", () => {
       if (session.closed) return;
+      recordEvent("voice_upstream_error", {
+        cid: session.cid,
+        detail: "websocket_error",
+      });
       sendClient(session.ws, {
         type: "state",
         state: "error",
         detail: "Gemini Live connection error.",
+        recoverable: true,
       });
     });
 
     upstream.addEventListener("close", (ev) => {
       if (session.closed) return;
       const reason = ev.reason || `code ${ev.code}`;
+      recordEvent("voice_upstream_close", {
+        cid: session.cid,
+        code: ev.code,
+        reason: ev.reason || "",
+      });
       sendClient(session.ws, {
         type: "state",
         state: "error",
         detail: `Voice disconnected (${reason}).`,
+        recoverable: true,
       });
       closeSession(session, "upstream closed");
       try {
-        session.ws.close(1000, "upstream closed");
+        session.ws.close(1012, "upstream closed");
       } catch {}
     });
 
@@ -454,6 +509,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             const detail = current.activity
               ? `I'm on it — ${current.activity}.`
               : "I'm working on that now, give me just a moment.";
+            recordEvent("voice_speak", {
+              cid: session.cid,
+              kind: "progress",
+              chars: detail.length,
+            });
             sendUpstream(session, {
               realtimeInput: { text: `[SPEAK] ${detail}` },
             });
@@ -473,13 +533,19 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         if (repliedChanged || textChanged) {
           session.lastRepliedAt = current.replied_at;
           if (nextText) {
+            const spoken = trimSnippet(nextText, 1400);
             session.lastAssistantText = nextText;
             session.lastSpokenText = nextText;
             session.lastSpokenAt = Date.now();
             session.speakingAllowed = true;
+            recordEvent("voice_speak", {
+              cid: session.cid,
+              kind: "reply",
+              chars: spoken.length,
+            });
             sendUpstream(session, {
               realtimeInput: {
-                text: `[SPEAK] ${trimSnippet(nextText, 1400)}`,
+                text: `[SPEAK] ${spoken}`,
               },
             });
           }
@@ -540,6 +606,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         pendingAudio: [],
       };
       sessions.set(ws, session);
+      recordEvent("voice_open", { cid: session.cid, voice: session.voice });
       sendClient(ws, { type: "state", state: "connecting" });
       void connectUpstream(session);
     },
@@ -549,7 +616,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       if (typeof raw !== "string") {
         if (raw.byteLength === 0 || raw.byteLength > MAX_AUDIO_FRAME_BYTES)
           return;
-        const b64 = Buffer.from(raw).toString("base64");
+        const b64 = raw.toString("base64");
         if (!session.ready) {
           if (session.pendingAudio.length < 16) session.pendingAudio.push(b64);
           return;
@@ -581,6 +648,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;
         session.speakingAllowed = true;
+        recordEvent("voice_speak", {
+          cid: session.cid,
+          kind: "manual",
+          chars: msg.text.length,
+        });
         sendUpstream(session, {
           realtimeInput: { text: `[SPEAK] ${msg.text}` },
         });
@@ -599,9 +671,18 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         });
       }
     },
-    close(ws: ServerWebSocket<VoiceSocketData>) {
+    close(
+      ws: ServerWebSocket<VoiceSocketData>,
+      code?: number,
+      reason?: string,
+    ) {
       const session = sessions.get(ws);
       if (session) {
+        recordEvent("voice_client_close", {
+          cid: session.cid,
+          code: code ?? 1000,
+          reason: reason ?? "",
+        });
         closeSession(session, "client disconnected");
         sessions.delete(ws);
       }
