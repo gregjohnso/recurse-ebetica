@@ -204,6 +204,7 @@ export function installVoiceComms(): void {
   if (embedded) return;
   const btn = $<HTMLButtonElement>("#voice-btn");
   const shell = $("#composer-shell");
+  const composer = $("#composer");
   if (!btn || !shell) return;
 
   btn.innerHTML = VOICE_ICON;
@@ -333,8 +334,10 @@ export function installVoiceComms(): void {
   const setPhase = (next: VoicePhase, label?: string) => {
     phase = next;
     if (next !== "tool") fadeOutAmbient();
+    const active = next !== "idle";
     bar.dataset.state = next;
-    bar.hidden = next === "idle";
+    bar.hidden = !active;
+    if (composer) composer.hidden = active;
     btn.classList.toggle("connecting", next === "connecting");
     btn.classList.toggle(
       "active",
