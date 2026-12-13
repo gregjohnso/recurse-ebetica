@@ -279,6 +279,11 @@ export function installVoiceComms(): void {
   const actions = document.createElement("div");
   actions.className = "voice-actions";
 
+  const modeToggleBtn = document.createElement("button");
+  modeToggleBtn.type = "button";
+  modeToggleBtn.className = "voice-mode-toggle";
+  modeToggleBtn.setAttribute("aria-pressed", String(selectedMode === "live"));
+
   const optionsBtn = document.createElement("button");
   optionsBtn.type = "button";
   optionsBtn.className = "voice-options-trigger";
@@ -319,18 +324,14 @@ export function installVoiceComms(): void {
   const updateOptionsTrigger = () => {
     const modeLabel =
       VOICE_MODES.find((m) => m.value === selectedMode)?.label ?? "Relay";
-    const modeSpan = document.createElement("span");
-    modeSpan.className = "voice-options-mode";
-    modeSpan.textContent = `${modeLabel} · `;
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "voice-options-voice";
-    nameSpan.textContent = selectedVoice;
-    optionsLabel.replaceChildren(modeSpan, nameSpan);
-    optionsBtn.title = `Voice: ${modeLabel} · ${selectedVoice}`;
-    optionsBtn.setAttribute(
-      "aria-label",
-      `Voice options (${modeLabel}, ${selectedVoice})`,
-    );
+    modeToggleBtn.textContent = modeLabel;
+    modeToggleBtn.classList.toggle("live", selectedMode === "live");
+    modeToggleBtn.setAttribute("aria-pressed", String(selectedMode === "live"));
+    modeToggleBtn.title = `Mode: ${modeLabel} (click to switch to ${selectedMode === "live" ? "Relay" : "Live"})`;
+    modeToggleBtn.setAttribute("aria-label", modeToggleBtn.title);
+    optionsLabel.textContent = selectedVoice;
+    optionsBtn.title = `Voice: ${selectedVoice}`;
+    optionsBtn.setAttribute("aria-label", `Voice (${selectedVoice})`);
   };
 
   const closeOptionsMenu = () => {
@@ -412,7 +413,7 @@ export function installVoiceComms(): void {
   endBtn.setAttribute("aria-label", "End voice call");
   endBtn.innerHTML = STOP_ICON;
 
-  actions.append(optionsBtn, endBtn);
+  actions.append(modeToggleBtn, optionsBtn, endBtn);
   bar.append(muteBtn, dot, copy, actions);
   shell.prepend(optionsMenu, bar);
 
@@ -1033,6 +1034,19 @@ export function installVoiceComms(): void {
     muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
     muteBtn.setAttribute("aria-label", muteBtn.title);
     if (phase === "listening") setPhase("listening");
+  });
+
+  modeToggleBtn.addEventListener("click", () => {
+    selectedMode = selectedMode === "live" ? "relay" : "live";
+    try {
+      localStorage.setItem(MODE_STORAGE_KEY, selectedMode);
+    } catch {}
+    renderOptionsMenu();
+    closeOptionsMenu();
+    if (phase !== "idle" && phase !== "error") {
+      teardown(false);
+      void start();
+    }
   });
 
   optionsBtn.addEventListener("click", (event) => {
