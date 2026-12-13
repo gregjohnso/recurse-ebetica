@@ -74,6 +74,8 @@ interface VoiceSession {
   flushTimer: ReturnType<typeof setTimeout> | null;
   lastSentKey: string;
   lastSentAt: number;
+  lastSpokenText: string;
+  lastSpokenAt: number;
   lastRepliedAt: number | null;
   lastAssistantText: string;
   runningSince: number | null;
@@ -98,6 +100,29 @@ function sameOriginAllowed(request: Request): boolean {
 function trimSnippet(text: string, max = MAX_SNIPPET_CHARS): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function isSelfEcho(
+  candidate: string,
+  spoken: string,
+  elapsedMs: number,
+): boolean {
+  if (!spoken || elapsedMs > 12_000) return false;
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const c = norm(candidate);
+  const sp = norm(spoken);
+  if (!c || !sp) return false;
+  if (sp.includes(c)) return true;
+  const cWords = c.split(" ").filter((w) => w.length > 2);
+  if (!cWords.length) return false;
+  const spSet = new Set(sp.split(" "));
+  const hits = cWords.filter((w) => spSet.has(w)).length;
+  return hits / cWords.length >= 0.8;
 }
 
 function buildSystemInstruction(agent: VoiceAgentSummary | null): string {
@@ -170,6 +195,16 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.pendingUserTranscript = "";
     if (!message || message.length < 2 || !session.cid || session.closed)
       return;
+    // Drop acoustic self-echo matching what we just spoke aloud.
+    if (
+      isSelfEcho(
+        message,
+        session.lastSpokenText,
+        Date.now() - session.lastSpokenAt,
+      )
+    ) {
+      return;
+    }
     const norm = `${session.cid}\n${message.toLowerCase().replace(/\s+/g, " ")}`;
     const now = Date.now();
     if (
@@ -332,6 +367,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       // Strictly gate output audio/transcript so only real active-agent replies speak.
       if (session.speakingAllowed) {
         if (sc.outputTranscription?.text) {
+          session.lastSpokenText =
+            `${session.lastSpokenText} ${sc.outputTranscription.text}`.slice(
+              -1200,
+            );
+          session.lastSpokenAt = Date.now();
           sendClient(session.ws, {
             type: "transcript",
             role: "assistant",
@@ -434,6 +474,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           session.lastRepliedAt = current.replied_at;
           if (nextText) {
             session.lastAssistantText = nextText;
+            session.lastSpokenText = nextText;
+            session.lastSpokenAt = Date.now();
             session.speakingAllowed = true;
             sendUpstream(session, {
               realtimeInput: {
@@ -488,6 +530,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         flushTimer: null,
         lastSentKey: "",
         lastSentAt: 0,
+        lastSpokenText: "",
+        lastSpokenAt: 0,
         lastRepliedAt: null,
         lastAssistantText: "",
         runningSince: null,

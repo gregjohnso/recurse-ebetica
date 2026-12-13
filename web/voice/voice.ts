@@ -21,18 +21,86 @@ const DEFAULT_VOICES = [
 ];
 
 const WORKLET_CODE = `
+// Full-duplex PCM capture with an inline NLMS acoustic echo canceller (AEC)
+// and double-talk detector. Receives exact 16 kHz playback reference samples
+// via port.postMessage and subtracts correlated speaker echo without muting
+// near-end speech (barge-in stays active).
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
     this._buf = [];
     this._len = 0;
     this._target = 2048;
+    // 256-tap NLMS filter (~5.3ms at 48kHz / ~16ms at 16kHz) + ring buffer
+    // to absorb ~40ms of OS audio pipeline latency.
+    this._taps = 256;
+    this._w = new Float32Array(this._taps);
+    this._x = new Float32Array(this._taps);
+    this._refRing = new Float32Array(8192);
+    this._refW = 0;
+    this._refR = 0;
+    this._refCount = 0;
+    this._mu = 0.25;
+    this._eps = 1e-4;
+    this._micEnergy = 0;
+    this._refEnergy = 0;
+    this.port.onmessage = (ev) => {
+      const ref = ev.data;
+      if (!(ref instanceof Float32Array)) return;
+      for (let i = 0; i < ref.length; i++) {
+        this._refRing[this._refW] = ref[i];
+        this._refW = (this._refW + 1) & 8191;
+        if (this._refCount < 8192) this._refCount++;
+        else this._refR = (this._refR + 1) & 8191;
+      }
+    };
   }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
     if (!ch || !ch.length) return true;
-    this._buf.push(new Float32Array(ch));
-    this._len += ch.length;
+    const out = new Float32Array(ch.length);
+    const taps = this._taps;
+    const w = this._w;
+    const x = this._x;
+    const hasRef = this._refCount > 0;
+    for (let i = 0; i < ch.length; i++) {
+      const mic = ch[i];
+      let ref = 0;
+      if (this._refCount > 0) {
+        ref = this._refRing[this._refR];
+        this._refR = (this._refR + 1) & 8191;
+        this._refCount--;
+      }
+      if (!hasRef && this._refEnergy < 1e-6) {
+        out[i] = mic;
+        continue;
+      }
+      // Shift reference delay line
+      for (let k = taps - 1; k > 0; k--) x[k] = x[k - 1];
+      x[0] = ref;
+      let yHat = 0;
+      let norm = this._eps;
+      for (let k = 0; k < taps; k++) {
+        const xv = x[k];
+        yHat += w[k] * xv;
+        norm += xv * xv;
+      }
+      const err = mic - yHat;
+      // Exponential energy trackers for double-talk detection
+      this._micEnergy = 0.995 * this._micEnergy + 0.005 * mic * mic;
+      this._refEnergy = 0.995 * this._refEnergy + 0.005 * ref * ref;
+      // Freeze adaptation during strong near-end double-talk so user speech is never cancelled
+      const nearEndTalking = this._micEnergy > this._refEnergy * 1.8 + 1e-4;
+      if (!nearEndTalking && this._refEnergy > 1e-6) {
+        const step = (this._mu * err) / norm;
+        for (let k = 0; k < taps; k++) {
+          w[k] = Math.max(-2, Math.min(2, w[k] + step * x[k]));
+        }
+      }
+      out[i] = err;
+    }
+    this._buf.push(out);
+    this._len += out.length;
     if (this._len >= this._target) {
       const merged = new Float32Array(this._len);
       let off = 0;
@@ -49,6 +117,25 @@ class PcmCaptureProcessor extends AudioWorkletProcessor {
 }
 registerProcessor("pcm-capture-processor", PcmCaptureProcessor);
 `;
+
+function resampleFloat32(
+  input: Float32Array,
+  fromRate: number,
+  toRate: number,
+): Float32Array {
+  if (fromRate === toRate) return new Float32Array(input);
+  const ratio = fromRate / toRate;
+  const outLen = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const lo = Math.floor(pos);
+    const hi = Math.min(input.length - 1, lo + 1);
+    const frac = pos - lo;
+    out[i] = input[lo]! * (1 - frac) + input[hi]! * frac;
+  }
+  return out;
+}
 
 function downsampleToInt16(
   input: Float32Array,
@@ -172,6 +259,9 @@ export function installVoiceComms(): void {
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
   let captureNode: AudioNode | null = null;
+  let workletPort: MessagePort | null = null;
+  let playSink: AudioNode | null = null;
+  let playEl: HTMLAudioElement | null = null;
   let silentGain: GainNode | null = null;
   let workletUrl: string | null = null;
   let nextPlayTime = 0;
@@ -254,7 +344,18 @@ export function installVoiceComms(): void {
     for (let i = 0; i < pcm.length; i++) chan[i] = pcm[i]! / 32768;
     const src = audioCtx.createBufferSource();
     src.buffer = buffer;
-    src.connect(audioCtx.destination);
+    src.connect(playSink ?? audioCtx.destination);
+    // Feed exact reference samples (resampled to AudioContext rate) into the
+    // NLMS AEC worklet so correlated speaker echo is cancelled while preserving
+    // full-duplex barge-in.
+    if (workletPort) {
+      const ref = resampleFloat32(
+        chan,
+        OUTPUT_SAMPLE_RATE,
+        audioCtx.sampleRate,
+      );
+      workletPort.postMessage(ref, [ref.buffer]);
+    }
     const now = audioCtx.currentTime;
     const startAt = Math.max(now + 0.015, nextPlayTime);
     nextPlayTime = startAt + buffer.duration;
@@ -287,6 +388,21 @@ export function installVoiceComms(): void {
         captureNode.disconnect();
       } catch {}
       captureNode = null;
+    }
+    workletPort = null;
+    if (playEl) {
+      try {
+        playEl.pause();
+        playEl.srcObject = null;
+        playEl.remove();
+      } catch {}
+      playEl = null;
+    }
+    if (playSink) {
+      try {
+        playSink.disconnect();
+      } catch {}
+      playSink = null;
     }
     if (silentGain) {
       try {
@@ -359,12 +475,30 @@ export function installVoiceComms(): void {
       silentGain.gain.value = 0;
       silentGain.connect(audioCtx.destination);
 
+      // Route playback through a MediaStreamDestination -> <audio> element so
+      // browser/OS hardware AEC receives the speaker reference signal.
+      try {
+        const dest = audioCtx.createMediaStreamDestination();
+        const el = document.createElement("audio");
+        el.autoplay = true;
+        el.setAttribute("playsinline", "");
+        el.srcObject = dest.stream;
+        el.hidden = true;
+        document.body.append(el);
+        await el.play();
+        playSink = dest;
+        playEl = el;
+      } catch {
+        playSink = audioCtx.destination;
+      }
+
       if (audioCtx.audioWorklet) {
         workletUrl = URL.createObjectURL(
           new Blob([WORKLET_CODE], { type: "application/javascript" }),
         );
         await audioCtx.audioWorklet.addModule(workletUrl);
         const worklet = new AudioWorkletNode(audioCtx, "pcm-capture-processor");
+        workletPort = worklet.port;
         worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
           if (event.data instanceof Float32Array) handlePcmInput(event.data);
         };
