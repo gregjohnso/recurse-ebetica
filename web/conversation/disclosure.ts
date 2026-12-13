@@ -117,6 +117,25 @@ function activityBoundaryOpen(
 ): boolean {
   return expandedActivityBoundaries.has(activityBoundaryKey(cid, boundary));
 }
+export function voiceWorkOpen(
+  cid: string,
+  boundary: ActivityBoundary,
+): boolean {
+  return activityBoundaryOpen(cid, boundary);
+}
+export function toggleVoiceWork(
+  cid: string,
+  boundary: ActivityBoundary,
+  anchor: HTMLElement,
+): void {
+  const key = activityBoundaryKey(cid, boundary);
+  if (expandedActivityBoundaries.has(key)) {
+    expandedActivityBoundaries.delete(key);
+  } else {
+    boundedAdd(expandedActivityBoundaries, key, MAX_EXPANDED_TURNS);
+  }
+  if (state.currentConv) anchoredPaint(state.currentConv, anchor);
+}
 export function toolSeriesKey(
   cid: string,
   boundary: ActivityBoundary,

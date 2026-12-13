@@ -106,6 +106,8 @@ import { thinkingT, toolThinkingEntry } from "./conversation/thinking.js";
 import {
   activityGroupOpen,
   toggleActivityGroup,
+  voiceWorkOpen,
+  toggleVoiceWork,
   syncBlockExpanded,
   toggleBlockExpandAll,
   expandedToolSeries,
@@ -1400,10 +1402,32 @@ export function activityBoundaryT(
       running,
       outcome,
     );
+    const open = voiceWorkOpen(conv.id, activeBoundary);
+    const shortTask =
+      voiceWorkTask.length > 84
+        ? `${voiceWorkTask.slice(0, 81).trimEnd()}…`
+        : voiceWorkTask;
+    const line = `${shortTask} · ${voiceWorkStatus}`;
+    const toggle = (event: Event) =>
+      toggleVoiceWork(
+        conv.id,
+        activeBoundary,
+        (event.currentTarget as HTMLElement)
+          .closest<HTMLElement>(".activity-group")
+          ?.querySelector<HTMLElement>(".activity-group-summary") ??
+          (event.currentTarget as HTMLElement),
+      );
+    const hide = html`<button
+      class="activity-group-hide"
+      type="button"
+      @click=${toggle}
+      title="Hide activity"
+      aria-label="Hide activity"
+    >
+      ${unsafeHTML(HIDE_ICON)}
+    </button>`;
     return html`<section
-      class="activity-boundary turn voice-work-turn${current
-        ? " current"
-        : ""}${!running &&
+      class="activity-boundary turn${current ? " current" : ""}${!running &&
       footerReply?.kind === "assistant" &&
       footerReply.entry.refused_text !== undefined
         ? " refused"
@@ -1412,20 +1436,29 @@ export function activityBoundaryT(
       ${splitVoice.leadingVoiceReplies.map((entry) =>
         assistantT(conv, entry, entry.attachments),
       )}
-      <details class="voice-work-fold${running ? " running" : ""}">
-        <summary class="voice-work-summary">
-          <span class="voice-work-dot" aria-hidden="true"></span>
-          <span class="voice-work-label">Background work</span>
-          <span class="voice-work-preview" title=${voiceWorkTask}
-            >${voiceWorkTask}</span
+      <div class="activity-group${open ? " open" : ""}" data-group="voice-work">
+        ${open
+          ? html`<div class="activity-group-body activity-card" id=${bodyId}>
+              ${hide}${bodyContent}
+            </div>`
+          : nothing}
+        <div class="activity-group-summary">
+          <button
+            class="activity-group-toggle"
+            type="button"
+            aria-controls=${bodyId}
+            aria-expanded=${open ? "true" : "false"}
+            @click=${toggle}
           >
-          <span class="voice-work-status">${voiceWorkStatus}</span>
-          ${disclosureCaret}
-        </summary>
-        <div class="voice-work-body activity-body" id=${bodyId}>
-          ${bodyContent}
+            <span class="turn-summary"
+              >${line.slice(0, line.lastIndexOf(" ") + 1)}<span
+                class="turn-tail"
+                >${line.slice(line.lastIndexOf(" ") + 1)}</span
+              ></span
+            >
+          </button>
         </div>
-      </details>
+      </div>
       ${splitVoice.trailingVoiceReplies.map((entry) =>
         assistantT(conv, entry, entry.attachments),
       )}

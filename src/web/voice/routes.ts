@@ -695,6 +695,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               agent_title: info?.title || targetCid,
               queued: true,
             },
+            scheduling: "SILENT",
           });
         } else if (name === "read_agent_reply") {
           const targetCid =

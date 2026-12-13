@@ -88,6 +88,10 @@ export function createGeminiLiveProvider(
       );
       let closed = false;
       let interactionInProgress = false;
+      const isLive = connectOpts.mode === "live";
+      const thinkingLevel: VoiceThinkingLevel =
+        connectOpts.thinkingLevel ?? DEFAULT_LIVE_THINKING_LEVEL;
+      const nonBlockingTools = isLive && thinkingLevel !== "minimal";
 
       const sendJson = (payload: unknown): void => {
         if (closed || upstream.readyState !== WebSocket.OPEN) return;
@@ -101,10 +105,6 @@ export function createGeminiLiveProvider(
           upstream.close(1000, "client closed");
           return;
         }
-        const isLive = connectOpts.mode === "live";
-        const thinkingLevel: VoiceThinkingLevel =
-          connectOpts.thinkingLevel ?? DEFAULT_LIVE_THINKING_LEVEL;
-        const nonBlockingTools = isLive && thinkingLevel !== "minimal";
         const toolsPayload =
           connectOpts.tools && connectOpts.tools.length > 0
             ? {
@@ -306,7 +306,16 @@ export function createGeminiLiveProvider(
 
         sendToolResponses(responses: VoiceToolResponse[]): void {
           sendJson({
-            toolResponse: { functionResponses: responses },
+            toolResponse: {
+              functionResponses: responses.map((r) => ({
+                ...(r.id !== undefined ? { id: r.id } : {}),
+                name: r.name,
+                response: r.response,
+                ...(nonBlockingTools && r.scheduling
+                  ? { scheduling: r.scheduling }
+                  : {}),
+              })),
+            },
           });
         },
 
