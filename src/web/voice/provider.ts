@@ -39,7 +39,6 @@ export interface VoiceToolResponse {
   id?: string;
   name: string;
   response: Record<string, unknown>;
-  scheduling?: "SILENT" | "WHEN_IDLE" | "INTERRUPT";
 }
 
 export interface VoiceConnectOptions {

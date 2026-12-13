@@ -166,6 +166,8 @@ export function installVoiceComms(): void {
     }
     fadeOutAmbient();
     audio.stopPlayback();
+    bar.clearStreaming();
+    void refreshConv().catch(() => {});
     if (reconnectAttempt >= RECONNECT_BACKOFF_MS.length) {
       setPhase("error", "Voice disconnected — tap mic to reconnect.");
       teardown(true);
@@ -235,6 +237,7 @@ export function installVoiceComms(): void {
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
         lastUserSpeechAt = 0;
+        bar.finishStreaming(turnId, refreshConv);
         audio.playChime();
         setPhase("tool", "Working…");
         bar.setCaption(`Sent to ${agent}: ${msg.message}`);
@@ -267,7 +270,7 @@ export function installVoiceComms(): void {
         setPhase("listening");
       } else if (msg.type === "turnComplete") {
         if (msg.idle === false) {
-          bar.markAssistantReplace();
+          bar.markAssistantSpace();
         } else {
           bar.finishStreaming(turnId, refreshConv);
         }

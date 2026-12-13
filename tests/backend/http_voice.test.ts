@@ -494,7 +494,7 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     expect(recorded[1]).toEqual({
       cid: "agent-1",
       role: "assistant",
-      text: "All clear right now.",
+      text: "Let me check. All clear right now.",
       meta: {
         provider: "voice",
         model: "gemini-4-live",
@@ -528,7 +528,9 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     expect(contexts.length).toBeGreaterThanOrEqual(1);
     expect(contexts[0]!.cid).toBe("agent-1");
     expect(contexts[0]!.summary).toContain("User: What is the status?");
-    expect(contexts[0]!.summary).toContain("Voice: All clear right now.");
+    expect(contexts[0]!.summary).toContain(
+      "Voice: Let me check. All clear right now.",
+    );
     expect(delivered[0]).toEqual({
       cid: "agent-1",
       content: `${VOICE_WORK_PREFIX}Run bun test`,
@@ -538,14 +540,26 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
         upstreamReceived.some(
           (m) =>
             "toolResponse" in m &&
+            Array.isArray(
+              (m.toolResponse as { functionResponses?: unknown[] })
+                .functionResponses,
+            ) &&
             (
               m.toolResponse as {
-                functionResponses?: Array<{ scheduling?: string }>;
+                functionResponses: Array<{
+                  name?: string;
+                  scheduling?: string;
+                }>;
               }
-            ).functionResponses?.[0]?.scheduling === "SILENT",
+            ).functionResponses[0]?.name === "send_to_agent" &&
+            (
+              m.toolResponse as {
+                functionResponses: Array<{ scheduling?: string }>;
+              }
+            ).functionResponses[0]?.scheduling === undefined,
         ),
       2000,
-      "SILENT toolResponse",
+      "send_to_agent toolResponse without unsupported scheduling",
     );
     await waitFor(
       () =>

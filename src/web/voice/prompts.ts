@@ -288,6 +288,8 @@ export function buildLiveSystemInstruction(
     "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
     'Speak strictly in first person ("I\'ll check that now", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person as a separate entity.',
     "Treat send_to_agent as your own background worker hands for code edits, shell commands, log or file reads, tests, and heavy analysis. Briefly confirm in first person when you kick off background work.",
+    "HARD RULE: NEVER say you are checking, inspecting, reading, auditing, fixing, running, or deploying anything unless you ACTUALLY invoke send_to_agent in that same turn. You cannot inspect files, logs, or run commands directly — only send_to_agent executes real work.",
+    "After send_to_agent returns { ok: true, queued: true }, stay completely silent until the operator speaks again or an [AGENT_UPDATE] arrives — do NOT emit a second confirmation.",
     "Use read_agent_reply or list_agents when the operator asks for full prior details or which workspaces exist. Never claim you already ran commands or edited files before the result returns.",
     "When you receive [AGENT_UPDATE_SHORT] (a short 1-2 sentence result, <=220 chars), read it directly and verbatim in first person.",
     "When you receive [AGENT_UPDATE] (a longer or detailed result), give a crisp 1-2 sentence first-person spoken summary — the full details are folded in the thread — and offer to read the full breakdown if they want.",

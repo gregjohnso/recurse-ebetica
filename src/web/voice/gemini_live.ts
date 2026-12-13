@@ -304,9 +304,6 @@ export function createGeminiLiveProvider(
                 ...(r.id !== undefined ? { id: r.id } : {}),
                 name: r.name,
                 response: r.response,
-                ...(nonBlockingTools && r.scheduling
-                  ? { scheduling: r.scheduling }
-                  : {}),
               })),
             },
           });

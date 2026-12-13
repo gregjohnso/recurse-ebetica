@@ -13,6 +13,9 @@ import {
 const DEFAULT_INPUT_SAMPLE_RATE = 16000;
 const DEFAULT_OUTPUT_SAMPLE_RATE = 24000;
 const LOOPBACK_TIMEOUT_MS = 1500;
+const ECHO_TAIL_SEC = 0.55;
+const BARGE_IN_RMS = 0.09;
+const BARGE_IN_FRAMES = 2;
 
 const WORKLET_CODE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
@@ -118,6 +121,8 @@ export function createVoiceAudio(
   let workletUrl: string | null = null;
   let ambient: AmbientController | null = null;
   let nextPlayTime = 0;
+  let speakerBusyUntilSec = 0;
+  let bargeInStreak = 0;
   let muted = false;
   let closed = false;
   const activeSources = new Set<AudioBufferSourceNode>();
@@ -223,12 +228,35 @@ export function createVoiceAudio(
   const handleSamples = (samples: Float32Array) => {
     if (muted || closed || !audioCtx) return;
     const rate = options.inputSampleRate() || DEFAULT_INPUT_SAMPLE_RATE;
+    const now = audioCtx.currentTime;
+    const speakerBusy = activeSources.size > 0 || now < speakerBusyUntilSec;
+    if (speakerBusy) {
+      let sumSq = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const v = samples[i]!;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+      bargeInStreak = rms >= BARGE_IN_RMS ? bargeInStreak + 1 : 0;
+      if (bargeInStreak < BARGE_IN_FRAMES) {
+        const outLen = Math.max(
+          1,
+          Math.round((samples.length * rate) / audioCtx.sampleRate),
+        );
+        options.onPcmFrame(new Int16Array(outLen).buffer);
+        return;
+      }
+    } else {
+      bargeInStreak = 0;
+    }
     const pcm = downsampleToInt16(samples, audioCtx.sampleRate, rate);
     options.onPcmFrame(pcm.buffer as ArrayBuffer);
   };
 
   const stopPlayback = () => {
     ambient?.setMode("off");
+    speakerBusyUntilSec = 0;
+    bargeInStreak = 0;
     for (const src of activeSources) {
       try {
         src.stop();
@@ -390,6 +418,10 @@ export function createVoiceAudio(
     const now = audioCtx.currentTime;
     const startAt = Math.max(now + 0.015, nextPlayTime);
     nextPlayTime = startAt + buffer.duration;
+    speakerBusyUntilSec = Math.max(
+      speakerBusyUntilSec,
+      nextPlayTime + ECHO_TAIL_SEC,
+    );
     activeSources.add(src);
     src.onended = () => {
       activeSources.delete(src);

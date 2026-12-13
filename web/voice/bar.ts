@@ -94,7 +94,7 @@ export interface VoiceBarController {
     chunk: string,
     turnId: string | null,
   ): void;
-  markAssistantReplace(): void;
+  markAssistantSpace(): void;
   finishStreaming(turnId: string | null, refresh: () => Promise<unknown>): void;
   clearStreaming(): void;
 }
@@ -397,7 +397,7 @@ export function createVoiceBar(
 
   let streamingUser: StreamingBubble | null = null;
   let streamingAssistant: StreamingBubble | null = null;
-  let assistantReplaceNext = false;
+  let assistantNeedsSpace = false;
   let activeTurnId: string | null = null;
   let localTurnSeq = 0;
 
@@ -415,7 +415,7 @@ export function createVoiceBar(
   const clearStreaming = () => {
     streamingUser = null;
     streamingAssistant = null;
-    assistantReplaceNext = false;
+    assistantNeedsSpace = false;
     activeTurnId = null;
     voiceThread.hidden = true;
     voiceThread.replaceChildren();
@@ -622,16 +622,19 @@ export function createVoiceBar(
       }
       streamingUser?.row.classList.remove("streaming");
       if (streamingAssistant) {
-        if (assistantReplaceNext) {
-          assistantReplaceNext = false;
-          streamingAssistant.text = chunk.trimStart();
-        } else {
-          streamingAssistant.text =
-            `${streamingAssistant.text}${chunk}`.replace(/\s{2,}/g, " ");
-        }
+        const sep =
+          assistantNeedsSpace &&
+          streamingAssistant.text &&
+          !/\s$/.test(streamingAssistant.text) &&
+          !/^\s/.test(chunk)
+            ? " "
+            : "";
+        assistantNeedsSpace = false;
+        streamingAssistant.text =
+          `${streamingAssistant.text}${sep}${chunk}`.replace(/\s{2,}/g, " ");
         streamingAssistant.textEl.textContent = streamingAssistant.text.trim();
       } else {
-        assistantReplaceNext = false;
+        assistantNeedsSpace = false;
         streamingAssistant = makeStreamingBubble(
           "assistant",
           chunk.trimStart(),
@@ -641,8 +644,8 @@ export function createVoiceBar(
       }
       scrollVoiceIntoView();
     },
-    markAssistantReplace() {
-      assistantReplaceNext = true;
+    markAssistantSpace() {
+      assistantNeedsSpace = true;
     },
     finishStreaming(turnId, refresh) {
       const hadBubbles = Boolean(streamingUser || streamingAssistant);
