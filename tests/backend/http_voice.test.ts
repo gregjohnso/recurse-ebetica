@@ -322,6 +322,7 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     text: string;
     meta?: VoiceTurnMeta;
   }> = [];
+  const contexts: Array<{ cid: string; summary: string }> = [];
 
   const router = new Router();
   const voice = registerVoiceRoutes(router, {
@@ -372,6 +373,10 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
       recorded.push({ cid, role, text, meta });
       messages.push({ id: nextId++, role, text, fromVoice: true });
       notifyView();
+      return true;
+    },
+    recordVoiceContext: async (cid, summary) => {
+      contexts.push({ cid, summary });
       return true;
     },
   });
@@ -489,7 +494,7 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     expect(recorded[1]).toEqual({
       cid: "agent-1",
       role: "assistant",
-      text: "Let me check. All clear right now.",
+      text: "All clear right now.",
       meta: {
         provider: "voice",
         model: "gemini-4-live",
@@ -520,6 +525,10 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
       }),
     );
     await waitFor(() => delivered.length === 1, 2000, "deliver");
+    expect(contexts.length).toBeGreaterThanOrEqual(1);
+    expect(contexts[0]!.cid).toBe("agent-1");
+    expect(contexts[0]!.summary).toContain("User: What is the status?");
+    expect(contexts[0]!.summary).toContain("Voice: All clear right now.");
     expect(delivered[0]).toEqual({
       cid: "agent-1",
       content: `${VOICE_WORK_PREFIX}Run bun test`,

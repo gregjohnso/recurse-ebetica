@@ -297,3 +297,40 @@ export async function writeNote(
     return true;
   });
 }
+
+/**
+ * Append a hidden `recurse.pi-synthetic` user context entry so the coding LLM
+ * receives background context (e.g. a completed voice exchange) without adding
+ * duplicate UI bubbles or consecutive assistant turns.
+ */
+export async function writeSyntheticContext(
+  host: DurableHost,
+  cid: string,
+  text: string,
+  requestId: string,
+): Promise<boolean> {
+  if (host.deleting(cid) || host.closing) return false;
+  return host.serial(cid, async () => {
+    if (host.deleting(cid) || host.closing || host.clears.has(cid))
+      return false;
+    const { conversation } = await host.open(cid);
+    await conversation.submit(
+      {
+        type: "write",
+        requestId,
+        entry: {
+          kind: "recurse.pi-synthetic",
+          model: [
+            {
+              role: "user" as const,
+              content: text,
+              timestamp: Date.now(),
+            },
+          ],
+        },
+      },
+      context,
+    );
+    return true;
+  });
+}

@@ -63,6 +63,7 @@ export interface VoiceSessionDeps {
     text: string,
     meta?: VoiceTurnMeta,
   ): Promise<boolean | void>;
+  recordVoiceContext?(cid: string, summary: string): Promise<boolean | void>;
   recordEvent(event: string, fields?: Record<string, unknown>): void;
   statusIntervalMs?: number;
 }
@@ -81,7 +82,8 @@ interface VoiceSession {
   currentTurnId: string | null;
   liveUserBuffer: string;
   liveAssistantBuffer: string;
-  liveAssistantNeedsSpace: boolean;
+  liveAssistantReplaceNext: boolean;
+  pendingContextLines: string[];
   persistChain: Promise<void>;
   lastSeenEntryId: number;
   runningSince: number | null;
@@ -148,6 +150,29 @@ export function createVoiceSessionManager(
     return session.currentTurnId;
   };
 
+  const flushVoiceContext = async (
+    session: VoiceSession,
+    targetCid = session.cid,
+  ): Promise<void> => {
+    const lines = session.pendingContextLines.splice(0);
+    if (!lines.length || !targetCid || !deps.recordVoiceContext) return;
+    const summary = [
+      "[Voice conversation transcript — context only; reply in normal text mode]",
+      ...lines,
+    ].join("\n");
+    const recordCtx = deps.recordVoiceContext;
+    const job = session.persistChain.then(async () => {
+      await recordCtx(targetCid, summary).catch(() => {});
+      deps.recordEvent("voice_context_flushed", {
+        cid: targetCid,
+        lines: lines.length,
+        chars: summary.length,
+      });
+    });
+    session.persistChain = job.catch(() => {});
+    await job;
+  };
+
   const persistLiveTurn = async (
     session: VoiceSession,
     targetCid = session.cid,
@@ -158,7 +183,7 @@ export function createVoiceSessionManager(
 
     session.liveUserBuffer = "";
     session.liveAssistantBuffer = "";
-    session.liveAssistantNeedsSpace = false;
+    session.liveAssistantReplaceNext = false;
     session.currentTurnId = null;
 
     if (!targetCid || !deps.recordVoiceTurn) return;
@@ -168,6 +193,18 @@ export function createVoiceSessionManager(
     const persistUser = userText.length >= 2 ? userText : null;
     const persistAssistant = assistantText.length >= 2 ? assistantText : null;
     if (!persistUser && !persistAssistant) return;
+
+    if (targetCid === session.cid) {
+      if (persistUser) session.pendingContextLines.push(`User: ${persistUser}`);
+      if (persistAssistant)
+        session.pendingContextLines.push(`Voice: ${persistAssistant}`);
+      if (session.pendingContextLines.length > 40) {
+        session.pendingContextLines.splice(
+          0,
+          session.pendingContextLines.length - 40,
+        );
+      }
+    }
 
     const meta: VoiceTurnMeta = {
       provider: "voice",
@@ -204,8 +241,12 @@ export function createVoiceSessionManager(
     reason = "session closed",
   ): void => {
     if (session.closed) return;
+    const closingCid = session.cid;
     if (session.liveUserBuffer || session.liveAssistantBuffer) {
-      void persistLiveTurn(session);
+      void persistLiveTurn(session, closingCid);
+    }
+    if (session.pendingContextLines.length > 0) {
+      void flushVoiceContext(session, closingCid);
     }
     session.closed = true;
     session.ready = false;
@@ -401,6 +442,9 @@ export function createVoiceSessionManager(
           ) {
             await persistLiveTurn(session, targetCid);
           }
+          if (targetCid === session.cid && session.pendingContextLines.length) {
+            await flushVoiceContext(session, targetCid);
+          }
           await deps.deliver(targetCid, `${VOICE_WORK_PREFIX}${message}`);
           deps.recordEvent("voice_sent", {
             cid: targetCid,
@@ -558,16 +602,12 @@ export function createVoiceSessionManager(
           });
           return;
         }
-        if (
-          session.liveAssistantNeedsSpace &&
-          session.liveAssistantBuffer &&
-          !/\s$/.test(session.liveAssistantBuffer) &&
-          !/^\s/.test(ev.text)
-        ) {
-          session.liveAssistantBuffer += " ";
+        if (session.liveAssistantReplaceNext) {
+          session.liveAssistantReplaceNext = false;
+          session.liveAssistantBuffer = ev.text;
+        } else {
+          session.liveAssistantBuffer += ev.text;
         }
-        session.liveAssistantNeedsSpace = false;
-        session.liveAssistantBuffer += ev.text;
         sendClient(session.ws, {
           type: "transcript",
           role: "assistant",
@@ -590,7 +630,8 @@ export function createVoiceSessionManager(
       case "turnComplete": {
         const turnId = session.currentTurnId;
         if (ev.idle === false) {
-          session.liveAssistantNeedsSpace = true;
+          // Drop the IN_PROGRESS pre-thought lead-in once IDLE text arrives.
+          session.liveAssistantReplaceNext = true;
           sendClient(session.ws, {
             type: "turnComplete",
             idle: false,
@@ -769,7 +810,8 @@ export function createVoiceSessionManager(
         currentTurnId: null,
         liveUserBuffer: "",
         liveAssistantBuffer: "",
-        liveAssistantNeedsSpace: false,
+        liveAssistantReplaceNext: false,
+        pendingContextLines: [],
         persistChain: Promise.resolve(),
         lastSeenEntryId: 0,
         runningSince: null,
@@ -838,6 +880,9 @@ export function createVoiceSessionManager(
         if (nextCid === prevCid) return;
         if (session.liveUserBuffer || session.liveAssistantBuffer) {
           void persistLiveTurn(session, prevCid);
+        }
+        if (session.pendingContextLines.length > 0) {
+          void flushVoiceContext(session, prevCid);
         }
         clearTimers(session);
         session.wasRunning = false;

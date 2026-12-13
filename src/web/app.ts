@@ -809,6 +809,13 @@ export async function buildApp(options: AppOptions): Promise<App> {
       if (ok) durable.viewChanged(cid);
       return ok;
     },
+    recordVoiceContext: async (cid, summary) => {
+      requireActionReady();
+      const conv = conversations.load(cid, { withPending: false });
+      if (!conv || !durable.owns(conv)) return false;
+      const requestId = `voice:ctx:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
+      return durable.writeSyntheticContext(cid, summary, requestId);
+    },
     log: (event, fields) =>
       logEvent(web, event === "voice_upstream_error" ? WARNING : INFO, event, {
         fields,

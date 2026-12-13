@@ -42,6 +42,7 @@ export interface VoiceRoutesDeps {
     text: string,
     meta?: VoiceTurnMeta,
   ): Promise<boolean | void>;
+  recordVoiceContext?(cid: string, summary: string): Promise<boolean | void>;
   log?(event: string, fields?: Record<string, unknown>): void;
   logFile?: string;
   signal?: AbortSignal;
@@ -132,6 +133,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       subscribe: deps.subscribe,
       deliver: deps.deliver,
       recordVoiceTurn: deps.recordVoiceTurn,
+      recordVoiceContext: deps.recordVoiceContext,
       recordEvent,
       statusIntervalMs: deps.statusIntervalMs,
     },

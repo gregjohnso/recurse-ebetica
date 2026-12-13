@@ -267,7 +267,7 @@ export function installVoiceComms(): void {
         setPhase("listening");
       } else if (msg.type === "turnComplete") {
         if (msg.idle === false) {
-          bar.markAssistantSpace();
+          bar.markAssistantReplace();
         } else {
           bar.finishStreaming(turnId, refreshConv);
         }
