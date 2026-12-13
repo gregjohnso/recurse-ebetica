@@ -393,7 +393,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       }
 
       if (sc.inputTranscription?.text) {
-        session.speakingAllowed = false;
         session.pendingUserTranscript += sc.inputTranscription.text;
         sendClient(session.ws, {
           type: "transcript",
@@ -522,33 +521,28 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         }
         session.runningSince = null;
         session.progressSpoken = false;
-        const repliedChanged =
-          current.replied_at !== null &&
-          current.replied_at !== session.lastRepliedAt;
         const msgs = await deps.recentMessages(session.cid, 3);
         const last = [...msgs].reverse().find((m) => m.role === "assistant");
         const nextText = last?.text ?? "";
         const textChanged =
           !!nextText && nextText !== session.lastAssistantText;
-        if (repliedChanged || textChanged) {
+        if (textChanged) {
           session.lastRepliedAt = current.replied_at;
-          if (nextText) {
-            const spoken = trimSnippet(nextText, 1400);
-            session.lastAssistantText = nextText;
-            session.lastSpokenText = nextText;
-            session.lastSpokenAt = Date.now();
-            session.speakingAllowed = true;
-            recordEvent("voice_speak", {
-              cid: session.cid,
-              kind: "reply",
-              chars: spoken.length,
-            });
-            sendUpstream(session, {
-              realtimeInput: {
-                text: `[SPEAK] ${spoken}`,
-              },
-            });
-          }
+          const spoken = trimSnippet(nextText, 1400);
+          session.lastAssistantText = nextText;
+          session.lastSpokenText = nextText;
+          session.lastSpokenAt = Date.now();
+          session.speakingAllowed = true;
+          recordEvent("voice_speak", {
+            cid: session.cid,
+            kind: "reply",
+            chars: spoken.length,
+          });
+          sendUpstream(session, {
+            realtimeInput: {
+              text: `[SPEAK] ${spoken}`,
+            },
+          });
         }
       } catch {}
     }, deps.watchIntervalMs ?? WATCH_INTERVAL_MS);

@@ -407,3 +407,131 @@ test("simulated multi-turn voice conversation gates unprompted speech, deduplica
     await rm(logDir, { recursive: true, force: true });
   }
 });
+
+test("stray inputTranscription during pending [SPEAK] reply does not mute spoken output", async () => {
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+          return;
+        }
+        const rt = msg.realtimeInput as { text?: string } | undefined;
+        if (rt?.text && rt.text.startsWith("[SPEAK]")) {
+          const replyText = rt.text.replace(/^\[SPEAK\]\s*/, "");
+          // Simulate stray background inputTranscription arriving BEFORE audio starts.
+          ws.send(
+            JSON.stringify({
+              serverContent: { inputTranscription: { text: "uh" } },
+            }),
+          );
+          ws.send(
+            JSON.stringify({
+              serverContent: {
+                outputTranscription: { text: replyText },
+                modelTurn: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: "audio/pcm;rate=24000",
+                        data: Buffer.from([1, 2, 3, 4]).toString("base64"),
+                      },
+                    },
+                  ],
+                },
+                turnComplete: true,
+              },
+            }),
+          );
+        }
+      },
+    },
+  });
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 40,
+    transcriptFlushMs: 50,
+    listAgents: () => [],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "recurse",
+      status: "idle",
+      queued: 0,
+      replied_at: 1000,
+      cwd: "/tmp",
+    }),
+    recentMessages: async () => [],
+    deliver: async () => "msg-1",
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1`,
+    );
+    ws.onmessage = (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    };
+    const waitFor = (pred: () => boolean, timeoutMs = 2000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(`Timed out; events=${JSON.stringify(received)}`),
+            );
+          setTimeout(check, 20);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+
+    ws.send(
+      JSON.stringify({ type: "speak", text: "Reply still plays aloud." }),
+    );
+    await waitFor(() => received.some((m) => m.type === "turnComplete"));
+
+    expect(
+      received
+        .filter((m) => m.type === "transcript" && m.role === "assistant")
+        .map((m) => m.text),
+    ).toEqual(["Reply still plays aloud."]);
+    expect(received.filter((m) => m.type === "audio").length).toBe(1);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});

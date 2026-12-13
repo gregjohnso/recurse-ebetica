@@ -716,7 +716,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
       };
     },
     recentMessages: async (cid, limit) => {
-      const page = await transcript(cid, { limit: Math.max(limit * 3, 12) });
+      const page = await transcript(cid, { limit: Math.max(limit * 6, 30) });
       if (!page) return [];
       const out: Array<{ role: string; text: string }> = [];
       for (const [, entry] of page.rows) {
