@@ -3,7 +3,13 @@
 // renders a compact status/caption bar above the composer.
 import { $ } from "../dom.js";
 import { DRAFT, embedded, state } from "../state.js";
-import { STOP_ICON, VOICE_ICON, VOICE_MUTE_ICON } from "../icons.js";
+import {
+  CHECK_ICON,
+  CHEVRON_DOWN_ICON,
+  STOP_ICON,
+  VOICE_ICON,
+  VOICE_MUTE_ICON,
+} from "../icons.js";
 import { createAmbientBed, type AmbientController } from "./ambient.js";
 
 const INPUT_SAMPLE_RATE = 16000;
@@ -250,55 +256,154 @@ export function installVoiceComms(): void {
   captionEl.className = "voice-caption";
   copy.append(statusEl, captionEl);
 
-  const actions = document.createElement("div");
-  actions.className = "voice-actions";
-  const modeSelect = document.createElement("select");
-  modeSelect.className = "voice-select voice-mode-select";
-  modeSelect.title = "Voice mode";
-  modeSelect.setAttribute("aria-label", "Voice mode");
   let selectedMode: VoiceMode = "relay";
   try {
     const savedMode = localStorage.getItem(MODE_STORAGE_KEY);
     if (savedMode === "relay" || savedMode === "live") selectedMode = savedMode;
   } catch {}
-  modeSelect.replaceChildren(
-    ...VOICE_MODES.map(({ value, label }) => {
-      const opt = document.createElement("option");
-      opt.value = value;
-      opt.textContent = label;
-      opt.selected = value === selectedMode;
-      return opt;
-    }),
-  );
 
-  const voiceSelect = document.createElement("select");
-  voiceSelect.className = "voice-select";
-  voiceSelect.title = "Voice";
-  voiceSelect.setAttribute("aria-label", "Voice");
   let selectedVoice = "Aoede";
   try {
     const saved = localStorage.getItem(VOICE_STORAGE_KEY);
     if (saved && DEFAULT_VOICES.includes(saved)) selectedVoice = saved;
   } catch {}
-  const fillVoices = (names: string[]) => {
-    voiceSelect.replaceChildren(
-      ...names.map((name) => {
-        const opt = document.createElement("option");
-        opt.value = name;
-        opt.textContent = name;
-        opt.selected = name === selectedVoice;
-        return opt;
-      }),
-    );
-  };
-  fillVoices(DEFAULT_VOICES);
+  let availableVoices = [...DEFAULT_VOICES];
 
   const muteBtn = document.createElement("button");
   muteBtn.type = "button";
-  muteBtn.className = "voice-action-btn";
+  muteBtn.className = "voice-action-btn voice-mute-btn";
   muteBtn.title = "Mute microphone";
   muteBtn.setAttribute("aria-label", "Mute microphone");
   muteBtn.innerHTML = VOICE_ICON;
+
+  const actions = document.createElement("div");
+  actions.className = "voice-actions";
+
+  const optionsBtn = document.createElement("button");
+  optionsBtn.type = "button";
+  optionsBtn.className = "voice-options-trigger";
+  optionsBtn.setAttribute("aria-haspopup", "dialog");
+  optionsBtn.setAttribute("aria-expanded", "false");
+  optionsBtn.setAttribute("aria-controls", "voice-options-menu");
+  const optionsLabel = document.createElement("span");
+  optionsLabel.className = "voice-options-label";
+  const optionsChev = document.createElement("span");
+  optionsChev.className = "voice-options-chevron";
+  optionsChev.setAttribute("aria-hidden", "true");
+  optionsChev.innerHTML = CHEVRON_DOWN_ICON;
+  optionsBtn.append(optionsLabel, optionsChev);
+
+  const optionsMenu = document.createElement("div");
+  optionsMenu.id = "voice-options-menu";
+  optionsMenu.className = "menu voice-options-menu";
+  optionsMenu.setAttribute("role", "dialog");
+  optionsMenu.setAttribute("aria-label", "Voice options");
+  optionsMenu.hidden = true;
+
+  const modeSeg = document.createElement("div");
+  modeSeg.className = "voice-mode-seg";
+  modeSeg.setAttribute("role", "radiogroup");
+  modeSeg.setAttribute("aria-label", "Voice mode");
+
+  const voiceHeading = document.createElement("div");
+  voiceHeading.className = "voice-menu-heading";
+  voiceHeading.textContent = "Voice";
+
+  const voiceList = document.createElement("div");
+  voiceList.className = "voice-menu-list";
+  voiceList.setAttribute("role", "listbox");
+  voiceList.setAttribute("aria-label", "Voice");
+
+  optionsMenu.append(modeSeg, voiceHeading, voiceList);
+
+  const updateOptionsTrigger = () => {
+    const modeLabel =
+      VOICE_MODES.find((m) => m.value === selectedMode)?.label ?? "Relay";
+    const modeSpan = document.createElement("span");
+    modeSpan.className = "voice-options-mode";
+    modeSpan.textContent = `${modeLabel} · `;
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "voice-options-voice";
+    nameSpan.textContent = selectedVoice;
+    optionsLabel.replaceChildren(modeSpan, nameSpan);
+    optionsBtn.title = `Voice: ${modeLabel} · ${selectedVoice}`;
+    optionsBtn.setAttribute(
+      "aria-label",
+      `Voice options (${modeLabel}, ${selectedVoice})`,
+    );
+  };
+
+  const closeOptionsMenu = () => {
+    optionsMenu.hidden = true;
+    optionsBtn.setAttribute("aria-expanded", "false");
+  };
+
+  const renderOptionsMenu = () => {
+    updateOptionsTrigger();
+    modeSeg.replaceChildren(
+      ...VOICE_MODES.map(({ value, label }) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "voice-mode-btn";
+        b.setAttribute("role", "radio");
+        b.setAttribute("aria-checked", String(value === selectedMode));
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          if (selectedMode === value) return;
+          selectedMode = value;
+          try {
+            localStorage.setItem(MODE_STORAGE_KEY, selectedMode);
+          } catch {}
+          renderOptionsMenu();
+          closeOptionsMenu();
+          if (phase !== "idle" && phase !== "error") {
+            teardown(false);
+            void start();
+          }
+        });
+        return b;
+      }),
+    );
+    voiceList.replaceChildren(
+      ...availableVoices.map((name) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "menu-item voice-menu-option";
+        b.setAttribute("role", "option");
+        b.setAttribute("aria-selected", String(name === selectedVoice));
+        const text = document.createElement("span");
+        text.textContent = name;
+        const mark = document.createElement("span");
+        mark.className = "voice-menu-check";
+        mark.setAttribute("aria-hidden", "true");
+        mark.innerHTML = name === selectedVoice ? CHECK_ICON : "";
+        b.append(text, mark);
+        b.addEventListener("click", () => {
+          if (selectedVoice === name) {
+            closeOptionsMenu();
+            return;
+          }
+          selectedVoice = name;
+          try {
+            localStorage.setItem(VOICE_STORAGE_KEY, selectedVoice);
+          } catch {}
+          renderOptionsMenu();
+          closeOptionsMenu();
+          if (phase !== "idle" && phase !== "error") {
+            teardown(false);
+            void start();
+          }
+        });
+        return b;
+      }),
+    );
+  };
+
+  const fillVoices = (names: string[]) => {
+    availableVoices = [...names];
+    renderOptionsMenu();
+  };
+  fillVoices(DEFAULT_VOICES);
 
   const endBtn = document.createElement("button");
   endBtn.type = "button";
@@ -307,9 +412,9 @@ export function installVoiceComms(): void {
   endBtn.setAttribute("aria-label", "End voice call");
   endBtn.innerHTML = STOP_ICON;
 
-  actions.append(modeSelect, voiceSelect, muteBtn, endBtn);
-  bar.append(dot, copy, actions);
-  shell.prepend(bar);
+  actions.append(optionsBtn, endBtn);
+  bar.append(muteBtn, dot, copy, actions);
+  shell.prepend(optionsMenu, bar);
 
   let phase: VoicePhase = "idle";
   let muted = false;
@@ -930,29 +1035,33 @@ export function installVoiceComms(): void {
     if (phase === "listening") setPhase("listening");
   });
 
-  modeSelect.addEventListener("change", () => {
-    selectedMode = modeSelect.value === "live" ? "live" : "relay";
-    try {
-      localStorage.setItem(MODE_STORAGE_KEY, selectedMode);
-    } catch {}
-    if (phase !== "idle" && phase !== "error") {
-      teardown(false);
-      void start();
+  optionsBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const opening = optionsMenu.hidden;
+    optionsMenu.hidden = !opening;
+    optionsBtn.setAttribute("aria-expanded", String(opening));
+    if (opening) renderOptionsMenu();
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    if (optionsMenu.hidden) return;
+    const target = event.target as Node | null;
+    if (target && (optionsMenu.contains(target) || optionsBtn.contains(target)))
+      return;
+    closeOptionsMenu();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !optionsMenu.hidden) {
+      closeOptionsMenu();
+      optionsBtn.focus({ preventScroll: true });
     }
   });
 
-  voiceSelect.addEventListener("change", () => {
-    selectedVoice = voiceSelect.value || "Aoede";
-    try {
-      localStorage.setItem(VOICE_STORAGE_KEY, selectedVoice);
-    } catch {}
-    if (phase !== "idle" && phase !== "error") {
-      teardown(false);
-      void start();
-    }
+  endBtn.addEventListener("click", () => {
+    closeOptionsMenu();
+    teardown(false);
   });
-
-  endBtn.addEventListener("click", () => teardown(false));
 
   // Defer to a microtask because recurse:selection-change fires BEFORE
   // sidebar.ts updates state.selectedId to the newly clicked agent.
