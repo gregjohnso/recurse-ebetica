@@ -1359,23 +1359,45 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           enqueueSpeak(session, msg.text, "manual");
         }
       } else if (msg.type === "switch" && typeof msg.cid === "string") {
+        const prevCid = session.cid;
+        const nextCid = msg.cid.trim();
+        if (nextCid === prevCid) return;
         clearFlushTimer(session);
         session.pendingUserTranscript = "";
         session.speakQueue.length = 0;
+        if (session.mode === "relay") session.speakingAllowed = false;
         session.wasRunning = false;
         session.runningSince = null;
         session.lastWorkingSentAt = 0;
+        session.lastRepliedAt = null;
+        session.lastAssistantText = "";
         resetStreamState(session);
-        session.cid = msg.cid;
+        session.cid = nextCid;
+        recordEvent("voice_switch", { from: prevCid, to: nextCid });
         attachSubscription(session);
+        if (!nextCid) {
+          sendClient(session.ws, { type: "switched", cid: "", title: "" });
+          return;
+        }
         void Promise.all([
-          deps.getAgent(msg.cid).catch(() => null),
-          deps.recentMessages(msg.cid, 2).catch(() => []),
+          deps.getAgent(nextCid).catch(() => null),
+          deps.recentMessages(nextCid, 4).catch(() => []),
         ]).then(([info, msgs]) => {
-          if (session.closed || session.cid !== msg.cid) return;
+          if (session.closed || session.cid !== nextCid) return;
+          const title = info?.title || nextCid;
           session.lastRepliedAt = info?.replied_at ?? null;
           const last = [...msgs].reverse().find((m) => m.role === "assistant");
           session.lastAssistantText = last?.text ?? "";
+          sendClient(session.ws, { type: "switched", cid: nextCid, title });
+          if (session.mode === "live" && session.ready) {
+            const recentSummary = msgs
+              .slice(-3)
+              .map((m) => `${m.role}: ${trimSnippet(m.text, 200)}`)
+              .filter(Boolean)
+              .join(" | ");
+            const note = `[CONTEXT_SWITCH] Operator switched to agent "${title}" (id: ${nextCid}, status: ${info?.status ?? "idle"}).${recentSummary ? ` Recent messages: ${recentSummary}` : ""} Do not speak until the operator addresses you.`;
+            sendUpstream(session, { realtimeInput: { text: note } });
+          }
           void runCheck(session);
         });
       }

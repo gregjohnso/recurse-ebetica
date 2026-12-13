@@ -672,10 +672,26 @@ export function installVoiceComms(): void {
     }, delay);
   };
 
+  let boundCid = "";
+  const activeAgentId = (): string =>
+    state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
+
+  const syncActiveAgent = () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const cid = activeAgentId();
+    if (cid === boundCid) return;
+    boundCid = cid;
+    stopPlayback();
+    captionRole = null;
+    captionText = "";
+    if (phase === "speaking" || phase === "tool") setPhase("listening");
+    ws.send(JSON.stringify({ type: "switch", cid }));
+  };
+
   const openSocket = () => {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const cid =
-      state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
+    const cid = activeAgentId();
+    boundCid = cid;
     const params = new URLSearchParams();
     if (cid) params.set("cid", cid);
     if (selectedVoice) params.set("voice", selectedVoice);
@@ -700,6 +716,7 @@ export function installVoiceComms(): void {
         if (s === "ready") {
           reconnectAttempt = 0;
           setPhase("listening");
+          syncActiveAgent();
         } else if (s === "tool") {
           setPhase(
             "tool",
@@ -715,6 +732,13 @@ export function installVoiceComms(): void {
           setPhase("error", String(msg.detail || "Voice error."));
           teardown(true);
         }
+      } else if (msg.type === "switched") {
+        const title =
+          typeof msg.title === "string" && msg.title ? msg.title : "";
+        if (phase === "speaking" || phase === "tool") setPhase("listening");
+        captionRole = null;
+        captionText = "";
+        captionEl.textContent = title ? `Switched to ${title}` : "";
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
         lastUserSpeechAt = 0;
@@ -930,12 +954,13 @@ export function installVoiceComms(): void {
 
   endBtn.addEventListener("click", () => teardown(false));
 
-  window.addEventListener("recurse:selection-change", () => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const cid =
-      state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
-    if (cid) ws.send(JSON.stringify({ type: "switch", cid }));
-  });
+  // Defer to a microtask because recurse:selection-change fires BEFORE
+  // sidebar.ts updates state.selectedId to the newly clicked agent.
+  const scheduleSyncAgent = () => queueMicrotask(syncActiveAgent);
+  window.addEventListener("recurse:selection-change", scheduleSyncAgent);
+  window.addEventListener("hashchange", scheduleSyncAgent);
+  window.addEventListener("popstate", scheduleSyncAgent);
+  window.addEventListener("recurse:phone-view", scheduleSyncAgent);
 
   window.addEventListener("beforeunload", () => teardown(false));
 

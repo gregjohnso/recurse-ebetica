@@ -1332,3 +1332,211 @@ test("relay mode smart punctuation pause timing and live mode native speech, too
     mockUpstream.stop(true);
   }
 });
+
+test("switching agents mid-call keeps voice connected, re-targets deliveries, and speaks only the newly selected agent", async () => {
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+          return;
+        }
+        const rt = msg.realtimeInput as
+          | { audio?: { data: string }; text?: string }
+          | undefined;
+        if (rt?.audio) {
+          ws.send(
+            JSON.stringify({
+              serverContent: {
+                inputTranscription: { text: "Check status." },
+              },
+            }),
+          );
+          return;
+        }
+        if (rt?.text && rt.text.startsWith("[SPEAK]")) {
+          const replyText = rt.text.replace(/^\[SPEAK\]\s*/, "");
+          ws.send(
+            JSON.stringify({
+              serverContent: {
+                outputTranscription: { text: replyText },
+                modelTurn: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: "audio/pcm;rate=24000",
+                        data: Buffer.from([1, 2, 3, 4]).toString("base64"),
+                      },
+                    },
+                  ],
+                },
+                turnComplete: true,
+              },
+            }),
+          );
+        }
+      },
+    },
+  });
+
+  const delivered: Array<{ cid: string; content: string }> = [];
+  const agents: Record<
+    string,
+    {
+      title: string;
+      status: string;
+      replied_at: number;
+      msgs: VoiceMessageSnippet[];
+    }
+  > = {
+    "agent-1": {
+      title: "Alpha",
+      status: "idle",
+      replied_at: 1000,
+      msgs: [{ role: "assistant", text: "Alpha initial reply." }],
+    },
+    "agent-2": {
+      title: "Beta",
+      status: "idle",
+      replied_at: 2000,
+      msgs: [{ role: "assistant", text: "Beta initial reply." }],
+    },
+  };
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 30,
+    transcriptFlushMs: 40,
+    listAgents: () =>
+      Object.entries(agents).map(([id, a]) => ({
+        id,
+        title: a.title,
+        status: a.status,
+        queued: 0,
+        replied_at: a.replied_at,
+        cwd: "/tmp",
+      })),
+    getAgent: async (cid) => {
+      const a = agents[cid];
+      return a
+        ? {
+            id: cid,
+            title: a.title,
+            status: a.status,
+            queued: 0,
+            replied_at: a.replied_at,
+            cwd: "/tmp",
+          }
+        : null;
+    },
+    recentMessages: async (cid) => [...(agents[cid]?.msgs ?? [])],
+    deliver: async (cid, content) => {
+      delivered.push({ cid, content });
+      const a = agents[cid];
+      if (a) {
+        a.status = "running";
+        setTimeout(() => {
+          a.msgs.push({ role: "assistant", text: `Reply from ${a.title}.` });
+          a.replied_at += 10;
+          a.status = "idle";
+        }, 50);
+      }
+      return "ok";
+    },
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&mode=relay`,
+    );
+    ws.onmessage = (ev) =>
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    const waitFor = (pred: () => boolean, timeoutMs = 3000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(`Timed out; events=${JSON.stringify(received)}`),
+            );
+          setTimeout(check, 20);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+
+    // Switch mid-call from agent-1 to agent-2 on the same live WebSocket!
+    ws.send(JSON.stringify({ type: "switch", cid: "agent-2" }));
+    await waitFor(() =>
+      received.some(
+        (m) =>
+          m.type === "switched" && m.cid === "agent-2" && m.title === "Beta",
+      ),
+    );
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+
+    // Stray reply on old agent-1 must NOT be spoken!
+    agents["agent-1"]!.msgs.push({
+      role: "assistant",
+      text: "Stale Alpha noise.",
+    });
+    agents["agent-1"]!.replied_at += 10;
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Speaking now must deliver to agent-2 and speak ONLY Beta's reply!
+    ws.send(new Int16Array([100, 200, 300, 400]).buffer);
+    await waitFor(() =>
+      received.some(
+        (m) =>
+          m.type === "transcript" &&
+          m.role === "assistant" &&
+          String(m.text).includes("Reply from Beta."),
+      ),
+    );
+
+    expect(delivered).toEqual([
+      { cid: "agent-2", content: "[voice] Check status." },
+    ]);
+    const spoken = received
+      .filter((m) => m.type === "transcript" && m.role === "assistant")
+      .map((m) => String(m.text));
+    expect(spoken).toEqual(["Reply from Beta."]);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});
