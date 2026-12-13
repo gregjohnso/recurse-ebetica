@@ -91,17 +91,17 @@
   color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .agent-option-path { color: var(--muted); font: 0.6875rem/1.35 var(--font-mono); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-#composer > :where(#attach, #send) { flex: none; width: var(--composer-button-size);
+#composer > :where(#attach, #voice-btn, #send) { flex: none; width: var(--composer-button-size);
   height: var(--composer-button-size); margin-bottom: var(--space-2);
   border: 0; border-radius: 8px; cursor: pointer;
   display: flex; align-items: center; justify-content: center; }
-#composer > :where(#attach, #send) { font: inherit; min-height: 0; padding: 0;
+#composer > :where(#attach, #voice-btn, #send) { font: inherit; min-height: 0; padding: 0;
   margin-block-end: max(0px, calc(var(--composer-input-padding) + (1lh - var(--composer-button-size)) / 2)); }
 #send.btn:disabled { opacity: 1; }
 /* Touch targets extend beyond the visible controls without sizing the row. */
 @media (pointer: coarse) {
-  #attach, #send { position: relative; }
-  #attach::after, #send::after { content: ""; position: absolute;
+  #attach, #voice-btn, #send { position: relative; }
+  #attach::after, #voice-btn::after, #send::after { content: ""; position: absolute;
     width: 44px; height: 44px; left: 50%; top: 50%; transform: translate(-50%, -50%); }
 }
 #send, .composer-send { background: var(--accent); color: var(--text-on-accent); }
@@ -134,8 +134,8 @@
   background: color-mix(in srgb, var(--danger) 18%, transparent); }
 #send.stop.error { outline: 1px solid var(--danger); }
 #send.stop:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-#attach { background: none; color: var(--muted); }
-@media (hover: hover) { #attach:hover { color: var(--accent); background: color-mix(in srgb, var(--text) 8%, transparent); } }
+#attach, #voice-btn { background: none; color: var(--muted); }
+@media (hover: hover) { #attach:hover, #voice-btn:hover { color: var(--accent); background: color-mix(in srgb, var(--text) 8%, transparent); } }
 /* The context meter reserves its width while the reading changes. The
    details button is a sibling so it does not hide the meter from AT. */
 #model-controls { display: flex; flex: 0 1 auto; align-items: center;
@@ -439,7 +439,7 @@ html[data-embed] #model-controls { flex-wrap: wrap; }
     --composer-controls-row-gap: var(--space-6);
     & :is(#conv-controls, #model-controls) { row-gap: var(--composer-controls-row-gap); }
     /* Extend targets toward the card bottom, away from the last text line. */
-    & :is(#attach, #send, #context-indicator, #model-trigger, #downgrade-chip, #safety-warning)::after {
+    & :is(#attach, #voice-btn, #send, #context-indicator, #model-trigger, #downgrade-chip, #safety-warning)::after {
       translate: 0 var(--space-2);
     }
   }
