@@ -170,6 +170,8 @@ export function installVoiceComms(): void {
     ws.send(JSON.stringify({ type: "switch", cid }));
   };
 
+  const refreshVoiceRows = () => refreshConv({ forceRows: true });
+
   const scheduleReconnect = () => {
     if (userClosing || fatalError || !audio.isActive()) {
       if (phase !== "error") teardown(false);
@@ -178,7 +180,7 @@ export function installVoiceComms(): void {
     fadeOutAmbient();
     audio.stopPlayback();
     bar.clearStreaming();
-    void refreshConv().catch(() => {});
+    void refreshVoiceRows().catch(() => {});
     if (reconnectAttempt >= RECONNECT_BACKOFF_MS.length) {
       setPhase("error", "Voice disconnected — tap mic to reconnect.");
       teardown(true);
@@ -250,7 +252,6 @@ export function installVoiceComms(): void {
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
         lastUserSpeechAt = 0;
-        bar.finishStreaming(turnId, refreshConv);
         audio.playChime();
         setPhase("tool", "Working…");
         bar.setCaption(`Sent to ${agent}: ${msg.message}`);
@@ -277,7 +278,7 @@ export function installVoiceComms(): void {
           typeof msg.sampleRate === "number" ? msg.sampleRate : undefined;
         audio.playPcm(msg.data, rate);
       } else if (msg.type === "interrupted") {
-        bar.finishStreaming(turnId, refreshConv);
+        bar.finishStreaming(turnId, refreshVoiceRows);
         fadeOutAmbient();
         audio.stopPlayback();
         setPhase("listening");
@@ -287,7 +288,7 @@ export function installVoiceComms(): void {
           bar.markAssistantSpace();
           if (phase !== "speaking") setPhase("tool", "Thinking…");
         } else {
-          bar.finishStreaming(turnId, refreshConv);
+          bar.finishStreaming(turnId, refreshVoiceRows);
         }
         if (
           msg.idle !== false &&

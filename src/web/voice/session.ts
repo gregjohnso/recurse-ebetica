@@ -68,6 +68,12 @@ export interface VoiceSessionDeps {
   statusIntervalMs?: number;
 }
 
+interface PendingToolCall {
+  id?: string;
+  name: string;
+  targetCid: string;
+}
+
 interface VoiceSession {
   ws: ServerWebSocket<VoiceSocketData>;
   connection: VoiceBackendConnection | null;
@@ -84,6 +90,7 @@ interface VoiceSession {
   liveAssistantBuffer: string;
   liveAssistantNeedsSpace: boolean;
   pendingContextLines: string[];
+  pendingToolCalls: PendingToolCall[];
   persistChain: Promise<void>;
   lastSeenEntryId: number;
   runningSince: number | null;
@@ -96,6 +103,20 @@ interface VoiceSession {
   wakeTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeView: (() => void) | null;
   pendingAudio: string[];
+}
+
+function takePendingToolCalls(
+  session: VoiceSession,
+  targetCid: string,
+): PendingToolCall[] {
+  const matched: PendingToolCall[] = [];
+  const remaining: PendingToolCall[] = [];
+  for (const entry of session.pendingToolCalls) {
+    if (entry.targetCid === targetCid) matched.push(entry);
+    else remaining.push(entry);
+  }
+  session.pendingToolCalls = remaining;
+  return matched;
 }
 
 function maxEntryId(messages: readonly VoiceMessageSnippet[]): number {
@@ -173,6 +194,50 @@ export function createVoiceSessionManager(
     await job;
   };
 
+  const pushContextLine = (session: VoiceSession, line: string): void => {
+    session.pendingContextLines.push(line);
+    if (session.pendingContextLines.length > 40) {
+      session.pendingContextLines.splice(
+        0,
+        session.pendingContextLines.length - 40,
+      );
+    }
+  };
+
+  const persistLiveUserOnly = async (
+    session: VoiceSession,
+    targetCid = session.cid,
+  ): Promise<void> => {
+    const rawUser = session.liveUserBuffer;
+    const turnId = session.currentTurnId ?? undefined;
+    session.liveUserBuffer = "";
+
+    if (!targetCid || !deps.recordVoiceTurn) return;
+    const userText = rawUser.replace(/\s+/g, " ").trim();
+    if (userText.length < 2) return;
+
+    if (targetCid === session.cid) {
+      pushContextLine(session, `User: ${userText}`);
+    }
+
+    const meta: VoiceTurnMeta = {
+      provider: "voice",
+      model: session.providerModel,
+      ...(turnId ? { turnId } : {}),
+    };
+    const record = deps.recordVoiceTurn;
+    const job = session.persistChain.then(async () => {
+      await record(targetCid, "user", userText, meta).catch(() => {});
+      deps.recordEvent("voice_turn_recorded", {
+        cid: targetCid,
+        role: "user",
+        chars: userText.length,
+      });
+    });
+    session.persistChain = job.catch(() => {});
+    await job;
+  };
+
   const persistLiveTurn = async (
     session: VoiceSession,
     targetCid = session.cid,
@@ -195,15 +260,9 @@ export function createVoiceSessionManager(
     if (!persistUser && !persistAssistant) return;
 
     if (targetCid === session.cid) {
-      if (persistUser) session.pendingContextLines.push(`User: ${persistUser}`);
+      if (persistUser) pushContextLine(session, `User: ${persistUser}`);
       if (persistAssistant)
-        session.pendingContextLines.push(`Voice: ${persistAssistant}`);
-      if (session.pendingContextLines.length > 40) {
-        session.pendingContextLines.splice(
-          0,
-          session.pendingContextLines.length - 40,
-        );
-      }
+        pushContextLine(session, `Voice: ${persistAssistant}`);
     }
 
     const meta: VoiceTurnMeta = {
@@ -251,6 +310,7 @@ export function createVoiceSessionManager(
     session.closed = true;
     session.ready = false;
     session.pendingAudio.length = 0;
+    session.pendingToolCalls.length = 0;
     clearTimers(session);
     detachSubscription(session);
     if (session.connection) {
@@ -344,6 +404,22 @@ export function createVoiceSessionManager(
     const summary = trimSnippet(reply.text, MAX_SPEAK_CHARS);
     if (!summary) return;
     const shortUpdate = isShortAgentUpdate(reply.text);
+    const pending = takePendingToolCalls(session, cid);
+    if (pending.length > 0) {
+      deps.recordEvent("voice_speak", {
+        cid: session.cid,
+        kind: shortUpdate ? "tool_result_short" : "tool_result",
+        chars: summary.length,
+      });
+      session.connection?.sendToolResponses(
+        pending.map((p) => ({
+          id: p.id,
+          name: p.name,
+          response: { ok: true, short: shortUpdate, result: summary },
+        })),
+      );
+      return;
+    }
     deps.recordEvent("voice_speak", {
       cid: session.cid,
       kind: shortUpdate ? "agent_update_short" : "agent_update",
@@ -435,18 +511,27 @@ export function createVoiceSessionManager(
             });
             continue;
           }
-          const flushedTurnId = session.currentTurnId;
-          if (
-            targetCid === session.cid &&
-            (session.liveUserBuffer.trim() ||
-              session.liveAssistantBuffer.trim())
-          ) {
-            await persistLiveTurn(session, targetCid);
+          if (targetCid === session.cid && session.liveUserBuffer.trim()) {
+            await persistLiveUserOnly(session, targetCid);
           }
           if (targetCid === session.cid && session.pendingContextLines.length) {
             await flushVoiceContext(session, targetCid);
           }
-          await deps.deliver(targetCid, `${VOICE_WORK_PREFIX}${message}`);
+          const deferResponse =
+            session.thinkingLevel !== "minimal" && targetCid === session.cid;
+          const pendingEntry: PendingToolCall | null = deferResponse
+            ? { id: call.id, name, targetCid }
+            : null;
+          if (pendingEntry) session.pendingToolCalls.push(pendingEntry);
+          try {
+            await deps.deliver(targetCid, `${VOICE_WORK_PREFIX}${message}`);
+          } catch (err) {
+            if (pendingEntry) {
+              const idx = session.pendingToolCalls.indexOf(pendingEntry);
+              if (idx >= 0) session.pendingToolCalls.splice(idx, 1);
+            }
+            throw err;
+          }
           deps.recordEvent("voice_sent", {
             cid: targetCid,
             chars: message.length,
@@ -456,19 +541,20 @@ export function createVoiceSessionManager(
             type: "sent",
             agent: info?.title || targetCid,
             message: trimSnippet(message, 140),
-            ...(flushedTurnId ? { turnId: flushedTurnId } : {}),
           });
           if (targetCid === session.cid) void runCheck(session);
-          responses.push({
-            id: call.id,
-            name,
-            response: {
-              ok: true,
-              agent_id: targetCid,
-              agent_title: info?.title || targetCid,
-              queued: true,
-            },
-          });
+          if (!deferResponse) {
+            responses.push({
+              id: call.id,
+              name,
+              response: {
+                ok: true,
+                agent_id: targetCid,
+                agent_title: info?.title || targetCid,
+                queued: true,
+              },
+            });
+          }
         } else if (name === "read_agent_reply") {
           const targetCid =
             typeof args.agent_id === "string" && args.agent_id.trim()
@@ -592,10 +678,13 @@ export function createVoiceSessionManager(
 
       case "interrupted": {
         const turnId = session.currentTurnId;
-        void persistLiveTurn(session);
-        sendClient(session.ws, {
-          type: "interrupted",
-          ...(turnId ? { turnId } : {}),
+        void persistLiveTurn(session).finally(() => {
+          if (!session.closed) {
+            sendClient(session.ws, {
+              type: "interrupted",
+              ...(turnId ? { turnId } : {}),
+            });
+          }
         });
         return;
       }
@@ -643,7 +732,13 @@ export function createVoiceSessionManager(
 
       case "turnComplete": {
         const turnId = session.currentTurnId;
-        if (ev.idle === false) {
+        const persistMidWaitTurn =
+          ev.idle === false &&
+          session.pendingToolCalls.length > 0 &&
+          Boolean(
+            session.liveUserBuffer.trim() || session.liveAssistantBuffer.trim(),
+          );
+        if (ev.idle === false && !persistMidWaitTurn) {
           session.liveAssistantNeedsSpace = true;
           sendClient(session.ws, {
             type: "turnComplete",
@@ -825,6 +920,7 @@ export function createVoiceSessionManager(
         liveAssistantBuffer: "",
         liveAssistantNeedsSpace: false,
         pendingContextLines: [],
+        pendingToolCalls: [],
         persistChain: Promise.resolve(),
         lastSeenEntryId: 0,
         runningSince: null,
@@ -896,6 +992,22 @@ export function createVoiceSessionManager(
         }
         if (session.pendingContextLines.length > 0) {
           void flushVoiceContext(session, prevCid);
+        }
+        const prevPending = prevCid
+          ? takePendingToolCalls(session, prevCid)
+          : [];
+        if (prevPending.length > 0 && session.ready) {
+          session.connection?.sendToolResponses(
+            prevPending.map((p) => ({
+              id: p.id,
+              name: p.name,
+              response: {
+                ok: true,
+                switched: true,
+                note: "Operator switched workspaces while background work continues.",
+              },
+            })),
+          );
         }
         clearTimers(session);
         session.wasRunning = false;

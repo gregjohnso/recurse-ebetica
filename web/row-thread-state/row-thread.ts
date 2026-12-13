@@ -672,6 +672,19 @@ function applyRunTotal(build: TurnBuild, total: RunTotal): void {
   fin.scopes.set(total.costScope, scope);
 }
 
+function isVoiceModelResponse(
+  res: ViewBlock["model_response"] | undefined,
+): boolean {
+  return res?.provider === "voice" || res?.model === "gemini-4-live";
+}
+
+function isVoiceAssistant(entry: MessageEntry | null | undefined): boolean {
+  return Boolean(
+    entry?.model_responses?.length &&
+    entry.model_responses.every((res) => isVoiceModelResponse(res)),
+  );
+}
+
 const emptySegment = (): TurnSegment => ({
   user: [],
   tools: [],
@@ -1176,8 +1189,16 @@ export function rowsToTurns(
       // Invariant: Consecutive tool-only requests share one series until reply
       // text or input separates them. Request timing and thinking ride their
       // tools, so merging the empty assistant rows cannot overwrite that
-      // metadata.
-      if (active.current.assistant?.content?.trim()) {
+      // metadata. Voice recurse.note rows stay isolated from coding tool
+      // segments so they never get swallowed inside collapsed [voice-work] folds.
+      const voiceRow = isVoiceModelResponse(row.model_response);
+      if (
+        active.current.assistant?.content?.trim() ||
+        (voiceRow &&
+          (active.current.tools.length > 0 ||
+            (active.current.assistant !== null &&
+              !isVoiceAssistant(active.current.assistant))))
+      ) {
         active.current = emptySegment();
         active.turn.segments.push(active.current);
       }

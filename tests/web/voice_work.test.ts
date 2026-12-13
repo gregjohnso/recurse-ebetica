@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
+import { rowsToTurns } from "../../web/row-thread-state/row-thread.js";
+import type { ViewBlock } from "../../web/row-thread-state/view-blocks.js";
+import {
+  activityBlocks,
+  type ActivityBoundary,
+} from "../../web/thread-render/activity-boundary.js";
 import {
   splitVoiceWorkBoundary,
   voiceWorkStatusLabel,
   voiceWorkTaskPreview,
 } from "../../web/thread-render/voice-work.js";
-import type { ActivityBoundary } from "../../web/thread-render/activity-boundary.js";
 import type { MessageEntry, ToolEntry, Turn } from "../../web/types.js";
 
 function makeBoundary(
@@ -155,4 +160,120 @@ test("splitVoiceWorkBoundary keeps voice (provider=voice and legacy gemini-4-liv
       "",
     ),
   ).toBe("Done");
+});
+
+test("rowsToTurns keeps voice assistant notes out of coding tool segments so they stay visible outside [voice-work] folds", () => {
+  const row = (over: Partial<ViewBlock> & { id: string }): ViewBlock => ({
+    kind: "text",
+    role: "user",
+    text: "",
+    origin: "operator",
+    name: null,
+    args: "",
+    result: null,
+    result_truncated: false,
+    live: false,
+    ...over,
+  });
+
+  const turns = rowsToTurns([
+    row({
+      id: "1",
+      role: "user",
+      text: "[voice-work] Run bun test",
+      offset: 1,
+    }),
+    row({
+      id: "2",
+      role: "assistant",
+      text: "",
+      offset: 2,
+      stop_reason: "toolUse",
+      model_response: { provider: "anthropic", model: "claude-opus-4-6" },
+    }),
+    row({
+      id: "3",
+      kind: "tool_call",
+      role: "tool",
+      name: "bash",
+      input: "bun test",
+      offset: 3,
+      stat: { kind: "shell" },
+    }),
+    row({
+      id: "4",
+      role: "assistant",
+      text: "On it — running tests now.",
+      offset: 4,
+      model_response: { provider: "voice", model: "gemini-4-live" },
+    }),
+    row({
+      id: "5",
+      role: "assistant",
+      text: "All 14 tests passed.",
+      offset: 5,
+      model_response: { provider: "anthropic", model: "claude-opus-4-6" },
+    }),
+    row({
+      id: "6",
+      role: "assistant",
+      text: "Done — all 14 tests passed.",
+      offset: 6,
+      model_response: { provider: "google", model: "gemini-4-live" },
+    }),
+  ]);
+
+  expect(turns).toHaveLength(1);
+  const voiceSegments = turns[0]!.segments.filter(
+    (s) =>
+      s.assistant?.content === "On it — running tests now." ||
+      s.assistant?.content === "Done — all 14 tests passed.",
+  );
+  expect(voiceSegments).toHaveLength(2);
+  for (const seg of voiceSegments) {
+    expect(seg.tools).toEqual([]);
+  }
+
+  const blocks = activityBlocks(turns);
+  const boundary = blocks.find(
+    (b): b is ActivityBoundary => b.kind === "boundary",
+  )!;
+  expect(voiceWorkTaskPreview(boundary)).toBe("Run bun test");
+  const split = splitVoiceWorkBoundary(boundary);
+  expect(split.trailingVoiceReplies.map((m) => m.content)).toEqual([
+    "On it — running tests now.",
+    "Done — all 14 tests passed.",
+  ]);
+
+  const preToolTurns = rowsToTurns([
+    row({
+      id: "10",
+      role: "user",
+      text: "[voice-work] Check logs",
+      offset: 10,
+    }),
+    row({
+      id: "11",
+      role: "assistant",
+      text: "",
+      offset: 11,
+      stop_reason: "toolUse",
+      model_response: { provider: "anthropic", model: "claude-opus-4-6" },
+    }),
+    row({
+      id: "12",
+      role: "assistant",
+      text: "Checking the logs now.",
+      offset: 12,
+      model_response: { provider: "voice", model: "gemini-4-live" },
+    }),
+  ]);
+  expect(preToolTurns[0]!.segments).toHaveLength(2);
+  expect(preToolTurns[0]!.segments[1]!.tools).toEqual([]);
+  expect(preToolTurns[0]!.segments[1]!.assistant?.content).toBe(
+    "Checking the logs now.",
+  );
+  expect(preToolTurns[0]!.segments[1]!.assistant?.model_responses).toEqual([
+    { provider: "voice", model: "gemini-4-live" },
+  ]);
 });

@@ -253,6 +253,8 @@ test("pure Live helpers classify activity, format spoken text, and bound context
   expect(instruction).toContain("/workspace/alpha");
   expect(instruction).toContain("Deployer");
   expect(instruction).toContain("[AGENT_UPDATE_SHORT]");
+  expect(instruction).toContain("short: true");
+  expect(instruction).not.toContain("{ ok: true, queued: true }");
 
   const switchNote = buildLiveContextSwitchNote(
     {
@@ -273,7 +275,7 @@ test("pure Live helpers classify activity, format spoken text, and bound context
   expect(switchNote.length).toBeLessThanOrEqual(6_400);
 });
 
-test("event-driven EntryId Live session: zero idle polling, duplicate short replies both fire, SILENT send_to_agent, turnId persistence, and JSONL logging", async () => {
+test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid-wait turns, unsolicited updates, and JSONL logging", async () => {
   const upstreamReceived: Array<Record<string, unknown>> = [];
   const upstreamTexts: string[] = [];
   let upstreamSocket: { send(data: string): void } | null = null;
@@ -503,11 +505,21 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     });
     expect(upstreamTexts).toEqual([]);
 
-    // 4. send_to_agent delivers [voice-work], responds SILENT, emits working while running.
+    // 4. Delayed NON_BLOCKING send_to_agent: flushes ONLY user buffer before deliver,
+    // holds toolResponse while keeping assistant buffer intact until turnComplete,
+    // persists mid-wait exchanges immediately, and resolves pending toolResponse on completion.
+    const recordedBeforeTool = recorded.length;
     upstreamSocket!.send(
       JSON.stringify({
         serverContent: {
           inputTranscription: { text: "Run the tests." },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "On it — running tests." },
         },
       }),
     );
@@ -531,36 +543,22 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     expect(contexts[0]!.summary).toContain(
       "Voice: Let me check. All clear right now.",
     );
+    expect(contexts[0]!.summary).toContain("User: Run the tests.");
     expect(delivered[0]).toEqual({
       cid: "agent-1",
       content: `${VOICE_WORK_PREFIX}Run bun test`,
     });
-    await waitFor(
-      () =>
-        upstreamReceived.some(
-          (m) =>
-            "toolResponse" in m &&
-            Array.isArray(
-              (m.toolResponse as { functionResponses?: unknown[] })
-                .functionResponses,
-            ) &&
-            (
-              m.toolResponse as {
-                functionResponses: Array<{
-                  name?: string;
-                  scheduling?: string;
-                }>;
-              }
-            ).functionResponses[0]?.name === "send_to_agent" &&
-            (
-              m.toolResponse as {
-                functionResponses: Array<{ scheduling?: string }>;
-              }
-            ).functionResponses[0]?.scheduling === undefined,
-        ),
-      2000,
-      "send_to_agent toolResponse without unsupported scheduling",
-    );
+    // Only the user buffer flushed before deliver; assistant confirmation stays buffered.
+    expect(recorded.slice(recordedBeforeTool)).toHaveLength(1);
+    expect(recorded[recordedBeforeTool]!.role).toBe("user");
+    expect(recorded[recordedBeforeTool]!.text).toBe("Run the tests.");
+    const sendTurnId = recorded[recordedBeforeTool]!.meta?.turnId;
+    expect(typeof sendTurnId).toBe("string");
+
+    // NO immediate toolResponse is sent for NON_BLOCKING send_to_agent.
+    await new Promise((r) => setTimeout(r, 40));
+    expect(upstreamReceived.some((m) => "toolResponse" in m)).toBe(false);
+
     await waitFor(
       () =>
         received.some(
@@ -570,8 +568,67 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
       "working event",
     );
 
-    // 5. Duplicate short coding replies ("Done." twice) BOTH fire [AGENT_UPDATE_SHORT]
-    // because EntryId strictly increases!
+    // Spoken confirmation finishes with IN_PROGRESS while tool is pending -> persists under same turnId.
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          turnComplete: true,
+          interactionStatus: "IN_PROGRESS",
+        },
+      }),
+    );
+    await waitFor(
+      () =>
+        received.some(
+          (m) =>
+            m.type === "turnComplete" &&
+            m.idle === true &&
+            m.turnId === sendTurnId,
+        ),
+      2000,
+      "confirmation turnComplete",
+    );
+    expect(recorded.slice(recordedBeforeTool)).toHaveLength(2);
+    expect(recorded[recordedBeforeTool + 1]).toEqual({
+      cid: "agent-1",
+      role: "assistant",
+      text: "On it — running tests.",
+      meta: {
+        provider: "voice",
+        model: "gemini-4-live",
+        turnId: sendTurnId,
+      },
+    });
+
+    // Mid-wait conversational exchange with IN_PROGRESS persists immediately instead of piling up.
+    const recordedBeforeMidWait = recorded.length;
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "What is two plus two?" },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "Four." },
+          turnComplete: true,
+          interactionStatus: "IN_PROGRESS",
+        },
+      }),
+    );
+    await waitFor(
+      () => recorded.length >= recordedBeforeMidWait + 2,
+      2000,
+      "mid-wait turn persisted",
+    );
+    expect(recorded[recordedBeforeMidWait]!.text).toBe("What is two plus two?");
+    expect(recorded[recordedBeforeMidWait + 1]!.text).toBe("Four.");
+    expect(recorded[recordedBeforeMidWait]!.meta?.turnId).not.toBe(sendTurnId);
+    expect(upstreamReceived.some((m) => "toolResponse" in m)).toBe(false);
+
+    // 5. Worker completion resolves the pending send_to_agent toolResponse (no [AGENT_UPDATE_SHORT]).
     messages.push(
       { id: nextId++, role: "assistant", text: "Done." },
       { id: nextId++, role: "assistant", text: "Hold on.", fromVoice: true },
@@ -580,22 +637,37 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     notifyView();
 
     await waitFor(
-      () =>
-        upstreamTexts.filter((t) => t.startsWith("[AGENT_UPDATE_SHORT]"))
-          .length === 1,
+      () => upstreamReceived.some((m) => "toolResponse" in m),
       2000,
-      "first Done.",
+      "delayed send_to_agent toolResponse",
     );
+    const toolResMsg = upstreamReceived.find((m) => "toolResponse" in m)!
+      .toolResponse as {
+      functionResponses: Array<{
+        id?: string;
+        name?: string;
+        response?: Record<string, unknown>;
+      }>;
+    };
+    expect(toolResMsg.functionResponses).toEqual([
+      {
+        id: "call-1",
+        name: "send_to_agent",
+        response: { ok: true, short: true, result: "Done." },
+      },
+    ]);
+    expect(upstreamTexts).toEqual([]);
 
+    // Subsequent unsolicited short reply (no pending tool call) still fires [AGENT_UPDATE_SHORT].
     messages.push({ id: nextId++, role: "assistant", text: "Done." });
     notifyView();
 
     await waitFor(
       () =>
         upstreamTexts.filter((t) => t.startsWith("[AGENT_UPDATE_SHORT]"))
-          .length === 2,
+          .length === 1,
       2000,
-      "second Done.",
+      "unsolicited Done.",
     );
 
     // 6. Detailed reply triggers [AGENT_UPDATE].
@@ -618,10 +690,15 @@ test("event-driven EntryId Live session: zero idle polling, duplicate short repl
     const logLines = (await readFile(logFile, "utf8"))
       .trim()
       .split("\n")
-      .map((l) => JSON.parse(l) as { event: string });
+      .map((l) => JSON.parse(l) as { event: string; kind?: string });
     expect(logLines.some((l) => l.event === "voice_open")).toBe(true);
     expect(logLines.some((l) => l.event === "voice_ready")).toBe(true);
     expect(logLines.some((l) => l.event === "voice_sent")).toBe(true);
+    expect(
+      logLines.some(
+        (l) => l.event === "voice_speak" && l.kind === "tool_result_short",
+      ),
+    ).toBe(true);
   } finally {
     await voice.close();
     await srv.close();
@@ -803,6 +880,243 @@ test("switching agents mid-call updates EntryId watermark, sends CONTEXT_SWITCH 
       false,
     );
     ws.close(1000, "done");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});
+
+test("minimal blocking immediate toolResponse, switch resolving pending tool calls, and interrupted awaiting persistence", async () => {
+  const upstreamSockets: Array<{ send(data: string): void }> = [];
+  const upstreamToolResponses: Array<
+    Array<{ id?: string; name?: string; response?: Record<string, unknown> }>
+  > = [];
+  const upstreamTexts: string[] = [];
+
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req, server) =>
+      server.upgrade(req)
+        ? undefined
+        : new Response("upgrade required", { status: 426 }),
+    websocket: {
+      open: (ws) => {
+        upstreamSockets.push(ws);
+      },
+      message: (ws, raw) => {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg.setup) ws.send(JSON.stringify({ setupComplete: {} }));
+        const tr = msg.toolResponse as
+          | {
+              functionResponses?: Array<{
+                id?: string;
+                name?: string;
+                response?: Record<string, unknown>;
+              }>;
+            }
+          | undefined;
+        if (Array.isArray(tr?.functionResponses)) {
+          upstreamToolResponses.push(tr.functionResponses);
+        }
+        const text = (msg.realtimeInput as { text?: string } | undefined)?.text;
+        if (typeof text === "string") upstreamTexts.push(text);
+      },
+    },
+  });
+
+  let gatePersist = false;
+  const persistWaiters: Array<() => void> = [];
+  let persistCalls = 0;
+  const persisted: Array<{ role: string; text: string }> = [];
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    listAgents: () => [
+      {
+        id: "agent-1",
+        title: "Alpha",
+        status: "idle",
+        queued: 0,
+        replied_at: 1000,
+        cwd: "/repo/a",
+      },
+      {
+        id: "agent-2",
+        title: "Beta",
+        status: "idle",
+        queued: 0,
+        replied_at: 1000,
+        cwd: "/repo/b",
+      },
+    ],
+    getAgent: async (cid) => ({
+      id: cid,
+      title: cid === "agent-1" ? "Alpha" : "Beta",
+      status: "idle",
+      queued: 0,
+      replied_at: 1000,
+      cwd: `/repo/${cid}`,
+    }),
+    recentMessages: async () => [],
+    deliver: async () => "ok",
+    recordVoiceTurn: async (_cid, role, text) => {
+      persistCalls++;
+      if (gatePersist) {
+        await new Promise<void>((resolve) => {
+          persistWaiters.push(resolve);
+        });
+      }
+      persisted.push({ role, text });
+      return true;
+    },
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      return await (
+        router as unknown as { dispatch(e: unknown): Promise<Response> }
+      ).dispatch(ex);
+    },
+  });
+
+  try {
+    // 1. thinking=minimal sends immediate { ok: true, queued: true } toolResponse.
+    const minReceived: Array<Record<string, unknown>> = [];
+    const wsMin = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&thinking=minimal`,
+    );
+    wsMin.onmessage = (ev) =>
+      minReceived.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    await waitFor(
+      () => minReceived.some((m) => m.type === "state" && m.state === "ready"),
+      2000,
+      "minimal ready",
+    );
+    upstreamSockets[0]!.send(
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [
+            {
+              id: "min-1",
+              name: "send_to_agent",
+              args: { message: "Check status" },
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(
+      () => upstreamToolResponses.length === 1,
+      2000,
+      "minimal immediate toolResponse",
+    );
+    expect(upstreamToolResponses[0]).toEqual([
+      {
+        id: "min-1",
+        name: "send_to_agent",
+        response: {
+          ok: true,
+          agent_id: "agent-1",
+          agent_title: "Alpha",
+          queued: true,
+        },
+      },
+    ]);
+    wsMin.close(1000, "done");
+
+    // 2. thinking=low: pending send_to_agent resolves on switch, and interrupted awaits persistLiveTurn.
+    const lowReceived: Array<Record<string, unknown>> = [];
+    const wsLow = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&thinking=low`,
+    );
+    wsLow.onmessage = (ev) =>
+      lowReceived.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    await waitFor(
+      () => lowReceived.some((m) => m.type === "state" && m.state === "ready"),
+      2000,
+      "low ready",
+    );
+    const lowUpstream = upstreamSockets[1]!;
+
+    // Test interrupted awaits persistLiveTurn before emitting interrupted to client.
+    gatePersist = true;
+    lowUpstream.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "Stop that." },
+          outputTranscription: { text: "Partial reply." },
+        },
+      }),
+    );
+    await waitFor(
+      () => lowReceived.some((m) => m.type === "transcript"),
+      2000,
+      "transcript forwarded",
+    );
+    lowUpstream.send(JSON.stringify({ serverContent: { interrupted: true } }));
+    await waitFor(() => persistCalls > 0, 2000, "persist started");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(lowReceived.some((m) => m.type === "interrupted")).toBe(false);
+    gatePersist = false;
+    for (const resolve of persistWaiters.splice(0)) resolve();
+    await waitFor(
+      () => lowReceived.some((m) => m.type === "interrupted"),
+      2000,
+      "interrupted after persist",
+    );
+    expect(persisted.some((p) => p.text === "Partial reply.")).toBe(true);
+
+    // Pending send_to_agent on agent-1 resolves cleanly when switching to agent-2.
+    lowUpstream.send(
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [
+            {
+              id: "sw-1",
+              name: "send_to_agent",
+              args: { message: "Long build" },
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(
+      () => lowReceived.some((m) => m.type === "sent"),
+      2000,
+      "sent on low",
+    );
+    expect(upstreamToolResponses.length).toBe(1);
+
+    wsLow.send(JSON.stringify({ type: "switch", cid: "agent-2" }));
+    await waitFor(
+      () => upstreamToolResponses.length === 2,
+      2000,
+      "switch resolved pending tool call",
+    );
+    expect(upstreamToolResponses[1]).toEqual([
+      {
+        id: "sw-1",
+        name: "send_to_agent",
+        response: {
+          ok: true,
+          switched: true,
+          note: "Operator switched workspaces while background work continues.",
+        },
+      },
+    ]);
+    await waitFor(
+      () => upstreamTexts.some((t) => t.includes("[CONTEXT_SWITCH]")),
+      2000,
+      "context switch note",
+    );
+    wsLow.close(1000, "done");
   } finally {
     await voice.close();
     await srv.close();

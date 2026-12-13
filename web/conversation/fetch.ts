@@ -404,11 +404,21 @@ function applyFrameRunState(id: string, page: ViewPage, at: number) {
   renderConv(conv);
 }
 
+export interface RefreshConvOptions {
+  forceRows?: boolean;
+}
+
 export async function refreshConv(
-  generation: number | null = null,
+  generationOrOptions: number | null | RefreshConvOptions = null,
   purpose: ConversationFetchPurpose = "focused",
 ): Promise<boolean> {
   if (state.selectedId === DRAFT || !state.selectedId) return false;
+  const generation =
+    typeof generationOrOptions === "number" ? generationOrOptions : null;
+  const forceRows =
+    typeof generationOrOptions === "object" &&
+    generationOrOptions !== null &&
+    generationOrOptions.forceRows === true;
   inputEl.placeholder = "Message this agent…";
   const id = state.selectedId;
   const requestedAt = performance.now();
@@ -416,7 +426,9 @@ export async function refreshConv(
   const directRowRead =
     purpose === "focused" &&
     !isDeletingConversation(id) &&
-    (!rowsFromEvents || (generation === null && focusedRowsSettling(id)));
+    (forceRows ||
+      !rowsFromEvents ||
+      (generation === null && focusedRowsSettling(id)));
   let settledRowsChanged = false;
   // Invariant: Nothing best-effort may hold one of the browser's few per-origin
   // connections while the read the reader is waiting on is in flight.

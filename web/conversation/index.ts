@@ -15,6 +15,7 @@ export {
   prefetchInFlight,
   prefetchedAt,
   refreshConv,
+  type RefreshConvOptions,
   retargetFocusedEvents,
   startRelatedPrefetch,
 } from "./fetch.js";
