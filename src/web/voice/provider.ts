@@ -50,6 +50,7 @@ export interface VoiceConnectOptions {
 
 export type VoiceBackendEvent =
   | { readonly type: "ready" }
+  | { readonly type: "thinking" }
   | {
       readonly type: "audio";
       readonly data: string;

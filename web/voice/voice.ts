@@ -15,6 +15,7 @@ import {
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 1200;
 const USER_SPEECH_AMBIENT_SUPPRESS_MS = 2500;
+const VOICE_THINKING_HINT_DELAY_MS = 850;
 const BUILDING_ACTIVITY_RE =
   /\b(?:command|build|running|editing|writing|patching)\b/i;
 
@@ -31,6 +32,7 @@ export function installVoiceComms(): void {
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let ambientDelayTimer: ReturnType<typeof setTimeout> | null = null;
+  let thinkingHintTimer: ReturnType<typeof setTimeout> | null = null;
   let ambientActive = false;
   let pendingAmbientMode: "thinking" | "building" = "thinking";
   let lastUserSpeechAt = 0;
@@ -86,6 +88,13 @@ export function installVoiceComms(): void {
     }
   };
 
+  const clearThinkingHint = () => {
+    if (thinkingHintTimer) {
+      clearTimeout(thinkingHintTimer);
+      thinkingHintTimer = null;
+    }
+  };
+
   const fadeOutAmbient = () => {
     clearAmbientDelay();
     ambientActive = false;
@@ -114,6 +123,7 @@ export function installVoiceComms(): void {
 
   const setPhase = (next: VoicePhase, label?: string) => {
     phase = next;
+    if (next !== "listening") clearThinkingHint();
     if (next !== "tool") fadeOutAmbient();
     bar.setPhase(next, label);
   };
@@ -123,6 +133,7 @@ export function installVoiceComms(): void {
     reconnectAttempt = 0;
     clearReconnectTimer();
     clearAmbientDelay();
+    clearThinkingHint();
     ambientActive = false;
     lastUserSpeechAt = 0;
     bar.clearStreaming();
@@ -219,9 +230,11 @@ export function installVoiceComms(): void {
         } else if (s === "tool") {
           setPhase(
             "tool",
-            msg.detail === "send_to_agent"
-              ? "Sending to agent…"
-              : "Checking agents…",
+            msg.detail === "thinking"
+              ? "Thinking…"
+              : msg.detail === "send_to_agent"
+                ? "Starting background work…"
+                : "Checking agents…",
           );
         } else if (s === "error") {
           if (msg.recoverable === true) return;
@@ -269,12 +282,18 @@ export function installVoiceComms(): void {
         audio.stopPlayback();
         setPhase("listening");
       } else if (msg.type === "turnComplete") {
+        clearThinkingHint();
         if (msg.idle === false) {
           bar.markAssistantSpace();
+          if (phase !== "speaking") setPhase("tool", "Thinking…");
         } else {
           bar.finishStreaming(turnId, refreshConv);
         }
-        if (msg.idle !== false && !audio.isPlaying() && phase === "speaking") {
+        if (
+          msg.idle !== false &&
+          !audio.isPlaying() &&
+          (phase === "speaking" || phase === "tool")
+        ) {
           setPhase("listening");
         }
       } else if (
@@ -285,6 +304,15 @@ export function installVoiceComms(): void {
         if (msg.role === "user") {
           lastUserSpeechAt = Date.now();
           fadeOutAmbient();
+          clearThinkingHint();
+          thinkingHintTimer = setTimeout(() => {
+            thinkingHintTimer = null;
+            if (phase === "listening" && !audio.isPlaying()) {
+              setPhase("tool", "Thinking…");
+            }
+          }, VOICE_THINKING_HINT_DELAY_MS);
+        } else {
+          clearThinkingHint();
         }
         const cid = boundCid || activeAgentId();
         if (cid && cid === activeAgentId()) {

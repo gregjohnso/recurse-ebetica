@@ -556,6 +556,15 @@ export function createVoiceSessionManager(
         return;
       }
 
+      case "thinking": {
+        sendClient(session.ws, {
+          type: "state",
+          state: "tool",
+          detail: "thinking",
+        });
+        return;
+      }
+
       case "toolCalls": {
         if (ev.calls.length > 0) void handleLiveToolCalls(session, ev.calls);
         return;

@@ -206,6 +206,7 @@ export function createGeminiLiveProvider(
               outputTranscription?: { text?: string };
               modelTurn?: {
                 parts?: Array<{
+                  thought?: boolean;
                   inlineData?: { mimeType?: string; data?: string };
                 }>;
               };
@@ -234,10 +235,14 @@ export function createGeminiLiveProvider(
           });
         }
 
+        let sawAudio = false;
+        let sawThought = false;
         if (sc.modelTurn?.parts) {
           for (const part of sc.modelTurn.parts) {
+            if (part.thought) sawThought = true;
             const data = part.inlineData?.data;
             if (data) {
+              sawAudio = true;
               onEvent({
                 type: "audio",
                 data,
@@ -246,8 +251,14 @@ export function createGeminiLiveProvider(
             }
           }
         }
+        if (sawThought && !sawAudio) {
+          onEvent({ type: "thinking" });
+        }
 
         if (sc.interactionStatus === "IN_PROGRESS") {
+          if (!interactionInProgress && !sawAudio) {
+            onEvent({ type: "thinking" });
+          }
           interactionInProgress = true;
         }
         if (sc.turnComplete) {

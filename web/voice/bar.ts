@@ -412,13 +412,51 @@ export function createVoiceBar(
     }
   };
 
+  const voiceWorkingRow = document.createElement("div");
+  voiceWorkingRow.className = "voice-working-row";
+  voiceWorkingRow.setAttribute("role", "status");
+  voiceWorkingRow.hidden = true;
+  const voiceWorkingSpinner = document.createElement("span");
+  voiceWorkingSpinner.className = "voice-working-spinner";
+  voiceWorkingSpinner.setAttribute("aria-hidden", "true");
+  const voiceWorkingLabel = document.createElement("span");
+  voiceWorkingLabel.className = "voice-working-label";
+  voiceWorkingRow.append(voiceWorkingSpinner, voiceWorkingLabel);
+
+  const syncVoiceThreadVisibility = () => {
+    const hasContent = Boolean(
+      streamingUser || streamingAssistant || !voiceWorkingRow.hidden,
+    );
+    voiceThread.hidden = !hasContent;
+  };
+
+  const updateVoiceWorking = (active: boolean, text: string) => {
+    const statusBar = $<HTMLElement>("#status-bar");
+    const statusBarVisible = Boolean(
+      statusBar && !statusBar.hidden && !statusBar.classList.contains("stale"),
+    );
+    const show = active && !statusBarVisible;
+    voiceWorkingRow.hidden = !show;
+    if (show) {
+      voiceWorkingLabel.textContent = text || "Working…";
+      if (!voiceWorkingRow.isConnected) voiceThread.append(voiceWorkingRow);
+      else if (voiceThread.lastElementChild !== voiceWorkingRow) {
+        voiceThread.append(voiceWorkingRow);
+      }
+    }
+    syncVoiceThreadVisibility();
+    if (show) scrollVoiceIntoView();
+  };
+
   const clearStreaming = () => {
     streamingUser = null;
     streamingAssistant = null;
     assistantNeedsSpace = false;
     activeTurnId = null;
-    voiceThread.hidden = true;
+    const keepWorking = !voiceWorkingRow.hidden;
     voiceThread.replaceChildren();
+    if (keepWorking) voiceThread.append(voiceWorkingRow);
+    syncVoiceThreadVisibility();
   };
 
   const makeStreamingBubble = (
@@ -472,24 +510,23 @@ export function createVoiceBar(
     );
     btn.title = next === "idle" ? "Start voice comms" : "End voice comms";
     btn.setAttribute("aria-label", btn.title);
-    if (label) {
-      statusEl.textContent = label;
-    } else {
-      statusEl.textContent =
-        next === "connecting"
-          ? "Connecting voice…"
-          : next === "listening"
-            ? muted
-              ? "Muted"
-              : "Listening"
-            : next === "speaking"
-              ? "Speaking"
-              : next === "tool"
-                ? "Talking to agent…"
-                : next === "error"
-                  ? "Voice disconnected"
-                  : "";
-    }
+    const resolvedLabel =
+      label ||
+      (next === "connecting"
+        ? "Connecting voice…"
+        : next === "listening"
+          ? muted
+            ? "Muted"
+            : "Listening"
+          : next === "speaking"
+            ? "Speaking"
+            : next === "tool"
+              ? "Working…"
+              : next === "error"
+                ? "Voice disconnected"
+                : "");
+    statusEl.textContent = resolvedLabel;
+    updateVoiceWorking(next === "tool", resolvedLabel);
   };
 
   const setMuted = (next: boolean) => {
