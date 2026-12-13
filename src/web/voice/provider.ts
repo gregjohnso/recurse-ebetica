@@ -5,6 +5,15 @@
 export const VOICE_MODES = ["relay", "live"] as const;
 export type VoiceMode = (typeof VOICE_MODES)[number];
 
+export const VOICE_THINKING_LEVELS = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+] as const;
+export type VoiceThinkingLevel = (typeof VOICE_THINKING_LEVELS)[number];
+export const DEFAULT_LIVE_THINKING_LEVEL: VoiceThinkingLevel = "low";
+
 export interface VoiceProviderCapabilities {
   readonly id: string;
   readonly label: string;
@@ -14,6 +23,8 @@ export interface VoiceProviderCapabilities {
   readonly modes: readonly VoiceMode[];
   readonly inputSampleRate: number;
   readonly outputSampleRate: number;
+  readonly thinkingLevels?: readonly VoiceThinkingLevel[];
+  readonly defaultThinkingLevel?: VoiceThinkingLevel;
 }
 
 export interface VoiceToolDeclaration {
@@ -39,6 +50,7 @@ export interface VoiceConnectOptions {
   mode: VoiceMode;
   systemInstruction: string;
   tools?: readonly VoiceToolDeclaration[];
+  thinkingLevel?: VoiceThinkingLevel;
 }
 
 export type VoiceBackendEvent =
@@ -54,7 +66,7 @@ export type VoiceBackendEvent =
       readonly text: string;
     }
   | { readonly type: "interrupted" }
-  | { readonly type: "turnComplete" }
+  | { readonly type: "turnComplete"; readonly idle?: boolean }
   | { readonly type: "toolCalls"; readonly calls: readonly VoiceToolCall[] }
   | { readonly type: "goAway"; readonly detail: string }
   | {

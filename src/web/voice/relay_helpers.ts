@@ -6,6 +6,13 @@ import type { VoiceToolDeclaration } from "./provider";
 
 export const MAX_SNIPPET_CHARS = 1600;
 export const MAX_SPEAK_CHARS = 1400;
+export const LIVE_CONNECT_MESSAGES = 20;
+export const LIVE_CONNECT_MAX_CHARS = 12_000;
+export const LIVE_SWITCH_MESSAGES = 12;
+export const LIVE_SWITCH_MAX_CHARS = 6_000;
+const LIVE_RECENT_WINDOW = 6;
+const LIVE_RECENT_MSG_CHARS = 1200;
+const LIVE_EARLIER_MSG_CHARS = 450;
 const MIN_STREAM_SENTENCE_CHARS = 20;
 const TRANSCRIPT_FLUSH_SENTENCE_MS = 750;
 const TRANSCRIPT_FLUSH_CLAUSE_MS = 1800;
@@ -13,6 +20,8 @@ const SENTENCE_END_RE = /[.?!]["')\]]*\s*$/;
 const BASH_TOOL_RE = /^(?:bash|shell|exec|terminal)$/i;
 const EDIT_TOOL_RE = /^(?:write|edit|apply_patch|patch|notebook_edit)$/i;
 const READ_TOOL_RE = /^(?:read|grep|find|search|ls|glob)$/i;
+const PROVENANCE_LINE_RE =
+  /^\[recurse-(?:origin|from|from-name|delivery):[^\]]*\]$/i;
 
 export interface VoiceAgentSummary {
   id: string;
@@ -306,23 +315,138 @@ export function buildRelaySystemInstruction(
   ].join("\n");
 }
 
+function stripProvenanceLines(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let start = 0;
+  while (
+    start < lines.length &&
+    (!lines[start]!.trim() || PROVENANCE_LINE_RE.test(lines[start]!.trim()))
+  ) {
+    start++;
+  }
+  let end = lines.length;
+  while (
+    end > start &&
+    (!lines[end - 1]!.trim() || PROVENANCE_LINE_RE.test(lines[end - 1]!.trim()))
+  ) {
+    end--;
+  }
+  return lines.slice(start, end).join("\n");
+}
+
+/**
+ * Format recent conversation turns for Live Mode context, keeping the last 6
+ * turns longer (up to 1,200 chars each) and earlier turns compact (up to 450
+ * chars each), bounded by `maxChars` while preserving the newest turns.
+ */
+export function formatLiveContextMessages(
+  messages: readonly VoiceMessageSnippet[],
+  maxChars: number,
+  maxMessages = LIVE_CONNECT_MESSAGES,
+): string[] {
+  const slice = messages.slice(-maxMessages);
+  const recentCutoff = Math.max(0, slice.length - LIVE_RECENT_WINDOW);
+  const formatted: string[] = [];
+  for (let i = 0; i < slice.length; i++) {
+    const m = slice[i]!;
+    const cleaned = stripProvenanceLines(m.text);
+    const limit =
+      i >= recentCutoff ? LIVE_RECENT_MSG_CHARS : LIVE_EARLIER_MSG_CHARS;
+    const body = trimSnippet(cleaned || m.text, limit);
+    if (!body) continue;
+    formatted.push(`${m.role}: ${body}`);
+  }
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = formatted.length - 1; i >= 0; i--) {
+    const line = formatted[i]!;
+    const extra = kept.length > 0 ? line.length + 1 : line.length;
+    if (used + extra > maxChars) {
+      if (kept.length === 0 && maxChars > 0) {
+        kept.push(trimSnippet(line, maxChars));
+      }
+      break;
+    }
+    kept.push(line);
+    used += extra;
+  }
+  return kept.reverse();
+}
+
+function describeBusyAgents(
+  allAgents: readonly VoiceAgentSummary[] | undefined,
+  activeId?: string | null,
+): string | null {
+  if (!allAgents?.length) return null;
+  const busy = allAgents
+    .filter((a) => a.status === "running" && a.id !== activeId)
+    .slice(0, 8)
+    .map((a) => `"${a.title || a.id}" (id: ${a.id})`);
+  if (!busy.length) return null;
+  return `Other busy agents: ${busy.join(", ")}.`;
+}
+
 export function buildLiveSystemInstruction(
   agent: VoiceAgentSummary | null,
   recent: VoiceMessageSnippet[],
+  allAgents?: readonly VoiceAgentSummary[],
 ): string {
   const name = agent?.title || agent?.id || "the active agent";
-  const contextLines = recent
-    .slice(-4)
-    .map((m) => `${m.role}: ${trimSnippet(m.text, 280)}`);
+  const metaParts = [
+    `Active agent: "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}`,
+    `status: ${agent?.status ?? "idle"}`,
+    ...(agent?.cwd ? [`cwd: ${agent.cwd}`] : []),
+    ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
+  ];
+  const busyLine = describeBusyAgents(allAgents, agent?.id);
+  const contextLines = formatLiveContextMessages(
+    recent,
+    LIVE_CONNECT_MAX_CHARS,
+    LIVE_CONNECT_MESSAGES,
+  );
   return [
     `You are the direct live voice assistant for the Recurse coding agent "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}.`,
+    `${metaParts.join(", ")}.`,
+    ...(busyLine ? [busyLine] : []),
     "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
     "Keep spoken replies brief and conversational — avoid reading raw markdown, code blocks, or long file paths verbatim.",
     "Delegate real coding, file inspection, edits, tests, and shell commands asynchronously using send_to_agent, and briefly confirm you handed it off.",
     "Use read_agent_reply or list_agents when the operator asks what an agent did or which agents exist. Never claim you ran commands or edited files yourself.",
     "When you receive a text message starting with [AGENT_UPDATE], announce the completed result to the operator naturally and concisely.",
     ...(contextLines.length
-      ? ["Recent active-agent context:", ...contextLines]
+      ? [
+          `Recent active-agent context (${contextLines.length} messages):`,
+          ...contextLines,
+        ]
       : []),
+  ].join("\n");
+}
+
+export function buildLiveContextSwitchNote(
+  agent: VoiceAgentSummary | null,
+  cid: string,
+  recent: VoiceMessageSnippet[],
+  allAgents?: readonly VoiceAgentSummary[],
+): string {
+  const title = agent?.title || cid;
+  const metaParts = [
+    `id: ${cid}`,
+    `status: ${agent?.status ?? "idle"}`,
+    ...(agent?.cwd ? [`cwd: ${agent.cwd}`] : []),
+    ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
+  ];
+  const busyLine = describeBusyAgents(allAgents, cid);
+  const contextLines = formatLiveContextMessages(
+    recent,
+    LIVE_SWITCH_MAX_CHARS,
+    LIVE_SWITCH_MESSAGES,
+  );
+  return [
+    `[CONTEXT_SWITCH] Operator switched to agent "${title}" (${metaParts.join(", ")}).`,
+    ...(busyLine ? [busyLine] : []),
+    ...(contextLines.length
+      ? [`Recent messages (${contextLines.length}):`, ...contextLines]
+      : []),
+    "Do not speak until the operator addresses you.",
   ].join("\n");
 }

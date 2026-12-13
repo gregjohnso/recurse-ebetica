@@ -2,7 +2,9 @@
 // and operator-only HTTP/WebSocket route registration.
 
 export {
+  DEFAULT_LIVE_THINKING_LEVEL,
   VOICE_MODES,
+  VOICE_THINKING_LEVELS,
   VoiceConnectError,
   type VoiceBackendConnection,
   type VoiceBackendEvent,
@@ -10,6 +12,7 @@ export {
   type VoiceMode,
   type VoiceProvider,
   type VoiceProviderCapabilities,
+  type VoiceThinkingLevel,
   type VoiceToolCall,
   type VoiceToolDeclaration,
   type VoiceToolResponse,
@@ -22,15 +25,21 @@ export {
 } from "./gemini_live";
 
 export {
+  LIVE_CONNECT_MAX_CHARS,
+  LIVE_CONNECT_MESSAGES,
+  LIVE_SWITCH_MAX_CHARS,
+  LIVE_SWITCH_MESSAGES,
   LIVE_TOOL_DECLARATIONS,
   MAX_SNIPPET_CHARS,
   MAX_SPEAK_CHARS,
+  buildLiveContextSwitchNote,
   buildLiveSystemInstruction,
   buildRelaySystemInstruction,
   classifyLiveActivity,
   describeVoiceActivity,
   extractAssistantText,
   extractCompleteSentences,
+  formatLiveContextMessages,
   isSelfEcho,
   transcriptFlushDelayMs,
   trimSnippet,

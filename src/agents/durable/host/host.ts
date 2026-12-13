@@ -55,7 +55,7 @@ import type { PiImportOptions, PiImportResult } from "../import_pi_session";
 import { runtime, type Runtime } from "./load.ts";
 import { openHarness, openSide, type Opened } from "./open.ts";
 import { CONTEXT_RETENTION_MS } from "./registry.ts";
-import { cancel, send, type SendOptions } from "./send.ts";
+import { cancel, send, writeNote, type SendOptions } from "./send.ts";
 import { requestClear, retireCleared, type ClearState } from "./clear.ts";
 import { forgetFork, retire } from "./delete.ts";
 import { closeAll, closeHarness } from "./close.ts";
@@ -710,6 +710,16 @@ export class DurableHost {
     options: SendOptions = {},
   ): Promise<string | null> {
     return send(this, cid, content, requestId, options);
+  }
+
+  /** Append a passive `recurse.note` turn without starting a run (host/send.ts). */
+  writeNote(
+    cid: string,
+    role: "user" | "assistant",
+    text: string,
+    requestId: string,
+  ): Promise<boolean> {
+    return writeNote(this, cid, role, text, requestId);
   }
 
   /** Run `step` after the conversation's earlier sends and clear requests. */

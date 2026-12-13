@@ -10,18 +10,24 @@ import { authMethod } from "../request";
 import { HttpError, jsonResponse, type Exchange, type Router } from "../router";
 import { createGeminiLiveProvider } from "./gemini_live";
 import {
+  DEFAULT_LIVE_THINKING_LEVEL,
   VOICE_MODES,
+  VOICE_THINKING_LEVELS,
   VoiceConnectError,
   type VoiceBackendConnection,
   type VoiceBackendEvent,
   type VoiceMode,
   type VoiceProvider,
+  type VoiceThinkingLevel,
   type VoiceToolCall,
   type VoiceToolResponse,
 } from "./provider";
 import {
+  LIVE_CONNECT_MESSAGES,
+  LIVE_SWITCH_MESSAGES,
   LIVE_TOOL_DECLARATIONS,
   MAX_SPEAK_CHARS,
+  buildLiveContextSwitchNote,
   buildLiveSystemInstruction,
   buildRelaySystemInstruction,
   extractCompleteSentences,
@@ -48,6 +54,7 @@ export interface VoiceSocketData {
   voice: string;
   mode: VoiceMode;
   provider?: string;
+  thinking?: VoiceThinkingLevel;
 }
 
 export interface VoiceRoutesDeps {
@@ -60,6 +67,11 @@ export interface VoiceRoutesDeps {
   liveState?(cid: string): Promise<VoiceLiveState | null>;
   subscribe?(cid: string, listener: () => void): () => void;
   deliver(cid: string, content: string): Promise<string | null>;
+  recordVoiceTurn?(
+    cid: string,
+    role: "user" | "assistant",
+    text: string,
+  ): Promise<boolean | void>;
   log?(event: string, fields?: Record<string, unknown>): void;
   logFile?: string;
   signal?: AbortSignal;
@@ -75,11 +87,23 @@ interface VoiceSession {
   cid: string;
   voice: string;
   mode: VoiceMode;
+  thinkingLevel: VoiceThinkingLevel;
   ready: boolean;
   closed: boolean;
   speakingAllowed: boolean;
   speakQueue: string[];
   pendingUserTranscript: string;
+  liveUserBuffer: string;
+  liveUserPrevSpokenText: string;
+  liveUserPrevSpokenAt: number;
+  liveUserStartedAt: number;
+  liveAssistantBuffer: string;
+  liveAssistantNeedsSpace: boolean;
+  liveTurnDelegatedToCid: string | null;
+  lastLiveUserKey: string;
+  lastLiveUserAt: number;
+  seenAssistantTexts: Set<string>;
+  persistChain: Promise<void>;
   flushTimer: ReturnType<typeof setTimeout> | null;
   lastSentKey: string;
   lastSentAt: number;
@@ -218,11 +242,100 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.runHasSpoken = false;
   };
 
+  const rememberAssistantText = (session: VoiceSession, text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    session.seenAssistantTexts.add(clean);
+    if (session.seenAssistantTexts.size > 64) {
+      const oldest = session.seenAssistantTexts.values().next().value;
+      if (oldest !== undefined) session.seenAssistantTexts.delete(oldest);
+    }
+  };
+
+  const persistLiveTurn = async (
+    session: VoiceSession,
+    targetCid = session.cid,
+  ): Promise<void> => {
+    const rawUser = session.liveUserBuffer;
+    const rawAssistant = session.liveAssistantBuffer;
+    const delegatedCid = session.liveTurnDelegatedToCid;
+    const prevSpokenText = session.liveUserPrevSpokenText;
+    const prevSpokenAt = session.liveUserPrevSpokenAt;
+    const userStartedAt = session.liveUserStartedAt;
+
+    session.liveUserBuffer = "";
+    session.liveAssistantBuffer = "";
+    session.liveAssistantNeedsSpace = false;
+    session.liveTurnDelegatedToCid = null;
+
+    if (session.mode !== "live" || !targetCid || !deps.recordVoiceTurn) return;
+
+    const userText = rawUser.replace(/\s+/g, " ").trim();
+    const assistantText = rawAssistant.replace(/\s+/g, " ").trim();
+
+    let persistUser: string | null = null;
+    if (userText.length >= 2 && delegatedCid !== targetCid) {
+      const isEcho = isSelfEcho(
+        userText,
+        prevSpokenText,
+        userStartedAt - prevSpokenAt,
+      );
+      const norm = `${targetCid}\n${userText.toLowerCase()}`;
+      const now = Date.now();
+      const dup =
+        session.lastLiveUserKey === norm &&
+        now - session.lastLiveUserAt < DEDUPE_WINDOW_MS;
+      if (!isEcho && !dup) {
+        session.lastLiveUserKey = norm;
+        session.lastLiveUserAt = now;
+        persistUser = userText;
+      }
+    }
+
+    const persistAssistant = assistantText.length >= 2 ? assistantText : null;
+    if (!persistUser && !persistAssistant) return;
+
+    if (persistAssistant) {
+      if (session.cid === targetCid) {
+        session.lastAssistantText = persistAssistant;
+      }
+      rememberAssistantText(session, persistAssistant);
+    }
+
+    const record = deps.recordVoiceTurn;
+    const job = session.persistChain.then(async () => {
+      if (persistUser) {
+        await record(targetCid, "user", persistUser).catch(() => {});
+        recordEvent("voice_turn_recorded", {
+          cid: targetCid,
+          role: "user",
+          chars: persistUser.length,
+        });
+      }
+      if (persistAssistant) {
+        await record(targetCid, "assistant", persistAssistant).catch(() => {});
+        recordEvent("voice_turn_recorded", {
+          cid: targetCid,
+          role: "assistant",
+          chars: persistAssistant.length,
+        });
+      }
+    });
+    session.persistChain = job.catch(() => {});
+    await job;
+  };
+
   const closeSession = (
     session: VoiceSession,
     reason = "session closed",
   ): void => {
     if (session.closed) return;
+    if (
+      session.mode === "live" &&
+      (session.liveUserBuffer || session.liveAssistantBuffer)
+    ) {
+      void persistLiveTurn(session);
+    }
     session.closed = true;
     session.ready = false;
     session.pendingAudio.length = 0;
@@ -408,11 +521,16 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     if (session.closed || session.cid !== cid) return;
     const last = [...msgs].reverse().find((m) => m.role === "assistant");
     const nextText = last?.text ?? "";
-    const textChanged = !!nextText && nextText !== session.lastAssistantText;
+    const trimmedNext = nextText.trim();
+    const textChanged =
+      !!trimmedNext &&
+      nextText !== session.lastAssistantText &&
+      !session.seenAssistantTexts.has(trimmedNext);
 
     if (textChanged) {
       session.lastRepliedAt = repliedAt;
       session.lastAssistantText = nextText;
+      rememberAssistantText(session, nextText);
       if (session.mode === "live") {
         resetStreamState(session);
         const summary = trimSnippet(nextText, MAX_SPEAK_CHARS);
@@ -531,6 +649,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             continue;
           }
           await deps.deliver(targetCid, `${VOICE_MESSAGE_PREFIX}${message}`);
+          if (targetCid === session.cid) {
+            session.liveTurnDelegatedToCid = targetCid;
+          }
           recordEvent("voice_sent", {
             cid: targetCid,
             chars: message.length,
@@ -672,6 +793,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           provider: provider.capabilities.id,
           voice: session.voice,
           mode: session.mode,
+          ...(session.mode === "live"
+            ? { thinking: session.thinkingLevel }
+            : {}),
           agentTitle,
         });
         sendClient(session.ws, {
@@ -679,6 +803,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           state: "ready",
           provider: provider.capabilities.id,
           mode: session.mode,
+          ...(session.mode === "live"
+            ? { thinking: session.thinkingLevel }
+            : {}),
           agentTitle,
         });
         for (const chunk of session.pendingAudio.splice(0)) {
@@ -717,7 +844,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       }
 
       case "interrupted": {
-        if (session.mode === "relay") {
+        if (session.mode === "live") {
+          void persistLiveTurn(session);
+        } else {
           session.speakingAllowed = false;
           session.speakQueue.length = 0;
         }
@@ -732,7 +861,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             role: "user",
             text: ev.text,
           });
-          if (session.mode === "relay") {
+          if (session.mode === "live") {
+            if (!session.liveUserBuffer) {
+              session.liveUserPrevSpokenText = session.lastSpokenText;
+              session.liveUserPrevSpokenAt = session.lastSpokenAt;
+              session.liveUserStartedAt = Date.now();
+            }
+            session.liveUserBuffer += ev.text;
+          } else {
             session.pendingUserTranscript += ev.text;
             // Flush straight to the active agent once the operator pauses speaking
             // — shorter pause after terminal punctuation, longer mid-clause.
@@ -752,6 +888,18 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         // In live mode the backend speaks directly; in relay mode strictly gate
         // output so only active-agent [SPEAK] replies play aloud.
         if (session.mode === "live" || session.speakingAllowed) {
+          if (session.mode === "live") {
+            if (
+              session.liveAssistantNeedsSpace &&
+              session.liveAssistantBuffer &&
+              !/\s$/.test(session.liveAssistantBuffer) &&
+              !/^\s/.test(ev.text)
+            ) {
+              session.liveAssistantBuffer += " ";
+            }
+            session.liveAssistantNeedsSpace = false;
+            session.liveAssistantBuffer += ev.text;
+          }
           session.lastSpokenText = `${session.lastSpokenText} ${ev.text}`.slice(
             -1200,
           );
@@ -779,7 +927,16 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
       case "turnComplete": {
         if (session.mode === "live") {
-          sendClient(session.ws, { type: "turnComplete" });
+          if (ev.idle === false) {
+            session.liveAssistantNeedsSpace = true;
+            sendClient(session.ws, { type: "turnComplete", idle: false });
+          } else {
+            void persistLiveTurn(session).finally(() => {
+              if (!session.closed) {
+                sendClient(session.ws, { type: "turnComplete", idle: true });
+              }
+            });
+          }
         } else if (session.speakingAllowed) {
           session.speakingAllowed = false;
           sendClient(session.ws, { type: "turnComplete" });
@@ -854,10 +1011,12 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     }
     session.providerId = provider.capabilities.id;
 
+    const isLive = session.mode === "live";
+    const recentLimit = isLive ? LIVE_CONNECT_MESSAGES : 4;
     const [agent, recent] = session.cid
       ? await Promise.all([
           deps.getAgent(session.cid).catch(() => null),
-          deps.recentMessages(session.cid, 4).catch(() => []),
+          deps.recentMessages(session.cid, recentLimit).catch(() => []),
         ])
       : [null, []];
     if (session.closed) return;
@@ -867,10 +1026,10 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       .reverse()
       .find((m) => m.role === "assistant");
     session.lastAssistantText = latestAssistant?.text ?? "";
+    rememberAssistantText(session, session.lastAssistantText);
 
-    const isLive = session.mode === "live";
     const systemInstruction = isLive
-      ? buildLiveSystemInstruction(agent, recent)
+      ? buildLiveSystemInstruction(agent, recent, deps.listAgents())
       : buildRelaySystemInstruction(agent);
 
     const queuedEvents: VoiceBackendEvent[] = [];
@@ -882,7 +1041,12 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           voice: session.voice,
           mode: session.mode,
           systemInstruction,
-          ...(isLive ? { tools: LIVE_TOOL_DECLARATIONS } : {}),
+          ...(isLive
+            ? {
+                tools: LIVE_TOOL_DECLARATIONS,
+                thinkingLevel: session.thinkingLevel,
+              }
+            : {}),
         },
         (ev) => {
           if (!attached) {
@@ -941,6 +1105,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         modes: [...p.capabilities.modes],
         inputSampleRate: p.capabilities.inputSampleRate,
         outputSampleRate: p.capabilities.outputSampleRate,
+        ...(p.capabilities.thinkingLevels
+          ? {
+              thinkingLevels: [...p.capabilities.thinkingLevels],
+              defaultThinkingLevel:
+                p.capabilities.defaultThinkingLevel ??
+                DEFAULT_LIVE_THINKING_LEVEL,
+            }
+          : {}),
       })),
     );
     const defaultStatus =
@@ -951,6 +1123,12 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       model: defaultStatus?.model ?? null,
       voices: defaultStatus?.voices ?? [],
       modes: defaultStatus?.modes ?? [...VOICE_MODES],
+      ...(defaultStatus && "thinkingLevels" in defaultStatus
+        ? {
+            thinkingLevels: defaultStatus.thinkingLevels,
+            defaultThinkingLevel: defaultStatus.defaultThinkingLevel,
+          }
+        : {}),
       providers: statuses,
     });
   });
@@ -983,16 +1161,26 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       ? (requestedMode as VoiceMode)
       : defaultMode;
 
-    const data: VoiceSocketData =
-      requestedProvider || (chosen && chosen !== providers[0])
-        ? {
-            kind: "voice",
-            cid,
-            voice,
-            mode,
-            provider: chosen?.capabilities.id,
-          }
-        : { kind: "voice", cid, voice, mode };
+    const requestedThinking =
+      ex.url.searchParams.get("thinking")?.trim().toLowerCase() ?? "";
+    const allowedThinking: readonly VoiceThinkingLevel[] =
+      chosen?.capabilities.thinkingLevels ?? VOICE_THINKING_LEVELS;
+    const thinking: VoiceThinkingLevel | undefined =
+      requestedThinking &&
+      allowedThinking.includes(requestedThinking as VoiceThinkingLevel)
+        ? (requestedThinking as VoiceThinkingLevel)
+        : undefined;
+
+    const data: VoiceSocketData = {
+      kind: "voice",
+      cid,
+      voice,
+      mode,
+      ...(requestedProvider || (chosen && chosen !== providers[0])
+        ? { provider: chosen?.capabilities.id }
+        : {}),
+      ...(thinking ? { thinking } : {}),
+    };
     if (!ex.upgrade(data))
       throw new HttpError(426, "WebSocket upgrade required");
     return new Response(null, { status: 101 });
@@ -1006,6 +1194,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       const initialProvider = ws.data.provider
         ? providerById.get(ws.data.provider)
         : providers[0];
+      const thinkingLevel: VoiceThinkingLevel =
+        ws.data.thinking && VOICE_THINKING_LEVELS.includes(ws.data.thinking)
+          ? ws.data.thinking
+          : (initialProvider?.capabilities.defaultThinkingLevel ??
+            DEFAULT_LIVE_THINKING_LEVEL);
       const session: VoiceSession = {
         ws,
         connection: null,
@@ -1014,11 +1207,23 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         voice:
           ws.data.voice || initialProvider?.capabilities.defaultVoice || "",
         mode,
+        thinkingLevel,
         ready: false,
         closed: false,
         speakingAllowed: mode === "live",
         speakQueue: [],
         pendingUserTranscript: "",
+        liveUserBuffer: "",
+        liveUserPrevSpokenText: "",
+        liveUserPrevSpokenAt: 0,
+        liveUserStartedAt: 0,
+        liveAssistantBuffer: "",
+        liveAssistantNeedsSpace: false,
+        liveTurnDelegatedToCid: null,
+        lastLiveUserKey: "",
+        lastLiveUserAt: 0,
+        seenAssistantTexts: new Set(),
+        persistChain: Promise.resolve(),
         flushTimer: null,
         lastSentKey: "",
         lastSentAt: 0,
@@ -1046,6 +1251,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         cid: session.cid,
         voice: session.voice,
         mode: session.mode,
+        ...(session.mode === "live" ? { thinking: session.thinkingLevel } : {}),
         ...(session.providerId ? { provider: session.providerId } : {}),
       });
       sendClient(ws, { type: "state", state: "connecting" });
@@ -1097,6 +1303,12 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         const prevCid = session.cid;
         const nextCid = msg.cid.trim();
         if (nextCid === prevCid) return;
+        if (
+          session.mode === "live" &&
+          (session.liveUserBuffer || session.liveAssistantBuffer)
+        ) {
+          void persistLiveTurn(session, prevCid);
+        }
         clearFlushTimer(session);
         session.pendingUserTranscript = "";
         session.speakQueue.length = 0;
@@ -1106,6 +1318,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         session.lastWorkingSentAt = 0;
         session.lastRepliedAt = null;
         session.lastAssistantText = "";
+        session.seenAssistantTexts.clear();
         resetStreamState(session);
         session.cid = nextCid;
         recordEvent("voice_switch", { from: prevCid, to: nextCid });
@@ -1114,23 +1327,25 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           sendClient(session.ws, { type: "switched", cid: "", title: "" });
           return;
         }
+        const switchLimit = session.mode === "live" ? LIVE_SWITCH_MESSAGES : 4;
         void Promise.all([
           deps.getAgent(nextCid).catch(() => null),
-          deps.recentMessages(nextCid, 4).catch(() => []),
+          deps.recentMessages(nextCid, switchLimit).catch(() => []),
         ]).then(([info, msgs]) => {
           if (session.closed || session.cid !== nextCid) return;
           const title = info?.title || nextCid;
           session.lastRepliedAt = info?.replied_at ?? null;
           const last = [...msgs].reverse().find((m) => m.role === "assistant");
           session.lastAssistantText = last?.text ?? "";
+          rememberAssistantText(session, session.lastAssistantText);
           sendClient(session.ws, { type: "switched", cid: nextCid, title });
           if (session.mode === "live" && session.ready) {
-            const recentSummary = msgs
-              .slice(-3)
-              .map((m) => `${m.role}: ${trimSnippet(m.text, 200)}`)
-              .filter(Boolean)
-              .join(" | ");
-            const note = `[CONTEXT_SWITCH] Operator switched to agent "${title}" (id: ${nextCid}, status: ${info?.status ?? "idle"}).${recentSummary ? ` Recent messages: ${recentSummary}` : ""} Do not speak until the operator addresses you.`;
+            const note = buildLiveContextSwitchNote(
+              info,
+              nextCid,
+              msgs,
+              deps.listAgents(),
+            );
             session.connection?.sendText(note);
           }
           void runCheck(session);

@@ -3,12 +3,15 @@
 // toolCall/toolResponse wire translation; keeps the stored API key server-side.
 
 import {
+  DEFAULT_LIVE_THINKING_LEVEL,
   VOICE_MODES,
+  VOICE_THINKING_LEVELS,
   VoiceConnectError,
   type VoiceBackendConnection,
   type VoiceBackendEvent,
   type VoiceConnectOptions,
   type VoiceProvider,
+  type VoiceThinkingLevel,
   type VoiceToolCall,
   type VoiceToolResponse,
 } from "./provider";
@@ -59,6 +62,8 @@ export function createGeminiLiveProvider(
       modes: VOICE_MODES,
       inputSampleRate: INPUT_SAMPLE_RATE,
       outputSampleRate: OUTPUT_SAMPLE_RATE,
+      thinkingLevels: VOICE_THINKING_LEVELS,
+      defaultThinkingLevel: DEFAULT_LIVE_THINKING_LEVEL,
     },
 
     async isAvailable(): Promise<boolean> {
@@ -82,6 +87,7 @@ export function createGeminiLiveProvider(
         `${upstreamBase}?key=${encodeURIComponent(key)}`,
       );
       let closed = false;
+      let interactionInProgress = false;
 
       const sendJson = (payload: unknown): void => {
         if (closed || upstream.readyState !== WebSocket.OPEN) return;
@@ -95,6 +101,10 @@ export function createGeminiLiveProvider(
           upstream.close(1000, "client closed");
           return;
         }
+        const isLive = connectOpts.mode === "live";
+        const thinkingLevel: VoiceThinkingLevel =
+          connectOpts.thinkingLevel ?? DEFAULT_LIVE_THINKING_LEVEL;
+        const nonBlockingTools = isLive && thinkingLevel !== "minimal";
         const toolsPayload =
           connectOpts.tools && connectOpts.tools.length > 0
             ? {
@@ -104,6 +114,7 @@ export function createGeminiLiveProvider(
                       name: tool.name,
                       description: tool.description,
                       parameters: tool.parameters,
+                      ...(nonBlockingTools ? { behavior: "NON_BLOCKING" } : {}),
                     })),
                   },
                 ],
@@ -120,6 +131,13 @@ export function createGeminiLiveProvider(
                   prebuiltVoiceConfig: { voiceName: connectOpts.voice },
                 },
               },
+              ...(isLive
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel: thinkingLevel.toUpperCase(),
+                    },
+                  }
+                : {}),
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
@@ -190,6 +208,7 @@ export function createGeminiLiveProvider(
           | {
               interrupted?: boolean;
               turnComplete?: boolean;
+              interactionStatus?: string;
               inputTranscription?: { text?: string };
               outputTranscription?: { text?: string };
               modelTurn?: {
@@ -202,6 +221,7 @@ export function createGeminiLiveProvider(
         if (!sc) return;
 
         if (sc.interrupted) {
+          interactionInProgress = false;
           onEvent({ type: "interrupted" });
         }
 
@@ -234,8 +254,16 @@ export function createGeminiLiveProvider(
           }
         }
 
+        if (sc.interactionStatus === "IN_PROGRESS") {
+          interactionInProgress = true;
+        }
         if (sc.turnComplete) {
-          onEvent({ type: "turnComplete" });
+          const idle = sc.interactionStatus !== "IN_PROGRESS";
+          if (idle) interactionInProgress = false;
+          onEvent({ type: "turnComplete", idle });
+        } else if (interactionInProgress && sc.interactionStatus === "IDLE") {
+          interactionInProgress = false;
+          onEvent({ type: "turnComplete", idle: true });
         }
       });
 

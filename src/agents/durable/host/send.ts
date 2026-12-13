@@ -10,6 +10,7 @@ import type {
   Harness,
 } from "@earendil-works/pi-durable";
 import type { DurableHost } from "./host.ts";
+import { stampMessage } from "../../runtime";
 import { splitPiUserText } from "../../view";
 import { modelRef, requireModel } from "../model_selection";
 import { WARNING } from "../../../observability/runtime_logging";
@@ -231,5 +232,69 @@ export function cancel(
       (await harness.abortSubmission(record.id, context, conversation.id)) ===
       "aborted"
     );
+  });
+}
+
+/**
+ * Append a passive `recurse.note` entry (user or assistant) without starting
+ * a coding-agent run. User notes carry operator provenance; assistant notes
+ * use a valid zero-usage AssistantMessage so view projection and later turns
+ * handle them cleanly.
+ */
+export async function writeNote(
+  host: DurableHost,
+  cid: string,
+  role: "user" | "assistant",
+  text: string,
+  requestId: string,
+): Promise<boolean> {
+  if (host.deleting(cid) || host.closing) return false;
+  return host.serial(cid, async () => {
+    if (host.deleting(cid) || host.closing || host.clears.has(cid))
+      return false;
+    const { conversation } = await host.open(cid);
+    const now = Date.now();
+    const message =
+      role === "user"
+        ? {
+            role: "user" as const,
+            content: stampMessage({ content: text, origin: "operator" }, cid),
+            timestamp: now,
+          }
+        : {
+            role: "assistant" as const,
+            content: [{ type: "text" as const, text }],
+            api: "google-generative-ai" as const,
+            provider: "google" as const,
+            model: "gemini-4-live",
+            usage: {
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 0,
+              cost: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                total: 0,
+              },
+            },
+            stopReason: "stop" as const,
+            timestamp: now,
+          };
+    await conversation.submit(
+      {
+        type: "write",
+        requestId,
+        entry: {
+          kind: "recurse.note",
+          model: [message],
+        },
+      },
+      context,
+    );
+    return true;
   });
 }

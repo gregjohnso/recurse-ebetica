@@ -792,6 +792,15 @@ export async function buildApp(options: AppOptions): Promise<App> {
       delivery.requestRun(cid);
       return id;
     },
+    recordVoiceTurn: async (cid, role, text) => {
+      requireActionReady();
+      const conv = conversations.load(cid, { withPending: false });
+      if (!conv || !durable.owns(conv)) return false;
+      const requestId = `voice:${role}:${Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
+      const ok = await durable.writeNote(cid, role, text, requestId);
+      if (ok) durable.viewChanged(cid);
+      return ok;
+    },
     log: (event, fields) =>
       logEvent(web, event === "voice_upstream_error" ? WARNING : INFO, event, {
         fields,

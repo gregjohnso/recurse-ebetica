@@ -5,8 +5,11 @@ import { join } from "node:path";
 import { startServer } from "../../src/server";
 import { Router, jsonResponse } from "../../src/web/router";
 import {
+  buildLiveContextSwitchNote,
+  buildLiveSystemInstruction,
   describeVoiceActivity,
   extractCompleteSentences,
+  formatLiveContextMessages,
   registerVoiceRoutes,
   transcriptFlushDelayMs,
   type VoiceBackendConnection,
@@ -15,6 +18,12 @@ import {
   type VoiceMessageSnippet,
   type VoiceProvider,
 } from "../../src/web/voice";
+import {
+  projectionEntries,
+  rowState,
+} from "../../src/agents/durable/durable_rows";
+import { entryRows } from "../../src/agents/view/entry_rows";
+import { stampMessage } from "../../src/agents/runtime";
 
 function makeRouter(hasKey = true) {
   const router = new Router();
@@ -80,6 +89,8 @@ test("voice status requires operator auth and reports availability without expos
   expect(body.available).toBe(true);
   expect(body.model).toBe("gemini-4-live");
   expect(Array.isArray(body.voices)).toBe(true);
+  expect(body.thinkingLevels).toEqual(["minimal", "low", "medium", "high"]);
+  expect(body.defaultThinkingLevel).toBe("low");
   expect(JSON.stringify(body)).not.toContain("test-key");
 
   await expect(
@@ -155,6 +166,52 @@ test("voice websocket enforces operator auth and same-origin and preserves cid",
     cid: "abc123",
     voice: "Aoede",
     mode: "relay",
+  });
+
+  // Valid thinking level propagates; invalid thinking level is ignored (falls back to default).
+  let thinkingData: unknown = null;
+  const exThinking = exchange(
+    "/api/voice/ws?cid=abc123&mode=live&thinking=medium",
+    {
+      operator: true,
+      host: "127.0.0.1:8787",
+      origin: "http://127.0.0.1:8787",
+      upgrade: true,
+    },
+  );
+  exThinking.upgrade = (data: unknown) => {
+    thinkingData = data;
+    return true;
+  };
+  await dispatch(exThinking);
+  expect(thinkingData).toEqual({
+    kind: "voice",
+    cid: "abc123",
+    voice: "Aoede",
+    mode: "live",
+    thinking: "medium",
+  });
+
+  let badThinkingData: unknown = null;
+  const exBadThinking = exchange(
+    "/api/voice/ws?cid=abc123&mode=live&thinking=ultra",
+    {
+      operator: true,
+      host: "127.0.0.1:8787",
+      origin: "http://127.0.0.1:8787",
+      upgrade: true,
+    },
+  );
+  exBadThinking.upgrade = (data: unknown) => {
+    badThinkingData = data;
+    return true;
+  };
+  await dispatch(exBadThinking);
+  expect(badThinkingData).toEqual({
+    kind: "voice",
+    cid: "abc123",
+    voice: "Aoede",
+    mode: "live",
   });
 });
 
@@ -1746,5 +1803,578 @@ test("custom VoiceProvider plugs into /api/voice/status and /api/voice/ws withou
   } finally {
     await voice.close();
     await srv.close();
+  }
+});
+
+test("live mode persists chronological turns via recordVoiceTurn without triggering deliver or re-announcing AGENT_UPDATE, and handles IN_PROGRESS thinking", async () => {
+  const upstreamReceived: Array<Record<string, unknown>> = [];
+  let upstreamSocket: { send(data: string): void } | null = null;
+
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      open(ws) {
+        upstreamSocket = ws;
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        upstreamReceived.push(msg);
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+        }
+      },
+    },
+  });
+
+  const subscribers = new Set<() => void>();
+  const notifyView = () => {
+    for (const fn of subscribers) fn();
+  };
+  const delivered: Array<{ cid: string; content: string }> = [];
+  const recorded: Array<{
+    cid: string;
+    role: "user" | "assistant";
+    text: string;
+  }> = [];
+  const messages: VoiceMessageSnippet[] = [
+    { role: "assistant", text: "Initial repo summary." },
+  ];
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 60,
+    livePollIntervalMs: 30,
+    listAgents: () => [
+      {
+        id: "agent-1",
+        title: "recurse",
+        status: "idle",
+        queued: 0,
+        replied_at: 1000,
+        cwd: "/repo/app",
+      },
+    ],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "recurse",
+      status: "idle",
+      queued: 0,
+      replied_at: 1000,
+      cwd: "/repo/app",
+    }),
+    subscribe: (_cid, listener) => {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+    recentMessages: async () => [...messages],
+    deliver: async (cid, content) => {
+      delivered.push({ cid, content });
+      messages.push({ role: "user", text: content });
+      notifyView();
+      return "deliv-1";
+    },
+    recordVoiceTurn: async (cid, role, text) => {
+      recorded.push({ cid, role, text });
+      messages.push({ role, text });
+      notifyView();
+      return true;
+    },
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&mode=live`,
+    );
+    ws.onmessage = (ev) =>
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    const waitFor = (pred: () => boolean, timeoutMs = 2000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(
+                `Timed out; recorded=${JSON.stringify(recorded)} events=${JSON.stringify(received)}`,
+              ),
+            );
+          setTimeout(check, 15);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some(
+        (m) =>
+          m.type === "state" &&
+          m.state === "ready" &&
+          m.mode === "live" &&
+          m.thinking === "low",
+      ),
+    );
+
+    // Verify default Live setup sends thinkingLevel: LOW + NON_BLOCKING tools.
+    const setupMsg = upstreamReceived.find((m) => "setup" in m)?.setup as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+      tools?: Array<{
+        functionDeclarations?: Array<{ name?: string; behavior?: string }>;
+      }>;
+    };
+    expect(setupMsg?.generationConfig?.thinkingConfig).toEqual({
+      thinkingLevel: "LOW",
+    });
+    expect(
+      setupMsg?.tools?.[0]?.functionDeclarations?.map((d) => d.behavior),
+    ).toEqual(["NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING"]);
+
+    // 1. Multi-segment Live turn with IN_PROGRESS tool call -> persists ONCE on IDLE,
+    // never triggers deliver, and never loops back as [AGENT_UPDATE].
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "Which agents are running?" },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "Let me check." },
+          turnComplete: true,
+          interactionStatus: "IN_PROGRESS",
+        },
+      }),
+    );
+    await waitFor(() =>
+      received.some((m) => m.type === "turnComplete" && m.idle === false),
+    );
+    // Must NOT persist prematurely while IN_PROGRESS!
+    expect(recorded).toEqual([]);
+
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "Everything is idle right now." },
+          turnComplete: true,
+          interactionStatus: "IDLE",
+        },
+      }),
+    );
+    await waitFor(() =>
+      received.some((m) => m.type === "turnComplete" && m.idle === true),
+    );
+    expect(delivered).toEqual([]);
+    expect(recorded).toEqual([
+      { cid: "agent-1", role: "user", text: "Which agents are running?" },
+      {
+        cid: "agent-1",
+        role: "assistant",
+        text: "Let me check. Everything is idle right now.",
+      },
+    ]);
+
+    // Give watcher polls time to run — Live's own persisted reply must NOT trigger [AGENT_UPDATE]!
+    await new Promise((r) => setTimeout(r, 140));
+    expect(
+      upstreamReceived.some((m) =>
+        String(
+          (m.realtimeInput as { text?: string } | undefined)?.text ?? "",
+        ).includes("[AGENT_UPDATE]"),
+      ),
+    ).toBe(false);
+
+    // 2. When Live delegates via send_to_agent to the active agent, user text is NOT persisted twice!
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "Run the unit tests." },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "Sent that to the agent." },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [
+            {
+              id: "call-1",
+              name: "send_to_agent",
+              args: { message: "Run the unit tests." },
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(() => delivered.length === 1);
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          turnComplete: true,
+          interactionStatus: "IDLE",
+        },
+      }),
+    );
+    await waitFor(() => recorded.length === 3);
+    expect(recorded[2]).toEqual({
+      cid: "agent-1",
+      role: "assistant",
+      text: "Sent that to the agent.",
+    });
+
+    // 3. Acoustic self-echo matching what Live just spoke is NOT persisted as a user turn.
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "Sent that to the agent" },
+          turnComplete: true,
+          interactionStatus: "IDLE",
+        },
+      }),
+    );
+    await waitFor(
+      () =>
+        received.filter((m) => m.type === "turnComplete" && m.idle === true)
+          .length >= 3,
+    );
+    expect(recorded.length).toBe(3);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});
+
+test("recurse.note voice turns project chronologically as operator user and assistant rows", () => {
+  const userEntry = {
+    id: 10 as never,
+    conversationId: 1 as never,
+    kind: "recurse.note",
+    model: [
+      {
+        role: "user" as const,
+        content: stampMessage(
+          { content: "Summarize the diff.", origin: "operator" },
+          "agent-1",
+        ),
+        timestamp: 1700000000000,
+      },
+    ],
+  };
+  const assistantEntry = {
+    id: 11 as never,
+    conversationId: 1 as never,
+    kind: "recurse.note",
+    model: [
+      {
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text: "Two files changed." }],
+        api: "google-generative-ai" as const,
+        provider: "google" as const,
+        model: "gemini-4-live",
+        usage: {
+          input: 0,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop" as const,
+        timestamp: 1700000001000,
+      },
+    ],
+  };
+  const projected = projectionEntries([userEntry, assistantEntry], rowState());
+  expect(projected.length).toBe(2);
+  const userBlocks = entryRows(projected[0]!.id, projected[0]!).rows;
+  const assistantBlocks = entryRows(projected[1]!.id, projected[1]!).rows;
+  expect(userBlocks).toHaveLength(1);
+  expect(userBlocks[0]!.kind).toBe("text");
+  expect(userBlocks[0]!.role).toBe("user");
+  expect(userBlocks[0]!.origin).toBe("operator");
+  expect(userBlocks[0]!.text).toContain("Summarize the diff.");
+  expect(assistantBlocks).toHaveLength(1);
+  expect(assistantBlocks[0]!.kind).toBe("text");
+  expect(assistantBlocks[0]!.role).toBe("assistant");
+  expect(assistantBlocks[0]!.origin).toBe("assistant");
+  expect(assistantBlocks[0]!.text).toBe("Two files changed.");
+});
+
+test("live mode seeds 20 rich context messages on connect, 12 on switch, and propagates thinking levels to Gemini Live", async () => {
+  // Pure helper budget checks: 20 normal messages all fit; 24 huge 1,500-char messages
+  // cap total <= 12,000 chars while keeping last 6 up to 1,200 chars and earlier <= 450 chars.
+  const mediumMsgs: VoiceMessageSnippet[] = Array.from(
+    { length: 24 },
+    (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      text: `turn-${i + 1} summary text`,
+    }),
+  );
+  const formattedMedium = formatLiveContextMessages(mediumMsgs, 12_000, 20);
+  expect(formattedMedium.length).toBe(20);
+  expect(formattedMedium[0]).toContain("turn-5 ");
+  expect(formattedMedium.at(-1)).toContain("turn-24 ");
+
+  const longMsgs: VoiceMessageSnippet[] = Array.from(
+    { length: 24 },
+    (_, i) => ({
+      role: i % 2 === 0 ? "user" : "assistant",
+      text: `turn-${i + 1} ` + "x".repeat(1500),
+    }),
+  );
+  const formattedConnect = formatLiveContextMessages(longMsgs, 12_000, 20);
+  expect(formattedConnect.length).toBeGreaterThanOrEqual(15);
+  expect(formattedConnect.length).toBeLessThanOrEqual(20);
+  expect(formattedConnect[0]!.length).toBeLessThanOrEqual(465);
+  expect(formattedConnect.at(-1)).toContain("turn-24 ");
+  expect(formattedConnect.at(-1)!.length).toBeGreaterThan(1000);
+  expect(formattedConnect.at(-1)!.length).toBeLessThanOrEqual(1220);
+  expect(formattedConnect.join("\n").length).toBeLessThanOrEqual(12_000);
+
+  const instruction = buildLiveSystemInstruction(
+    {
+      id: "agent-1",
+      title: "Alpha",
+      status: "idle",
+      queued: 0,
+      replied_at: 1000,
+      cwd: "/workspace/alpha",
+    },
+    mediumMsgs,
+    [
+      {
+        id: "agent-1",
+        title: "Alpha",
+        status: "idle",
+        queued: 0,
+        replied_at: 1000,
+        cwd: "/workspace/alpha",
+      },
+      {
+        id: "agent-busy",
+        title: "Deployer",
+        status: "running",
+        queued: 0,
+        replied_at: 1000,
+        cwd: "/workspace/deploy",
+      },
+    ],
+  );
+  expect(instruction).toContain("/workspace/alpha");
+  expect(instruction).toContain("Deployer");
+  expect(instruction).toContain("(20 messages)");
+
+  const switchNote = buildLiveContextSwitchNote(
+    {
+      id: "agent-2",
+      title: "Beta",
+      status: "running",
+      queued: 0,
+      replied_at: 2000,
+      cwd: "/workspace/beta",
+      activity: "editing code",
+    },
+    "agent-2",
+    longMsgs,
+  );
+  expect(switchNote).toContain("[CONTEXT_SWITCH]");
+  expect(switchNote).toContain("/workspace/beta");
+  expect(switchNote).toContain("editing code");
+  expect(switchNote.length).toBeLessThanOrEqual(6_400);
+
+  // Live WebSocket checks: connect fetches 20, switch fetches 12, thinking=medium & thinking=minimal propagate.
+  const upstreamSetups: Array<Record<string, unknown>> = [];
+  const upstreamTexts: string[] = [];
+  const recentLimits: Array<{ cid: string; limit: number }> = [];
+
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg.setup) {
+          upstreamSetups.push(msg.setup as Record<string, unknown>);
+          ws.send(JSON.stringify({ setupComplete: {} }));
+        }
+        const text = (msg.realtimeInput as { text?: string } | undefined)?.text;
+        if (typeof text === "string") upstreamTexts.push(text);
+      },
+    },
+  });
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 5000,
+    listAgents: () => [
+      {
+        id: "agent-1",
+        title: "Alpha",
+        status: "idle",
+        queued: 0,
+        replied_at: 1000,
+        cwd: "/repo/a",
+      },
+      {
+        id: "agent-2",
+        title: "Beta",
+        status: "idle",
+        queued: 0,
+        replied_at: 2000,
+        cwd: "/repo/b",
+      },
+    ],
+    getAgent: async (cid) => ({
+      id: cid,
+      title: cid === "agent-1" ? "Alpha" : "Beta",
+      status: "idle",
+      queued: 0,
+      replied_at: 1000,
+      cwd: cid === "agent-1" ? "/repo/a" : "/repo/b",
+    }),
+    recentMessages: async (cid, limit) => {
+      recentLimits.push({ cid, limit });
+      return Array.from({ length: limit }, (_, i) => ({
+        role: i % 2 === 0 ? "user" : "assistant",
+        text: `${cid} message ${i + 1}`,
+      }));
+    },
+    deliver: async () => "ok",
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const openAndWaitReady = async (qs: string) => {
+      const received: Array<Record<string, unknown>> = [];
+      const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/api/voice/ws?${qs}`);
+      ws.onmessage = (ev) =>
+        received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+      await new Promise<void>((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (received.some((m) => m.type === "state" && m.state === "ready"))
+            return resolve();
+          if (Date.now() - start > 2000)
+            return reject(new Error(`Timed out: ${JSON.stringify(received)}`));
+          setTimeout(check, 15);
+        };
+        check();
+      });
+      return { ws, received };
+    };
+
+    // 1. thinking=medium -> thinkingLevel: MEDIUM + NON_BLOCKING tools + 20 connect messages + 12 switch messages
+    const s1 = await openAndWaitReady("cid=agent-1&mode=live&thinking=medium");
+    expect(recentLimits[0]).toEqual({ cid: "agent-1", limit: 20 });
+    const setupMedium = upstreamSetups[0] as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+      tools?: Array<{
+        functionDeclarations?: Array<{ behavior?: string }>;
+      }>;
+      systemInstruction?: { parts?: Array<{ text?: string }> };
+    };
+    expect(setupMedium.generationConfig?.thinkingConfig).toEqual({
+      thinkingLevel: "MEDIUM",
+    });
+    expect(
+      setupMedium.tools?.[0]?.functionDeclarations?.map((d) => d.behavior),
+    ).toEqual(["NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING"]);
+    expect(setupMedium.systemInstruction?.parts?.[0]?.text).toContain(
+      "agent-1 message 20",
+    );
+
+    s1.ws.send(JSON.stringify({ type: "switch", cid: "agent-2" }));
+    await new Promise<void>((resolve, reject) => {
+      const start = Date.now();
+      const check = () => {
+        if (upstreamTexts.some((t) => t.includes("[CONTEXT_SWITCH]")))
+          return resolve();
+        if (Date.now() - start > 2000) return reject(new Error("no switch"));
+        setTimeout(check, 15);
+      };
+      check();
+    });
+    expect(
+      recentLimits.some((r) => r.cid === "agent-2" && r.limit === 12),
+    ).toBe(true);
+    const swText = upstreamTexts.find((t) => t.includes("[CONTEXT_SWITCH]"))!;
+    expect(swText).toContain("agent-2 message 12");
+    expect(swText).toContain("/repo/b");
+    s1.ws.close(1000, "done");
+
+    // 2. thinking=minimal -> thinkingLevel: MINIMAL and standard (non-NON_BLOCKING) tools
+    const s2 = await openAndWaitReady("cid=agent-1&mode=live&thinking=minimal");
+    const setupMinimal = upstreamSetups[1] as {
+      generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+      tools?: Array<{
+        functionDeclarations?: Array<{ behavior?: string }>;
+      }>;
+    };
+    expect(setupMinimal.generationConfig?.thinkingConfig).toEqual({
+      thinkingLevel: "MINIMAL",
+    });
+    expect(
+      setupMinimal.tools?.[0]?.functionDeclarations?.every(
+        (d) => d.behavior === undefined,
+      ),
+    ).toBe(true);
+    s2.ws.close(1000, "done");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
   }
 });

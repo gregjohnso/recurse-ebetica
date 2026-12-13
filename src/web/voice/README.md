@@ -9,17 +9,21 @@ audio pipeline, agent watcher, sentence streamer, or tool bridge.
 ## Why it is arranged this way
 
 - [provider.ts](provider.ts) defines the thin common contract (`VoiceProvider`,
-  `VoiceBackendConnection`, `VoiceBackendEvent`, and capability metadata) with
-  no Recurse agent or vendor dependencies.
+  `VoiceBackendConnection`, `VoiceBackendEvent`, `VoiceThinkingLevel`, and
+  capability metadata) with no Recurse agent or vendor dependencies.
 - [relay_helpers.ts](relay_helpers.ts) holds pure session helpers: streaming
   sentence extraction, acoustic echo filtering, punctuation-aware flush timing,
-  live activity classification, system instructions, and tool declarations.
+  live activity classification, bounded Live Mode conversation context
+  formatting (20 messages on connect, 12 on switch), system instructions, and
+  tool declarations.
 - [routes.ts](routes.ts) registers the operator-only, same-origin HTTP and
-  WebSocket routes and bridges `VoiceProvider` events to the active coding
-  agent. It never encodes or parses vendor wire frames.
+  WebSocket routes, bridges `VoiceProvider` events to the active coding agent,
+  and persists Live Mode spoken turns as passive chronological `recurse.note`
+  entries via `recordVoiceTurn`. It never encodes or parses vendor wire frames.
 - Adapters such as [gemini_live.ts](gemini_live.ts) isolate each engine's
-  transport, authentication, setup framing, and tool call translation behind
-  `VoiceProvider`.
+  transport, authentication, setup framing (including Live Mode `thinkingConfig`,
+  `NON_BLOCKING` tools, and `interactionStatus`), and tool call translation
+  behind `VoiceProvider`.
 - [index.ts](index.ts) is the thin barrel exported to [../app.ts](../app.ts) and
   [../../../tests/backend/http_voice.test.ts](../../../tests/backend/http_voice.test.ts).
 

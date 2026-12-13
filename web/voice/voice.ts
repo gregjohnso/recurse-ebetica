@@ -2,6 +2,7 @@
 // plays provider PCM responses at their reported sample rate with instant
 // barge-in, and renders a compact status/caption bar above the composer.
 import { $ } from "../dom.js";
+import { refreshConv } from "../conversation/index.js";
 import { DRAFT, embedded, state } from "../state.js";
 import {
   CHECK_ICON,
@@ -16,6 +17,7 @@ const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
 const VOICE_STORAGE_KEY = "recurse.voiceName";
 const MODE_STORAGE_KEY = "recurse.voiceMode";
+const THINKING_STORAGE_KEY = "recurse.voiceThinking";
 const PROVIDER_STORAGE_KEY = "recurse.voiceProvider";
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 1200;
@@ -32,6 +34,14 @@ const VOICE_MODES = [
   { value: "live", label: "Live" },
 ] as const;
 type VoiceMode = (typeof VOICE_MODES)[number]["value"];
+const VOICE_THINKING_LEVELS = [
+  { value: "minimal", label: "Min", title: "Minimal thinking" },
+  { value: "low", label: "Low", title: "Low thinking" },
+  { value: "medium", label: "Med", title: "Medium thinking" },
+  { value: "high", label: "High", title: "High thinking" },
+] as const;
+type VoiceThinkingLevel = (typeof VOICE_THINKING_LEVELS)[number]["value"];
+const DEFAULT_THINKING_LEVEL: VoiceThinkingLevel = "low";
 const DEFAULT_VOICES = [
   "Aoede",
   "Puck",
@@ -228,6 +238,8 @@ interface VoiceProviderStatus {
   voices: string[];
   defaultVoice: string;
   modes: VoiceMode[];
+  thinkingLevels?: VoiceThinkingLevel[];
+  defaultThinkingLevel?: VoiceThinkingLevel;
   inputSampleRate: number;
   outputSampleRate: number;
 }
@@ -274,6 +286,20 @@ export function installVoiceComms(): void {
     const savedMode = localStorage.getItem(MODE_STORAGE_KEY);
     if (savedMode === "relay" || savedMode === "live") selectedMode = savedMode;
   } catch {}
+
+  let selectedThinking: VoiceThinkingLevel = DEFAULT_THINKING_LEVEL;
+  try {
+    const savedThinking = localStorage.getItem(THINKING_STORAGE_KEY);
+    if (
+      savedThinking &&
+      VOICE_THINKING_LEVELS.some((t) => t.value === savedThinking)
+    ) {
+      selectedThinking = savedThinking as VoiceThinkingLevel;
+    }
+  } catch {}
+  let availableThinkingLevels: VoiceThinkingLevel[] = VOICE_THINKING_LEVELS.map(
+    (t) => t.value,
+  );
 
   let selectedVoice = "Aoede";
   try {
@@ -325,6 +351,15 @@ export function installVoiceComms(): void {
   modeSeg.setAttribute("role", "radiogroup");
   modeSeg.setAttribute("aria-label", "Voice mode");
 
+  const thinkingHeading = document.createElement("div");
+  thinkingHeading.className = "voice-menu-heading";
+  thinkingHeading.textContent = "Thinking";
+
+  const thinkingSeg = document.createElement("div");
+  thinkingSeg.className = "voice-mode-seg voice-thinking-seg";
+  thinkingSeg.setAttribute("role", "radiogroup");
+  thinkingSeg.setAttribute("aria-label", "Live thinking level");
+
   const providerHeading = document.createElement("div");
   providerHeading.className = "voice-menu-heading";
   providerHeading.textContent = "Provider";
@@ -347,6 +382,8 @@ export function installVoiceComms(): void {
 
   optionsMenu.append(
     modeSeg,
+    thinkingHeading,
+    thinkingSeg,
     providerHeading,
     providerList,
     voiceHeading,
@@ -390,6 +427,20 @@ export function installVoiceComms(): void {
     if (!availableModes.includes(selectedMode)) {
       selectedMode = availableModes[0]!;
     }
+    availableThinkingLevels =
+      provider.thinkingLevels && provider.thinkingLevels.length > 0
+        ? [...provider.thinkingLevels]
+        : [];
+    if (
+      availableThinkingLevels.length > 0 &&
+      !availableThinkingLevels.includes(selectedThinking)
+    ) {
+      selectedThinking =
+        provider.defaultThinkingLevel &&
+        availableThinkingLevels.includes(provider.defaultThinkingLevel)
+          ? provider.defaultThinkingLevel
+          : availableThinkingLevels[0]!;
+    }
     renderOptionsMenu();
   };
 
@@ -422,6 +473,45 @@ export function installVoiceComms(): void {
         return b;
       }),
     );
+    const visibleThinking = VOICE_THINKING_LEVELS.filter((t) =>
+      availableThinkingLevels.includes(t.value),
+    );
+    const showThinking = selectedMode === "live" && visibleThinking.length > 0;
+    thinkingHeading.hidden = !showThinking;
+    thinkingSeg.hidden = !showThinking;
+    if (showThinking) {
+      thinkingSeg.replaceChildren(
+        ...visibleThinking.map(({ value, label, title }) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "voice-mode-btn";
+          b.setAttribute("role", "radio");
+          b.setAttribute("aria-checked", String(value === selectedThinking));
+          b.title = title;
+          b.setAttribute("aria-label", title);
+          b.textContent = label;
+          b.addEventListener("click", () => {
+            if (selectedThinking === value) {
+              closeOptionsMenu();
+              return;
+            }
+            selectedThinking = value;
+            try {
+              localStorage.setItem(THINKING_STORAGE_KEY, selectedThinking);
+            } catch {}
+            renderOptionsMenu();
+            closeOptionsMenu();
+            if (phase !== "idle" && phase !== "error") {
+              teardown(false);
+              void start();
+            }
+          });
+          return b;
+        }),
+      );
+    } else {
+      thinkingSeg.replaceChildren();
+    }
     const showProviders = availableProviders.length > 1;
     providerHeading.hidden = !showProviders;
     providerList.hidden = !showProviders;
@@ -513,69 +603,39 @@ export function installVoiceComms(): void {
   bar.append(muteBtn, dot, copy, actions);
   shell.prepend(optionsMenu, bar);
 
-  // Per-agent Live Mode transcript panel mounted inside #scroll right after
-  // #messages so spoken user/assistant turns appear right in the chat box
-  // without interfering with Lit's ownership of #messages.
-  interface VoiceTurn {
-    role: "user" | "assistant";
+  // Ephemeral streaming-only Live Mode bubbles mounted in #scroll right after
+  // #messages. Completed turns persist as real chronological entries in
+  // #messages; this container only shows words mid-sentence and clears once
+  // the persisted entries land.
+  interface StreamingBubble {
     text: string;
-    closed: boolean;
-    row?: HTMLElement;
-    textEl?: HTMLElement;
+    row: HTMLElement;
+    textEl: HTMLElement;
   }
-  const MAX_LIVE_TURNS = 40;
-  const liveTurnsByAgent = new Map<string, VoiceTurn[]>();
   const scrollContainer = $("#scroll");
   const voiceThread = document.createElement("div");
   voiceThread.id = "voice-thread";
   voiceThread.hidden = true;
   voiceThread.setAttribute("role", "region");
-  voiceThread.setAttribute("aria-label", "Live voice transcript");
-  const voiceThreadHead = document.createElement("div");
-  voiceThreadHead.className = "voice-thread-head";
-  const voiceThreadTitle = document.createElement("span");
-  voiceThreadTitle.textContent = "Live voice";
-  const voiceThreadActions = document.createElement("div");
-  voiceThreadActions.className = "voice-thread-actions";
-  const voiceThreadToggle = document.createElement("button");
-  voiceThreadToggle.type = "button";
-  voiceThreadToggle.className = "voice-thread-clear";
-  voiceThreadToggle.textContent = "Hide";
-  const voiceThreadClear = document.createElement("button");
-  voiceThreadClear.type = "button";
-  voiceThreadClear.className = "voice-thread-clear";
-  voiceThreadClear.textContent = "Clear";
-  voiceThreadActions.append(voiceThreadToggle, voiceThreadClear);
-  voiceThreadHead.append(voiceThreadTitle, voiceThreadActions);
-  const voiceThreadList = document.createElement("div");
-  voiceThreadList.className = "voice-thread-list";
-  voiceThread.append(voiceThreadHead, voiceThreadList);
+  voiceThread.setAttribute("aria-label", "Live voice streaming turn");
+  voiceThread.setAttribute("aria-live", "polite");
   scrollContainer?.append(voiceThread);
-  let voiceThreadCollapsed = false;
+
+  let streamingUser: StreamingBubble | null = null;
+  let streamingAssistant: StreamingBubble | null = null;
+  let assistantNeedsSpace = false;
+  let streamingTurnGen = 0;
+  let awaitingPersistGen: number | null = null;
+  let clearFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeAgentId = (): string =>
     state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
 
-  const makeLiveTurnRow = (turn: VoiceTurn): HTMLElement => {
-    const row = document.createElement("div");
-    row.className = `msg ${turn.role} voice-live-msg${turn.closed ? "" : " streaming"}`;
-    if (turn.role === "user") {
-      const bubble = document.createElement("div");
-      bubble.className = "bubble";
-      bubble.textContent = turn.text.trim();
-      row.append(bubble);
-      turn.textEl = bubble;
-    } else {
-      const content = document.createElement("div");
-      content.className = "content";
-      const p = document.createElement("p");
-      p.textContent = turn.text.trim();
-      content.append(p);
-      row.append(content);
-      turn.textEl = p;
+  const clearFallback = () => {
+    if (clearFallbackTimer) {
+      clearTimeout(clearFallbackTimer);
+      clearFallbackTimer = null;
     }
-    turn.row = row;
-    return row;
   };
 
   const scrollVoiceIntoView = (force = false) => {
@@ -589,103 +649,122 @@ export function installVoiceComms(): void {
     }
   };
 
-  const renderLiveThread = (autoScroll = false) => {
-    const cid = activeAgentId();
-    const turns = cid ? (liveTurnsByAgent.get(cid) ?? []) : [];
-    if (!turns.length) {
-      voiceThread.hidden = true;
-      voiceThreadList.replaceChildren();
-      return;
-    }
-    voiceThread.hidden = false;
-    voiceThreadTitle.textContent = `Live voice (${turns.length})`;
-    voiceThreadList.hidden = voiceThreadCollapsed;
-    voiceThreadToggle.textContent = voiceThreadCollapsed ? "Show" : "Hide";
-    voiceThreadList.replaceChildren(...turns.map(makeLiveTurnRow));
-    if (autoScroll && !voiceThreadCollapsed) scrollVoiceIntoView(true);
+  const clearStreamingTurn = () => {
+    clearFallback();
+    streamingUser = null;
+    streamingAssistant = null;
+    assistantNeedsSpace = false;
+    awaitingPersistGen = null;
+    voiceThread.hidden = true;
+    voiceThread.replaceChildren();
   };
 
-  const appendLiveTurn = (role: "user" | "assistant", chunk: string) => {
-    if (selectedMode !== "live") return;
-    const cid = boundCid || activeAgentId();
-    if (!cid || !chunk) return;
-    voiceThreadCollapsed = false;
-    let turns = liveTurnsByAgent.get(cid);
-    if (!turns) {
-      turns = [];
-      liveTurnsByAgent.set(cid, turns);
+  const makeStreamingBubble = (
+    role: "user" | "assistant",
+    initial: string,
+  ): StreamingBubble => {
+    const row = document.createElement("div");
+    row.className = `msg ${role} voice-live-msg streaming`;
+    let textEl: HTMLElement;
+    if (role === "user") {
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = initial.trim();
+      row.append(bubble);
+      textEl = bubble;
+    } else {
+      const content = document.createElement("div");
+      content.className = "content";
+      const p = document.createElement("p");
+      p.textContent = initial.trim();
+      content.append(p);
+      row.append(content);
+      textEl = p;
     }
-    const isActiveView = cid === activeAgentId();
-    const last = turns.at(-1);
-    if (last && last.role === role && !last.closed) {
-      last.text = `${last.text}${chunk}`.replace(/\s{2,}/g, " ");
-      if (isActiveView) {
-        if (last.textEl && last.row?.isConnected && !voiceThreadList.hidden) {
-          last.textEl.textContent = last.text.trim();
-          scrollVoiceIntoView();
-        } else {
-          renderLiveThread(true);
-        }
+    return { text: initial, row, textEl };
+  };
+
+  const appendStreamingChunk = (role: "user" | "assistant", chunk: string) => {
+    if (selectedMode !== "live" || !chunk) return;
+    const cid = boundCid || activeAgentId();
+    if (!cid || cid !== activeAgentId()) return;
+    if (awaitingPersistGen !== null) {
+      clearStreamingTurn();
+    }
+    streamingTurnGen++;
+    if (role === "user") {
+      if (streamingUser) {
+        streamingUser.text = `${streamingUser.text}${chunk}`.replace(
+          /\s{2,}/g,
+          " ",
+        );
+        streamingUser.textEl.textContent = streamingUser.text.trim();
+      } else {
+        streamingUser = makeStreamingBubble("user", chunk.trimStart());
+        voiceThread.hidden = false;
+        voiceThread.append(streamingUser.row);
       }
+      scrollVoiceIntoView(true);
       return;
     }
-    if (last && !last.closed) {
-      last.closed = true;
-      last.row?.classList.remove("streaming");
+    if (streamingUser) {
+      streamingUser.row.classList.remove("streaming");
     }
-    const turn: VoiceTurn = {
-      role,
-      text: chunk.trimStart(),
-      closed: false,
-    };
-    turns.push(turn);
-    if (turns.length > MAX_LIVE_TURNS) {
-      turns.splice(0, turns.length - MAX_LIVE_TURNS);
-      if (isActiveView) renderLiveThread(true);
-      return;
-    }
-    if (isActiveView) {
+    if (streamingAssistant) {
+      const sep =
+        assistantNeedsSpace &&
+        streamingAssistant.text &&
+        !/\s$/.test(streamingAssistant.text) &&
+        !/^\s/.test(chunk)
+          ? " "
+          : "";
+      assistantNeedsSpace = false;
+      streamingAssistant.text =
+        `${streamingAssistant.text}${sep}${chunk}`.replace(/\s{2,}/g, " ");
+      streamingAssistant.textEl.textContent = streamingAssistant.text.trim();
+    } else {
+      assistantNeedsSpace = false;
+      streamingAssistant = makeStreamingBubble("assistant", chunk.trimStart());
       voiceThread.hidden = false;
-      voiceThreadTitle.textContent = `Live voice (${turns.length})`;
-      voiceThreadList.hidden = false;
-      voiceThreadToggle.textContent = "Hide";
-      voiceThreadList.append(makeLiveTurnRow(turn));
-      scrollVoiceIntoView(role === "user");
+      voiceThread.append(streamingAssistant.row);
     }
+    scrollVoiceIntoView();
   };
 
-  const sealLiveTurn = (role?: "user" | "assistant") => {
-    const cid = boundCid || activeAgentId();
-    const turns = cid ? liveTurnsByAgent.get(cid) : undefined;
-    const last = turns?.at(-1);
-    if (last && (!role || last.role === role)) {
-      last.closed = true;
-      last.row?.classList.remove("streaming");
+  const finishStreamingTurn = () => {
+    if (selectedMode !== "live") return;
+    const hadBubbles = Boolean(streamingUser || streamingAssistant);
+    if (!hadBubbles) {
+      void refreshConv().catch(() => {});
+      return;
     }
+    streamingUser?.row.classList.remove("streaming");
+    streamingAssistant?.row.classList.remove("streaming");
+    const gen = streamingTurnGen;
+    awaitingPersistGen = gen;
+    clearFallback();
+    clearFallbackTimer = setTimeout(() => {
+      clearFallbackTimer = null;
+      if (streamingTurnGen === gen) clearStreamingTurn();
+    }, 1500);
+    void refreshConv()
+      .catch(() => {})
+      .finally(() => {
+        if (streamingTurnGen === gen) {
+          clearStreamingTurn();
+          scrollVoiceIntoView();
+        }
+      });
   };
 
-  voiceThreadToggle.addEventListener("click", () => {
-    voiceThreadCollapsed = !voiceThreadCollapsed;
-    renderLiveThread(!voiceThreadCollapsed);
-  });
-
-  voiceThreadClear.addEventListener("click", () => {
-    const cid = activeAgentId();
-    if (cid) liveTurnsByAgent.delete(cid);
-    voiceThreadCollapsed = false;
-    renderLiveThread(false);
-  });
-
-  // When a new real message renders into #messages while voice is closed,
-  // collapse #voice-thread so the new message is immediately visible at the
-  // bottom of #scroll instead of pushed above old live banter.
   const messagesContainer = $("#messages");
   if (messagesContainer) {
     new MutationObserver(() => {
-      if (phase === "idle" && !voiceThread.hidden && !voiceThreadCollapsed) {
-        voiceThreadCollapsed = true;
-        voiceThreadList.hidden = true;
-        voiceThreadToggle.textContent = "Show";
+      if (
+        awaitingPersistGen !== null &&
+        awaitingPersistGen === streamingTurnGen
+      ) {
+        clearStreamingTurn();
       }
     }).observe(messagesContainer, { childList: true });
   }
@@ -777,16 +856,6 @@ export function installVoiceComms(): void {
         if (input) {
           input.style.height = "";
           input.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        // Collapse live voice transcript on exit so newly typed messages in
-        // #messages appear right at the bottom without scrolling off-screen.
-        if (!voiceThread.hidden && !voiceThreadCollapsed) {
-          voiceThreadCollapsed = true;
-          voiceThreadList.hidden = true;
-          voiceThreadToggle.textContent = "Show";
-          if (scrollContainer) {
-            scrollContainer.scrollTop = scrollContainer.scrollHeight;
-          }
         }
       }
     }
@@ -966,6 +1035,7 @@ export function installVoiceComms(): void {
     clearAmbientDelay();
     ambientActive = false;
     lastUserSpeechAt = 0;
+    clearStreamingTurn();
     stopPlayback();
     if (ambient) {
       ambient.destroy();
@@ -1088,11 +1158,10 @@ export function installVoiceComms(): void {
   let boundCid = "";
 
   const syncActiveAgent = () => {
-    renderLiveThread(false);
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const cid = activeAgentId();
+    if (cid !== boundCid) clearStreamingTurn();
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (cid === boundCid) return;
-    sealLiveTurn();
     boundCid = cid;
     stopPlayback();
     captionRole = null;
@@ -1112,6 +1181,9 @@ export function installVoiceComms(): void {
     }
     if (selectedVoice) params.set("voice", selectedVoice);
     params.set("mode", selectedMode);
+    if (selectedMode === "live" && selectedThinking) {
+      params.set("thinking", selectedThinking);
+    }
     const qs = params.toString() ? `?${params.toString()}` : "";
     const socket = new WebSocket(
       `${proto}//${location.host}/api/voice/ws${qs}`,
@@ -1186,13 +1258,24 @@ export function installVoiceComms(): void {
           typeof msg.sampleRate === "number" ? msg.sampleRate : undefined;
         playPcmChunk(msg.data, rate);
       } else if (msg.type === "interrupted") {
-        sealLiveTurn("assistant");
+        finishStreamingTurn();
         stopPlayback();
         setPhase("listening");
       } else if (msg.type === "turnComplete") {
-        sealLiveTurn();
-        if (activeSources.size === 0 && phase === "speaking")
+        if (selectedMode === "live") {
+          if (msg.idle === false) {
+            assistantNeedsSpace = true;
+          } else {
+            finishStreamingTurn();
+          }
+        }
+        if (
+          msg.idle !== false &&
+          activeSources.size === 0 &&
+          phase === "speaking"
+        ) {
           setPhase("listening");
+        }
       } else if (
         msg.type === "transcript" &&
         typeof msg.text === "string" &&
@@ -1202,7 +1285,7 @@ export function installVoiceComms(): void {
           lastUserSpeechAt = Date.now();
           fadeOutAmbient();
         }
-        appendLiveTurn(msg.role, msg.text);
+        appendStreamingChunk(msg.role, msg.text);
         if (captionRole !== msg.role) {
           captionRole = msg.role;
           captionText = "";
