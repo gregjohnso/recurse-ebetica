@@ -427,10 +427,9 @@ export function installVoiceComms(): void {
     if (!availableModes.includes(selectedMode)) {
       selectedMode = availableModes[0]!;
     }
-    availableThinkingLevels =
-      provider.thinkingLevels && provider.thinkingLevels.length > 0
-        ? [...provider.thinkingLevels]
-        : [];
+    availableThinkingLevels = Array.isArray(provider.thinkingLevels)
+      ? [...provider.thinkingLevels]
+      : VOICE_THINKING_LEVELS.map((t) => t.value);
     if (
       availableThinkingLevels.length > 0 &&
       !availableThinkingLevels.includes(selectedThinking)
