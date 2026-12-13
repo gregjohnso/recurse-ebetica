@@ -303,6 +303,28 @@ export function isSelfEcho(
   return c.length >= 6 && !!sp && sp.includes(c);
 }
 
+/**
+ * Detect unmistakable long verbatim acoustic self-echo (>=36 normalized chars
+ * appearing verbatim in what the voice assistant just spoke within 15s), used
+ * even when Live generated a reply to its own echo.
+ */
+export function isVerbatimLongEcho(
+  candidate: string,
+  spoken: string,
+  elapsedMs: number,
+): boolean {
+  if (!spoken || elapsedMs > 15_000) return false;
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const c = norm(candidate);
+  const sp = norm(spoken);
+  return c.length >= 36 && !!sp && sp.includes(c);
+}
+
 export function transcriptFlushDelayMs(
   text: string,
   overrideMs?: number,

@@ -22,11 +22,12 @@ const PROVIDER_STORAGE_KEY = "recurse.voiceProvider";
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 1200;
 const USER_SPEECH_AMBIENT_SUPPRESS_MS = 2500;
-const RES_WINDOW_SEC = 0.25;
-const RES_SPEAKER_ACTIVE_RMS = 0.008;
-const RES_BARGE_IN_RATIO = 1.45;
-const RES_BARGE_IN_FLOOR = 0.035;
-const RES_DUCK_GAIN = 0.04;
+const RES_WINDOW_SEC = 0.65;
+const RES_SPEAKER_ACTIVE_RMS = 0.006;
+const RES_BARGE_IN_RATIO = 1.35;
+const RES_BARGE_IN_FLOOR = 0.045;
+const RES_BARGE_IN_FRAMES = 2;
+const RES_DUCK_GAIN = 0.0;
 const BUILDING_ACTIVITY_RE =
   /\b(?:command|build|running|editing|writing|patching)\b/i;
 const VOICE_MODES = [
@@ -779,6 +780,8 @@ export function installVoiceComms(): void {
   let audioCtx: AudioContext | null = null;
   let playBus: GainNode | null = null;
   let mediaDest: MediaStreamAudioDestinationNode | null = null;
+  let loopbackSendPc: RTCPeerConnection | null = null;
+  let loopbackRecvPc: RTCPeerConnection | null = null;
   let audioEl: HTMLAudioElement | null = null;
   let captureNode: AudioNode | null = null;
   let workletPort: MessagePort | null = null;
@@ -791,6 +794,7 @@ export function installVoiceComms(): void {
   let lastUserSpeechAt = 0;
   let nextPlayTime = 0;
   let resGain = 1.0;
+  let bargeInStreak = 0;
   const speakerRmsRing: Array<{
     startSec: number;
     endSec: number;
@@ -957,6 +961,7 @@ export function installVoiceComms(): void {
     fadeOutAmbient();
     speakerRmsRing.length = 0;
     resGain = 1.0;
+    bargeInStreak = 0;
     for (const src of activeSources) {
       try {
         src.stop();
@@ -1007,6 +1012,18 @@ export function installVoiceComms(): void {
   };
 
   const releaseAudioElement = () => {
+    if (loopbackSendPc) {
+      try {
+        loopbackSendPc.close();
+      } catch {}
+      loopbackSendPc = null;
+    }
+    if (loopbackRecvPc) {
+      try {
+        loopbackRecvPc.close();
+      } catch {}
+      loopbackRecvPc = null;
+    }
     if (audioEl) {
       try {
         audioEl.pause();
@@ -1016,6 +1033,81 @@ export function installVoiceComms(): void {
       audioEl = null;
     }
     mediaDest = null;
+  };
+
+  // Route Web Audio playback through a local loopback RTCPeerConnection into
+  // the <audio> sink so Chromium's WebRTC AEC3 (crbug.com/687574) and WebKit's
+  // VPIO receive the exact playback reference signal for hardware echo
+  // cancellation. Falls back to the direct MediaStream if loopback fails.
+  const attachLoopbackAec = async (
+    el: HTMLAudioElement,
+    destStream: MediaStream,
+  ): Promise<void> => {
+    if (typeof RTCPeerConnection !== "function") return;
+    const track = destStream.getAudioTracks()[0];
+    if (!track) return;
+    let pc1: RTCPeerConnection | null = null;
+    let pc2: RTCPeerConnection | null = null;
+    try {
+      pc1 = new RTCPeerConnection();
+      pc2 = new RTCPeerConnection();
+      loopbackSendPc = pc1;
+      loopbackRecvPc = pc2;
+      pc1.onicecandidate = (e) => {
+        if (e.candidate && pc2 && pc2.signalingState !== "closed") {
+          void pc2.addIceCandidate(e.candidate).catch(() => {});
+        }
+      };
+      pc2.onicecandidate = (e) => {
+        if (e.candidate && pc1 && pc1.signalingState !== "closed") {
+          void pc1.addIceCandidate(e.candidate).catch(() => {});
+        }
+      };
+      const remoteStream = new Promise<MediaStream>((resolve) => {
+        pc2!.ontrack = (ev) => {
+          const s = ev.streams[0] ?? new MediaStream([ev.track]);
+          resolve(s);
+        };
+      });
+      pc1.addTrack(track, destStream);
+      const offer = await pc1.createOffer();
+      if (audioEl !== el || userClosing) {
+        pc1.close();
+        pc2.close();
+        return;
+      }
+      await pc1.setLocalDescription(offer);
+      await pc2.setRemoteDescription(offer);
+      const answer = await pc2.createAnswer();
+      await pc2.setLocalDescription(answer);
+      await pc1.setRemoteDescription(answer);
+      const streamOut = await Promise.race([
+        remoteStream,
+        new Promise<null>((r) => setTimeout(() => r(null), 1500)),
+      ]);
+      if (!streamOut || audioEl !== el || userClosing) {
+        if (loopbackSendPc === pc1) loopbackSendPc = null;
+        if (loopbackRecvPc === pc2) loopbackRecvPc = null;
+        pc1.close();
+        pc2.close();
+        return;
+      }
+      el.srcObject = streamOut;
+      await el.play().catch(() => {});
+    } catch {
+      if (pc1) {
+        try {
+          pc1.close();
+        } catch {}
+        if (loopbackSendPc === pc1) loopbackSendPc = null;
+      }
+      if (pc2) {
+        try {
+          pc2.close();
+        } catch {}
+        if (loopbackRecvPc === pc2) loopbackRecvPc = null;
+      }
+    }
   };
 
   const fallbackToDirectDestination = () => {
@@ -1119,16 +1211,23 @@ export function installVoiceComms(): void {
     }
     const micRms = Math.sqrt(sumSq / Math.max(1, pcm16f.length));
     const now = audioCtx.currentTime;
-    const refRms = peakSpeakerRms(now - RES_WINDOW_SEC, now + 0.03);
+    const refRms = peakSpeakerRms(now - RES_WINDOW_SEC, now + 0.05);
+    const speakerPlaying =
+      refRms >= RES_SPEAKER_ACTIVE_RMS ||
+      (activeSources.size > 0 && now <= nextPlayTime + RES_WINDOW_SEC);
     let targetGain = 1.0;
-    if (refRms >= RES_SPEAKER_ACTIVE_RMS) {
+    if (speakerPlaying) {
       const strongNearEnd =
         micRms > refRms * RES_BARGE_IN_RATIO + RES_BARGE_IN_FLOOR;
-      targetGain = strongNearEnd ? 1.0 : RES_DUCK_GAIN;
+      bargeInStreak = strongNearEnd ? bargeInStreak + 1 : 0;
+      targetGain = bargeInStreak >= RES_BARGE_IN_FRAMES ? 1.0 : RES_DUCK_GAIN;
+    } else {
+      bargeInStreak = 0;
     }
     const prevGain = resGain;
-    const alpha = targetGain > prevGain ? 0.65 : 0.35;
+    const alpha = targetGain > prevGain ? 0.65 : 0.85;
     resGain = prevGain + (targetGain - prevGain) * alpha;
+    if (targetGain === 0 && resGain < 0.01) resGain = 0;
     const pcm = float32ToInt16WithRamp(pcm16f, prevGain, resGain);
     ws.send(pcm.buffer);
   };
@@ -1360,6 +1459,7 @@ export function installVoiceComms(): void {
         void el.play().catch(() => {
           if (audioEl === el) fallbackToDirectDestination();
         });
+        void attachLoopbackAec(el, mediaDest.stream);
       } else {
         playBus.connect(audioCtx.destination);
       }

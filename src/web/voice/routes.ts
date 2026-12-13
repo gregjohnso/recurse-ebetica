@@ -35,6 +35,7 @@ import {
   extractCompleteSentences,
   isSelfEcho,
   isShortAgentUpdate,
+  isVerbatimLongEcho,
   transcriptFlushDelayMs,
   trimSnippet,
   type VoiceAgentSummary,
@@ -271,16 +272,20 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
     let persistUser: string | null = null;
     if (userText.length >= 2) {
-      // Only check echo when Live did NOT reply to this utterance and we are
-      // not explicitly flushing a spoken command ahead of send_to_agent.
+      const elapsedSinceSpoken = Date.now() - session.lastSpokenAt;
+      // Suppress short echo when Live did not reply, and always suppress
+      // unmistakable long (>=36 char) verbatim self-echoes even if Live
+      // responded to itself. Never drop explicit spoken commands ahead of
+      // send_to_agent.
       const isEcho =
         !skipEcho &&
-        !assistantText &&
-        isSelfEcho(
+        (isVerbatimLongEcho(
           userText,
           session.lastSpokenText,
-          Date.now() - session.lastSpokenAt,
-        );
+          elapsedSinceSpoken,
+        ) ||
+          (!assistantText &&
+            isSelfEcho(userText, session.lastSpokenText, elapsedSinceSpoken)));
       const norm = `${targetCid}\n${userText.toLowerCase()}`;
       const now = Date.now();
       const dup =
@@ -298,6 +303,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
     if (persistAssistant) {
       rememberAssistantText(session, persistAssistant);
+      session.lastSpokenText =
+        `${session.lastSpokenText} ${persistAssistant}`.slice(-1200);
+      session.lastSpokenAt = Date.now();
     }
 
     const record = deps.recordVoiceTurn;
@@ -909,7 +917,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             session.liveAssistantNeedsSpace = false;
             session.liveAssistantBuffer += ev.text;
           }
-          session.lastSpokenText = `${session.lastSpokenText} ${ev.text}`.slice(
+          session.lastSpokenText = (session.lastSpokenText + ev.text).slice(
             -1200,
           );
           session.lastSpokenAt = Date.now();
