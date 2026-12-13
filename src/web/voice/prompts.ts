@@ -7,16 +7,18 @@ import type { VoiceToolDeclaration } from "./provider";
 export const MAX_SNIPPET_CHARS = 1600;
 export const MAX_SPEAK_CHARS = 1400;
 export const VOICE_WORK_PREFIX = "[voice-work] ";
-export const LIVE_CONNECT_MESSAGES = 20;
-export const LIVE_CONNECT_MAX_CHARS = 12_000;
-export const LIVE_SWITCH_MESSAGES = 12;
-export const LIVE_SWITCH_MAX_CHARS = 6_000;
+export const LIVE_CONNECT_MESSAGES = 40;
+export const LIVE_CONNECT_MAX_CHARS = 32_000;
+export const LIVE_SWITCH_MESSAGES = 20;
+export const LIVE_SWITCH_MAX_CHARS = 14_000;
+export const LIVE_INSTRUCTIONS_MAX_CHARS = 10_000;
+export const LIVE_MEMORIES_MAX_CHARS = 6_000;
 
 const SHORT_UPDATE_MAX_CHARS = 220;
 const SHORT_UPDATE_MAX_SENTENCES = 2;
-const LIVE_RECENT_WINDOW = 6;
-const LIVE_RECENT_MSG_CHARS = 1200;
-const LIVE_EARLIER_MSG_CHARS = 450;
+const LIVE_RECENT_WINDOW = 10;
+const LIVE_RECENT_MSG_CHARS = 2400;
+const LIVE_EARLIER_MSG_CHARS = 700;
 const BASH_TOOL_RE = /^(?:bash|shell|exec|terminal)$/i;
 const EDIT_TOOL_RE = /^(?:write|edit|apply_patch|patch|notebook_edit)$/i;
 const READ_TOOL_RE = /^(?:read|grep|find|search|ls|glob)$/i;
@@ -45,6 +47,11 @@ export interface VoiceLiveState {
   toolRunning?: boolean;
   activity?: string | null;
   replied_at?: number | null;
+}
+
+export interface VoiceWorkspaceContext {
+  instructions?: string;
+  memories?: string;
 }
 
 export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
@@ -263,10 +270,17 @@ function describeBusyAgents(
   return `Other busy agents: ${busy.join(", ")}.`;
 }
 
+function trimBlock(text: string | undefined, maxChars: number): string {
+  const clean = (text ?? "").trim();
+  if (!clean) return "";
+  return clean.length > maxChars ? `${clean.slice(0, maxChars - 1)}…` : clean;
+}
+
 export function buildLiveSystemInstruction(
   agent: VoiceAgentSummary | null,
   recent: VoiceMessageSnippet[],
   allAgents?: readonly VoiceAgentSummary[],
+  workspaceContext?: VoiceWorkspaceContext | null,
 ): string {
   const name = agent?.title || agent?.id || "this workspace";
   const metaParts = [
@@ -276,6 +290,14 @@ export function buildLiveSystemInstruction(
     ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
   ];
   const busyLine = describeBusyAgents(allAgents, agent?.id);
+  const instructionsBlock = trimBlock(
+    workspaceContext?.instructions,
+    LIVE_INSTRUCTIONS_MAX_CHARS,
+  );
+  const memoriesBlock = trimBlock(
+    workspaceContext?.memories,
+    LIVE_MEMORIES_MAX_CHARS,
+  );
   const contextLines = formatLiveContextMessages(
     recent,
     LIVE_CONNECT_MAX_CHARS,
@@ -286,13 +308,19 @@ export function buildLiveSystemInstruction(
     `${metaParts.join(", ")}.`,
     ...(busyLine ? [busyLine] : []),
     "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
-    'Talk like a sharp engineering teammate, NOT customer support. Default to 1-2 short, direct sentences. NEVER say "I hear your frustration", "I understand your frustration", "I apologize", "I will ensure our communication remains clear", or filler pleasantries.',
+    'Talk like a sharp engineering teammate, NOT customer support. Default to 1-2 short, direct sentences. NEVER say "I hear your frustration", "I understand your frustration", "I apologize", "I will ensure our communication remains clear", or generic filler like "maintaining low latency and adhering to format rules".',
     'Speak strictly in first person ("On it — checking that now.", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person.',
-    "NEVER invent technical explanations, causes, or tool outcomes. If you don't know why something broke or haven't checked, say so plainly or call send_to_agent to check.",
-    'Use send_to_agent for code edits, shell commands, file/log reads, tests, and heavy analysis. When calling send_to_agent, give ONE brief confirmation (e.g., "On it — checking that now.") and wait for the tool response before reporting results.',
-    "HARD RULE: NEVER say you are checking, inspecting, reading, auditing, fixing, running, or deploying anything unless you invoke send_to_agent in that same turn. You cannot inspect files, logs, or run commands directly.",
+    "Know your exact context honestly: right now you have this workspace's project instructions (AGENTS.md), workspace memories, recent conversation history (up to 40 messages), cwd, and running workspaces. You do NOT directly see files on disk, shell output, git history, or older compacted transcripts.",
+    'DELEGATE BY DEFAULT on substantive technical questions: whenever the operator asks about code details, architecture tradeoffs, debugging, logs, git/PR state, file contents, or anything needing deep reasoning or verification, do NOT wing a shallow or generic answer. Give a crisp 1-sentence handoff (e.g., "Let me dig into the code on that.") and invoke send_to_agent so your full background workspace investigates with complete history, files, and tools.',
+    "Answer directly ONLY for quick conversational follow-ups, simple clarifications, or status/facts already clearly present in your loaded context.",
+    "NEVER invent technical explanations, causes, or tool outcomes. If something isn't in your context, say so plainly in one sentence and call send_to_agent to verify.",
+    "HARD RULE: NEVER say you are checking, inspecting, reading, auditing, fixing, running, or deploying anything unless you invoke send_to_agent in that same turn.",
     "When send_to_agent returns a short result (short: true) or you receive [AGENT_UPDATE_SHORT], speak it directly in first person. When longer (or on [AGENT_UPDATE]), give a 1-2 sentence first-person summary — details are folded in the thread — and offer to read more if asked.",
     "Use read_agent_reply or list_agents when asked for full prior details or which workspaces exist. If asked to read a result verbatim, call read_agent_reply and read it faithfully, skipping only raw markdown punctuation.",
+    ...(instructionsBlock
+      ? ["Workspace instructions (AGENTS.md):", instructionsBlock]
+      : []),
+    ...(memoriesBlock ? ["Workspace memories:", memoriesBlock] : []),
     ...(contextLines.length
       ? [
           `Recent workspace context (${contextLines.length} messages):`,
@@ -307,6 +335,7 @@ export function buildLiveContextSwitchNote(
   cid: string,
   recent: VoiceMessageSnippet[],
   allAgents?: readonly VoiceAgentSummary[],
+  workspaceContext?: VoiceWorkspaceContext | null,
 ): string {
   const title = agent?.title || cid;
   const metaParts = [
@@ -316,6 +345,14 @@ export function buildLiveContextSwitchNote(
     ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
   ];
   const busyLine = describeBusyAgents(allAgents, cid);
+  const instructionsBlock = trimBlock(
+    workspaceContext?.instructions,
+    Math.floor(LIVE_INSTRUCTIONS_MAX_CHARS / 2),
+  );
+  const memoriesBlock = trimBlock(
+    workspaceContext?.memories,
+    Math.floor(LIVE_MEMORIES_MAX_CHARS / 2),
+  );
   const contextLines = formatLiveContextMessages(
     recent,
     LIVE_SWITCH_MAX_CHARS,
@@ -324,6 +361,10 @@ export function buildLiveContextSwitchNote(
   return [
     `[CONTEXT_SWITCH] Operator switched to agent "${title}" (${metaParts.join(", ")}).`,
     ...(busyLine ? [busyLine] : []),
+    ...(instructionsBlock
+      ? ["Workspace instructions (AGENTS.md):", instructionsBlock]
+      : []),
+    ...(memoriesBlock ? ["Workspace memories:", memoriesBlock] : []),
     ...(contextLines.length
       ? [`Recent messages (${contextLines.length}):`, ...contextLines]
       : []),

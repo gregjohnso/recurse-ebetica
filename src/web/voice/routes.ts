@@ -22,6 +22,7 @@ import type {
   VoiceAgentSummary,
   VoiceLiveState,
   VoiceMessageSnippet,
+  VoiceWorkspaceContext,
 } from "./prompts";
 
 export type { VoiceSocketData, VoiceTurnMeta } from "./session";
@@ -32,6 +33,7 @@ export interface VoiceRoutesDeps {
   upstreamUrl?: string;
   listAgents(): VoiceAgentSummary[];
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
+  workspaceContext?(cid: string): Promise<VoiceWorkspaceContext | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
   liveState?(cid: string): Promise<VoiceLiveState | null>;
   subscribe?(cid: string, listener: () => void): () => void;
@@ -128,6 +130,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     {
       listAgents: deps.listAgents,
       getAgent: deps.getAgent,
+      workspaceContext: deps.workspaceContext,
       recentMessages: deps.recentMessages,
       liveState: deps.liveState,
       subscribe: deps.subscribe,

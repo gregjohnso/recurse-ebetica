@@ -29,6 +29,7 @@ import {
   type VoiceAgentSummary,
   type VoiceLiveState,
   type VoiceMessageSnippet,
+  type VoiceWorkspaceContext,
 } from "./prompts";
 
 const STATUS_TIMER_MS = 1000;
@@ -53,6 +54,7 @@ export interface VoiceTurnMeta {
 export interface VoiceSessionDeps {
   listAgents(): VoiceAgentSummary[];
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
+  workspaceContext?(cid: string): Promise<VoiceWorkspaceContext | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
   liveState?(cid: string): Promise<VoiceLiveState | null>;
   subscribe?(cid: string, listener: () => void): () => void;
@@ -824,14 +826,17 @@ export function createVoiceSessionManager(
     session.providerId = provider.capabilities.id;
     session.providerModel = provider.capabilities.model;
 
-    const [agent, recent] = session.cid
+    const [agent, recent, wsContext] = session.cid
       ? await Promise.all([
           deps.getAgent(session.cid).catch(() => null),
           deps
             .recentMessages(session.cid, LIVE_CONNECT_MESSAGES)
             .catch(() => []),
+          deps.workspaceContext
+            ? deps.workspaceContext(session.cid).catch(() => null)
+            : Promise.resolve(null),
         ])
-      : [null, []];
+      : [null, [], null];
     if (session.closed) return;
 
     session.lastSeenEntryId = maxEntryId(recent);
@@ -839,6 +844,7 @@ export function createVoiceSessionManager(
       agent,
       recent,
       deps.listAgents(),
+      wsContext,
     );
 
     const queuedEvents: VoiceBackendEvent[] = [];
@@ -1024,7 +1030,10 @@ export function createVoiceSessionManager(
         void Promise.all([
           deps.getAgent(nextCid).catch(() => null),
           deps.recentMessages(nextCid, LIVE_SWITCH_MESSAGES).catch(() => []),
-        ]).then(([info, msgs]) => {
+          deps.workspaceContext
+            ? deps.workspaceContext(nextCid).catch(() => null)
+            : Promise.resolve(null),
+        ]).then(([info, msgs, wsContext]) => {
           if (session.closed || session.cid !== nextCid) return;
           const title = info?.title || nextCid;
           session.lastSeenEntryId = maxEntryId(msgs);
@@ -1035,6 +1044,7 @@ export function createVoiceSessionManager(
               nextCid,
               msgs,
               deps.listAgents(),
+              wsContext,
             );
             session.connection?.sendText(note);
           }

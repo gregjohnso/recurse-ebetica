@@ -25,6 +25,8 @@ export {
 export {
   LIVE_CONNECT_MAX_CHARS,
   LIVE_CONNECT_MESSAGES,
+  LIVE_INSTRUCTIONS_MAX_CHARS,
+  LIVE_MEMORIES_MAX_CHARS,
   LIVE_SWITCH_MAX_CHARS,
   LIVE_SWITCH_MESSAGES,
   LIVE_TOOL_DECLARATIONS,
@@ -43,6 +45,7 @@ export {
   type VoiceAgentSummary,
   type VoiceLiveState,
   type VoiceMessageSnippet,
+  type VoiceWorkspaceContext,
 } from "./prompts";
 
 export {

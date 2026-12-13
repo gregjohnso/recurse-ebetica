@@ -3,8 +3,11 @@
 // Runtime shutdown runs beside HTTP drain; maintenance is best-effort.
 // See README.md for the separate Tailscale Serve login listener.
 
+import { constants } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { readFile } from "node:fs/promises";
+import { loadProjectContextFiles } from "@earendil-works/pi-coding-agent";
+import { captureMemorySnapshot } from "../agents/runtime/memory_snapshot";
 import { FffWorker } from "../extensions/extra/fff/fff_worker";
 import { registerExplorerRoutes } from "./explorer";
 import { registerTerminalRoutes } from "./terminal";
@@ -727,6 +730,80 @@ export async function buildApp(options: AppOptions): Promise<App> {
         replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
         cwd,
         activity,
+      };
+    },
+    workspaceContext: async (cid) => {
+      const c = conversations.load(cid, { withPending: false });
+      if (!c) return null;
+      const cwd = await filesDeps.imageCwd(cid).catch(() => null);
+      let instructions = "";
+      if (cwd) {
+        try {
+          const files = loadProjectContextFiles({
+            cwd,
+            agentDir: credentialDir,
+          });
+          instructions = files
+            .map((f) => `--- ${f.path} ---\n${f.content.trim()}`)
+            .join("\n\n");
+        } catch {}
+      }
+      let memories = "";
+      try {
+        let treeId = cid;
+        const visited = new Set<string>([cid]);
+        let cur: Record<string, unknown> | null = c as Record<string, unknown>;
+        while (
+          cur &&
+          typeof cur.parent === "string" &&
+          cur.parent &&
+          !visited.has(cur.parent)
+        ) {
+          visited.add(cur.parent);
+          treeId = cur.parent;
+          cur = conversations.load(cur.parent, {
+            withPending: false,
+          }) as Record<string, unknown> | null;
+        }
+        const snap = await captureMemorySnapshot(
+          cid,
+          paths.DATA_DIR,
+          undefined,
+          treeId,
+        );
+        const sections: string[] = [];
+        let budget = 6_000;
+        for (const [scope, idx] of [
+          ["local", snap.local],
+          ["tree", snap.tree],
+          ["global", snap.global],
+        ] as const) {
+          for (const entry of idx.entries) {
+            if (budget <= 0) break;
+            let body = "";
+            try {
+              const fh = await open(
+                entry.path,
+                constants.O_RDONLY | constants.O_NOFOLLOW,
+              );
+              try {
+                body = (await fh.readFile("utf8")).trim();
+              } finally {
+                await fh.close();
+              }
+            } catch {}
+            const piece = `[${scope}] ${entry.title}${entry.date ? ` (${entry.date})` : ""}${body ? `\n${body}` : ""}`;
+            const clipped =
+              piece.length > budget ? `${piece.slice(0, budget - 1)}…` : piece;
+            sections.push(clipped);
+            budget -= clipped.length + 2;
+          }
+        }
+        memories = sections.join("\n\n");
+      } catch {}
+      return {
+        ...(instructions ? { instructions } : {}),
+        ...(memories ? { memories } : {}),
       };
     },
     liveState: async (cid) => {

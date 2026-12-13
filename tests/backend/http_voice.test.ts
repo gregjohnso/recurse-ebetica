@@ -216,18 +216,18 @@ test("pure Live helpers classify activity, format spoken text, and bound context
   expect(isShortAgentUpdate("Patch:\n```ts\nconst x = 1;\n```")).toBe(false);
 
   const longMsgs: VoiceMessageSnippet[] = Array.from(
-    { length: 24 },
+    { length: 44 },
     (_, i) => ({
       id: i + 1,
       role: i % 2 === 0 ? "user" : "assistant",
-      text: `turn-${i + 1} ${"x".repeat(1500)}`,
+      text: `turn-${i + 1} ${"x".repeat(2600)}`,
     }),
   );
-  const formatted = formatLiveContextMessages(longMsgs, 12_000, 20);
-  expect(formatted.length).toBeGreaterThanOrEqual(15);
-  expect(formatted.length).toBeLessThanOrEqual(20);
-  expect(formatted.join("\n").length).toBeLessThanOrEqual(12_000);
-  expect(formatted.at(-1)).toContain("turn-24 ");
+  const formatted = formatLiveContextMessages(longMsgs, 32_000, 40);
+  expect(formatted.length).toBeGreaterThanOrEqual(20);
+  expect(formatted.length).toBeLessThanOrEqual(40);
+  expect(formatted.join("\n").length).toBeLessThanOrEqual(32_000);
+  expect(formatted.at(-1)).toContain("turn-44 ");
 
   const instruction = buildLiveSystemInstruction(
     {
@@ -272,7 +272,7 @@ test("pure Live helpers classify activity, format spoken text, and bound context
   expect(switchNote).toContain("[CONTEXT_SWITCH]");
   expect(switchNote).toContain("/workspace/beta");
   expect(switchNote).toContain("editing code");
-  expect(switchNote.length).toBeLessThanOrEqual(6_400);
+  expect(switchNote.length).toBeLessThanOrEqual(14_600);
 });
 
 test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid-wait turns, unsolicited updates, and JSONL logging", async () => {
@@ -350,6 +350,10 @@ test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid
       replied_at: 1000,
       cwd: "/repo/app",
     }),
+    workspaceContext: async () => ({
+      instructions: "Always run pytest before pushing.",
+      memories: "[local] Build quirk: use copyfile backend on NFS.",
+    }),
     liveState: async () => ({ ...liveState }),
     subscribe: (_cid, listener) => {
       subscribers.add(listener);
@@ -419,9 +423,10 @@ test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid
       "ready",
     );
 
-    // 1. Setup sends thinkingLevel: LOW + NON_BLOCKING tools.
+    // 1. Setup sends thinkingLevel: LOW + NON_BLOCKING tools + workspace context.
     const setupMsg = upstreamReceived.find((m) => "setup" in m)?.setup as {
       generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+      systemInstruction?: { parts?: Array<{ text?: string }> };
       tools?: Array<{
         functionDeclarations?: Array<{ behavior?: string }>;
       }>;
@@ -432,6 +437,10 @@ test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid
     expect(
       setupMsg?.tools?.[0]?.functionDeclarations?.map((d) => d.behavior),
     ).toEqual(["NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING"]);
+    const sysText = setupMsg?.systemInstruction?.parts?.[0]?.text ?? "";
+    expect(sysText).toContain("Always run pytest before pushing.");
+    expect(sysText).toContain("use copyfile backend on NFS.");
+    expect(sysText).toContain("DELEGATE BY DEFAULT");
 
     // 2. Zero idle polling: once ready and idle, recentMessages is NOT polled.
     await new Promise((r) => setTimeout(r, 40));
@@ -825,8 +834,8 @@ test("switching agents mid-call updates EntryId watermark, sends CONTEXT_SWITCH 
       "ready",
     );
 
-    // thinking=minimal -> MINIMAL and standard (non-NON_BLOCKING) tools, 20 connect messages.
-    expect(recentLimits[0]).toEqual({ cid: "agent-1", limit: 20 });
+    // thinking=minimal -> MINIMAL and standard (non-NON_BLOCKING) tools, 40 connect messages.
+    expect(recentLimits[0]).toEqual({ cid: "agent-1", limit: 40 });
     const setupMin = upstreamSetups[0] as {
       generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
       tools?: Array<{ functionDeclarations?: Array<{ behavior?: string }> }>;
@@ -840,7 +849,7 @@ test("switching agents mid-call updates EntryId watermark, sends CONTEXT_SWITCH 
       ),
     ).toBe(true);
 
-    // Switch to agent-2 -> fetches 12 messages & sends [CONTEXT_SWITCH].
+    // Switch to agent-2 -> fetches 20 messages & sends [CONTEXT_SWITCH].
     ws.send(JSON.stringify({ type: "switch", cid: "agent-2" }));
     await waitFor(
       () => received.some((m) => m.type === "switched" && m.cid === "agent-2"),
@@ -853,7 +862,7 @@ test("switching agents mid-call updates EntryId watermark, sends CONTEXT_SWITCH 
       "CONTEXT_SWITCH",
     );
     expect(
-      recentLimits.some((r) => r.cid === "agent-2" && r.limit === 12),
+      recentLimits.some((r) => r.cid === "agent-2" && r.limit === 20),
     ).toBe(true);
 
     // Reply on old agent-1 must be ignored; reply on agent-2 must fire.
