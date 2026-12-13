@@ -45,17 +45,24 @@ export function splitVoiceWorkBoundary(boundary: ActivityBoundary): {
 } {
   const leadingVoiceReplies: MessageEntry[] = [];
   const trailingVoiceReplies: MessageEntry[] = [];
-  const voiceSlices = new Set<ActivitySlice>();
+  const droppedSlices = new Set<ActivitySlice>();
+  const strippedSlices = new Map<ActivitySlice, ActivitySlice>();
   let seenCodingWork = false;
   for (const slice of boundary.slices) {
-    const isVoiceOnly =
-      slice.segment.user.length === 0 &&
+    const isVoiceReply =
       slice.segment.tools.length === 0 &&
       isVoiceAssistantEntry(slice.segment.assistant);
-    if (isVoiceOnly && slice.segment.assistant) {
-      voiceSlices.add(slice);
+    if (isVoiceReply && slice.segment.assistant) {
       if (seenCodingWork) trailingVoiceReplies.push(slice.segment.assistant);
       else leadingVoiceReplies.push(slice.segment.assistant);
+      if (slice.segment.user.length === 0) {
+        droppedSlices.add(slice);
+      } else {
+        strippedSlices.set(slice, {
+          ...slice,
+          segment: { ...slice.segment, assistant: null },
+        });
+      }
     } else if (
       slice.segment.tools.length > 0 ||
       (slice.segment.assistant &&
@@ -64,20 +71,23 @@ export function splitVoiceWorkBoundary(boundary: ActivityBoundary): {
       seenCodingWork = true;
     }
   }
-  if (!voiceSlices.size) {
+  if (!droppedSlices.size && !strippedSlices.size) {
     return {
       workBoundary: boundary,
       leadingVoiceReplies,
       trailingVoiceReplies,
     };
   }
+  const mapSlice = (slice: ActivitySlice) => strippedSlices.get(slice) ?? slice;
   return {
     workBoundary: {
       ...boundary,
-      items: boundary.items.filter(
-        (item) => item.kind !== "slice" || !voiceSlices.has(item),
-      ),
-      slices: boundary.slices.filter((slice) => !voiceSlices.has(slice)),
+      items: boundary.items
+        .filter((item) => item.kind !== "slice" || !droppedSlices.has(item))
+        .map((item) => (item.kind === "slice" ? mapSlice(item) : item)),
+      slices: boundary.slices
+        .filter((slice) => !droppedSlices.has(slice))
+        .map(mapSlice),
     },
     leadingVoiceReplies,
     trailingVoiceReplies,

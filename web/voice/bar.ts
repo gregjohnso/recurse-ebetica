@@ -520,12 +520,18 @@ export function createVoiceBar(
       return;
     closeOptionsMenu();
   });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !optionsMenu.hidden) {
-      closeOptionsMenu();
-      optionsBtn.focus({ preventScroll: true });
-    }
-  });
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key === "Escape" && !optionsMenu.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeOptionsMenu();
+        optionsBtn.focus({ preventScroll: true });
+      }
+    },
+    true,
+  );
   endBtn.addEventListener("click", () => {
     closeOptionsMenu();
     callbacks.onEndCall();
