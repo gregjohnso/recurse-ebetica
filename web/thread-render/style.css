@@ -644,7 +644,7 @@ button.agent-attachment:focus-visible, .agent-attachment-file-download:focus-vis
 /* Voice-delegated background worker turn: collapsed by default so the spoken
    thread stays clean while full prompt, tools, and markdown stay one click away. */
 .voice-work-fold { align-self: stretch; max-width: 100%; min-width: 0;
-  border: 1px solid var(--border); border-radius: 10px;
+  overflow-x: clip; border: 1px solid var(--border); border-radius: 10px;
   background: var(--panel-2); }
 .voice-work-fold[open] { border-color: var(--expanded-border); }
 .voice-work-summary { list-style: none; display: flex; align-items: center;
