@@ -1,8 +1,8 @@
 // Operator-only same-origin Gemini Live voice relay (/api/voice/ws).
 // Keeps the stored Gemini API key strictly on the server, streams 16 kHz PCM
 // audio up, forwards operator speech transcripts straight to the active agent
-// with zero chatbot tool-turn latency, and speaks only the active agent's
-// completed replies back over 24 kHz PCM with instant barge-in.
+// with zero chatbot tool-turn latency, and streams the active agent's replies
+// sentence-by-sentence over 24 kHz PCM with instant barge-in.
 import type { ServerWebSocket } from "bun";
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -25,10 +25,15 @@ export const GEMINI_VOICES = [
 ] as const;
 const ALLOWED_VOICES: ReadonlySet<string> = new Set(GEMINI_VOICES);
 const WATCH_INTERVAL_MS = 800;
+const LIVE_POLL_INTERVAL_MS = 150;
+const WORKING_EVENT_INTERVAL_MS = 800;
+const SUBSCRIBE_COALESCE_MS = 50;
 const TRANSCRIPT_FLUSH_MS = 1500;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const MAX_SNIPPET_CHARS = 1600;
+const MAX_SPEAK_CHARS = 1400;
+const MIN_STREAM_SENTENCE_CHARS = 20;
 const VOICE_MESSAGE_PREFIX = "[voice] ";
 
 export interface VoiceSocketData {
@@ -52,17 +57,99 @@ export interface VoiceMessageSnippet {
   text: string;
 }
 
+export interface VoiceLiveState {
+  status: string;
+  runId: string | null;
+  liveText: string;
+  generationKey: string | null;
+  toolRunning?: boolean;
+  activity?: string | null;
+  replied_at?: number | null;
+}
+
+const BASH_TOOL_RE = /^(?:bash|shell|exec|terminal)$/i;
+const EDIT_TOOL_RE = /^(?:write|edit|apply_patch|patch|notebook_edit)$/i;
+const READ_TOOL_RE = /^(?:read|grep|find|search|ls|glob)$/i;
+
+export function extractAssistantText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((p) =>
+      p &&
+      typeof p === "object" &&
+      (p as { type?: string }).type === "text" &&
+      typeof (p as { text?: string }).text === "string"
+        ? (p as { text: string }).text
+        : "",
+    )
+    .filter(Boolean)
+    .join("\n");
+}
+
+export function describeVoiceActivity(
+  live:
+    | {
+        tools?: readonly { name: string; status: string }[];
+        nestedTools?: readonly { name: string; status: string }[];
+        generation?: { message?: { content?: unknown } };
+      }
+    | undefined,
+  runningShell: boolean,
+): { activity: string; toolRunning: boolean } {
+  const activeTools: string[] = [];
+  for (const slot of live?.tools ?? []) {
+    if (slot.status === "running" || slot.status === "pending")
+      activeTools.push(slot.name);
+  }
+  for (const slot of live?.nestedTools ?? []) {
+    if (slot.status === "running" || slot.status === "pending")
+      activeTools.push(slot.name);
+  }
+  const content = live?.generation?.message?.content;
+  if (Array.isArray(content)) {
+    for (const part of content) {
+      if (
+        part &&
+        typeof part === "object" &&
+        (part as { type?: string }).type === "toolCall" &&
+        typeof (part as { name?: string }).name === "string"
+      ) {
+        activeTools.push((part as { name: string }).name);
+      }
+    }
+  }
+  if (runningShell || activeTools.some((n) => BASH_TOOL_RE.test(n))) {
+    return { activity: "running a command", toolRunning: true };
+  }
+  if (activeTools.some((n) => EDIT_TOOL_RE.test(n))) {
+    return { activity: "editing code", toolRunning: true };
+  }
+  if (activeTools.length > 0) {
+    return {
+      activity: activeTools.every((n) => READ_TOOL_RE.test(n))
+        ? "reading code"
+        : "working through tools",
+      toolRunning: true,
+    };
+  }
+  return { activity: "thinking", toolRunning: false };
+}
+
 interface VoiceRoutesDeps {
   apiKey(): Promise<string | null>;
   listAgents(): VoiceAgentSummary[];
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
+  liveState?(cid: string): Promise<VoiceLiveState | null>;
+  subscribe?(cid: string, listener: () => void): () => void;
   deliver(cid: string, content: string): Promise<string | null>;
   log?(event: string, fields?: Record<string, unknown>): void;
   logFile?: string;
   signal?: AbortSignal;
   upstreamUrl?: string;
   watchIntervalMs?: number;
+  livePollIntervalMs?: number;
   transcriptFlushMs?: number;
 }
 
@@ -74,6 +161,7 @@ interface VoiceSession {
   ready: boolean;
   closed: boolean;
   speakingAllowed: boolean;
+  speakQueue: string[];
   pendingUserTranscript: string;
   flushTimer: ReturnType<typeof setTimeout> | null;
   lastSentKey: string;
@@ -83,7 +171,18 @@ interface VoiceSession {
   lastRepliedAt: number | null;
   lastAssistantText: string;
   runningSince: number | null;
-  watchTimer: ReturnType<typeof setInterval> | null;
+  wasRunning: boolean;
+  runHasSpoken: boolean;
+  spokenLength: number;
+  streamedText: string;
+  activeGenerationKey: string | null;
+  lastWorkingSentAt: number;
+  lastWakeAt: number;
+  pollInFlight: boolean;
+  pollDirty: boolean;
+  watchTimer: ReturnType<typeof setTimeout> | null;
+  wakeTimer: ReturnType<typeof setTimeout> | null;
+  unsubscribeView: (() => void) | null;
   pendingAudio: string[];
 }
 
@@ -103,6 +202,104 @@ function sameOriginAllowed(request: Request): boolean {
 function trimSnippet(text: string, max = MAX_SNIPPET_CHARS): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function hasUnclosedFence(prefix: string): boolean {
+  const matches = prefix.match(/```/g);
+  return matches !== null && matches.length % 2 === 1;
+}
+
+/**
+ * Extract complete sentences from streaming assistant text starting at `fromIndex`.
+ * Splits on `.`, `!`, `?` (followed by whitespace or end-of-stream, skipping
+ * mid-stream path tails like `src/web/voice.` and unclosed code fences) or
+ * paragraph breaks (`\n\n`) once the candidate has at least 20 trimmed chars.
+ */
+export function extractCompleteSentences(
+  text: string,
+  fromIndex: number,
+): { sentences: string[]; nextIndex: number } {
+  const sentences: string[] = [];
+  let cursor = fromIndex;
+  const len = text.length;
+  let i = fromIndex;
+
+  while (i < len) {
+    if (text[i] === "\n") {
+      let j = i;
+      let newlines = 0;
+      while (
+        j < len &&
+        (text[j] === "\n" ||
+          text[j] === "\r" ||
+          text[j] === " " ||
+          text[j] === "\t")
+      ) {
+        if (text[j] === "\n") newlines++;
+        j++;
+      }
+      if (newlines >= 2) {
+        const candidate = text.slice(cursor, i).trim();
+        if (
+          candidate.length >= MIN_STREAM_SENTENCE_CHARS &&
+          !hasUnclosedFence(text.slice(0, i))
+        ) {
+          sentences.push(candidate);
+          cursor = j;
+          i = j;
+          continue;
+        }
+      }
+      i++;
+      continue;
+    }
+
+    const ch = text[i];
+    if (ch === "." || ch === "!" || ch === "?") {
+      let end = i + 1;
+      while (
+        end < len &&
+        (text[end] === "." || text[end] === "!" || text[end] === "?")
+      ) {
+        end++;
+      }
+      while (
+        end < len &&
+        (text[end] === '"' ||
+          text[end] === "'" ||
+          text[end] === ")" ||
+          text[end] === "]")
+      ) {
+        end++;
+      }
+      const atEnd = end === len;
+      const followedBySpace = !atEnd && /\s/.test(text[end]!);
+      if (atEnd || followedBySpace) {
+        const isTrailingPathDot =
+          atEnd &&
+          ch === "." &&
+          end === i + 1 &&
+          /[/_\\][A-Za-z0-9_-]+$/.test(text.slice(cursor, i));
+        const candidate = text.slice(cursor, end).trim();
+        if (
+          !isTrailingPathDot &&
+          candidate.length >= MIN_STREAM_SENTENCE_CHARS &&
+          !hasUnclosedFence(text.slice(0, end))
+        ) {
+          sentences.push(candidate);
+          cursor = end;
+          i = end;
+          continue;
+        }
+      }
+      i = end;
+      continue;
+    }
+
+    i++;
+  }
+
+  return { sentences, nextIndex: cursor };
 }
 
 function isSelfEcho(
@@ -132,9 +329,10 @@ function buildSystemInstruction(agent: VoiceAgentSummary | null): string {
   const name = agent?.title || agent?.id || "the active agent";
   return [
     `You are ONLY a verbatim text-to-speech voice output for the coding agent "${name}".`,
+    "The operator always speaks English (en-US). Always transcribe and interpret operator speech strictly in English.",
     "NEVER answer, comment on, or react to the operator's spoken audio yourself.",
     "ONLY speak when you receive a text input starting with [SPEAK].",
-    "When you receive [SPEAK], read the text after [SPEAK] STRICTLY VERBATIM word-for-word in a natural voice, with zero paraphrasing, zero commentary, and zero additions; only skip raw markdown formatting characters like backticks or asterisks.",
+    "When you receive [SPEAK], read the text after [SPEAK] STRICTLY VERBATIM word-for-word in a natural English voice, with zero paraphrasing, zero commentary, and zero additions; only skip raw markdown formatting characters like backticks or asterisks.",
     "For any other audio input from the operator, respond with nothing.",
   ].join("\n");
 }
@@ -173,6 +371,33 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     }
   };
 
+  const clearWatchTimers = (session: VoiceSession) => {
+    if (session.watchTimer) {
+      clearTimeout(session.watchTimer);
+      session.watchTimer = null;
+    }
+    if (session.wakeTimer) {
+      clearTimeout(session.wakeTimer);
+      session.wakeTimer = null;
+    }
+  };
+
+  const detachSubscription = (session: VoiceSession) => {
+    if (session.unsubscribeView) {
+      try {
+        session.unsubscribeView();
+      } catch {}
+      session.unsubscribeView = null;
+    }
+  };
+
+  const resetStreamState = (session: VoiceSession) => {
+    session.spokenLength = 0;
+    session.streamedText = "";
+    session.activeGenerationKey = null;
+    session.runHasSpoken = false;
+  };
+
   const closeSession = (
     session: VoiceSession,
     reason = "session closed",
@@ -181,11 +406,10 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.closed = true;
     session.ready = false;
     session.pendingAudio.length = 0;
+    session.speakQueue.length = 0;
     clearFlushTimer(session);
-    if (session.watchTimer) {
-      clearInterval(session.watchTimer);
-      session.watchTimer = null;
-    }
+    clearWatchTimers(session);
+    detachSubscription(session);
     if (session.upstream) {
       try {
         if (
@@ -208,6 +432,250 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     } catch {
       return false;
     }
+  };
+
+  const dispatchNextSpeak = (
+    session: VoiceSession,
+    kind: "reply" | "manual" = "reply",
+  ): boolean => {
+    if (session.closed || !session.ready || session.speakingAllowed)
+      return false;
+    while (session.speakQueue.length > 0) {
+      const next = session.speakQueue.shift()!;
+      const spoken = trimSnippet(next, MAX_SPEAK_CHARS);
+      if (!spoken) continue;
+      session.lastSpokenText = `${session.lastSpokenText} ${spoken}`.slice(
+        -1200,
+      );
+      session.lastSpokenAt = Date.now();
+      session.speakingAllowed = true;
+      if (kind === "reply") session.runHasSpoken = true;
+      recordEvent("voice_speak", {
+        cid: session.cid,
+        kind,
+        chars: spoken.length,
+        queued: session.speakQueue.length,
+      });
+      sendUpstream(session, {
+        realtimeInput: {
+          text: `[SPEAK] ${spoken}`,
+        },
+      });
+      return true;
+    }
+    return false;
+  };
+
+  const enqueueSpeak = (
+    session: VoiceSession,
+    text: string,
+    kind: "reply" | "manual" = "reply",
+  ): void => {
+    const clean = trimSnippet(text, MAX_SPEAK_CHARS);
+    if (!clean) return;
+    session.speakQueue.push(clean);
+    dispatchNextSpeak(session, kind);
+  };
+
+  const livePollDelayMs = (): number => {
+    if (deps.livePollIntervalMs !== undefined) return deps.livePollIntervalMs;
+    if (deps.watchIntervalMs !== undefined)
+      return Math.min(LIVE_POLL_INTERVAL_MS, deps.watchIntervalMs);
+    return LIVE_POLL_INTERVAL_MS;
+  };
+
+  const idleWatchDelayMs = (): number =>
+    deps.watchIntervalMs ?? WATCH_INTERVAL_MS;
+
+  const workingEventIntervalMs = (): number =>
+    Math.min(
+      WORKING_EVENT_INTERVAL_MS,
+      deps.watchIntervalMs ?? WATCH_INTERVAL_MS,
+    );
+
+  const scheduleNextPoll = (session: VoiceSession) => {
+    if (session.closed || !session.ready) return;
+    if (session.watchTimer) clearTimeout(session.watchTimer);
+    const delay = session.wasRunning ? livePollDelayMs() : idleWatchDelayMs();
+    session.watchTimer = setTimeout(() => {
+      session.watchTimer = null;
+      void runCheck(session);
+    }, delay);
+  };
+
+  const pollAgentOnce = async (session: VoiceSession): Promise<void> => {
+    const cid = session.cid;
+    if (!cid || session.closed || !session.ready) return;
+
+    const live = deps.liveState
+      ? await deps.liveState(cid).catch(() => null)
+      : null;
+    if (session.closed || session.cid !== cid) return;
+
+    let status: string;
+    let activity: string | null = null;
+    let repliedAt: number | null = session.lastRepliedAt;
+    let liveText = "";
+    let generationKey: string | null = null;
+    let toolRunning = false;
+
+    if (live) {
+      status = live.status;
+      activity = live.activity ?? null;
+      repliedAt = live.replied_at ?? session.lastRepliedAt;
+      liveText = live.liveText ?? "";
+      generationKey = live.generationKey ?? null;
+      toolRunning = !!live.toolRunning;
+    } else {
+      const current = await deps.getAgent(cid).catch(() => null);
+      if (!current || session.closed || session.cid !== cid) return;
+      status = current.status;
+      activity = current.activity ?? null;
+      repliedAt = current.replied_at;
+    }
+
+    if (status === "running") {
+      const now = Date.now();
+      if (!session.wasRunning) {
+        session.wasRunning = true;
+        session.runningSince = now;
+        session.lastWorkingSentAt = 0;
+        resetStreamState(session);
+      }
+
+      if (
+        generationKey !== null &&
+        generationKey !== session.activeGenerationKey
+      ) {
+        session.activeGenerationKey = generationKey;
+        session.spokenLength = 0;
+        session.streamedText = "";
+      }
+
+      if (liveText) {
+        if (
+          session.spokenLength > 0 &&
+          (liveText.length < session.spokenLength ||
+            !liveText.startsWith(
+              session.streamedText.slice(0, session.spokenLength),
+            ))
+        ) {
+          session.spokenLength = 0;
+          session.streamedText = "";
+        }
+        session.streamedText = liveText;
+        const { sentences, nextIndex } = extractCompleteSentences(
+          liveText,
+          session.spokenLength,
+        );
+        if (sentences.length > 0) {
+          session.spokenLength = nextIndex;
+          for (const sentence of sentences) {
+            enqueueSpeak(session, sentence, "reply");
+          }
+        }
+      }
+
+      const speakingNow =
+        session.speakingAllowed || session.speakQueue.length > 0;
+      const shouldEmitWorking =
+        !speakingNow && (!session.runHasSpoken || toolRunning);
+      if (
+        shouldEmitWorking &&
+        now - session.lastWorkingSentAt >= workingEventIntervalMs()
+      ) {
+        session.lastWorkingSentAt = now;
+        const elapsedSec = Math.floor(
+          (now - (session.runningSince ?? now)) / 1000,
+        );
+        sendClient(session.ws, {
+          type: "working",
+          elapsedSec,
+          activity,
+        });
+      }
+      return;
+    }
+
+    const justFinished = session.wasRunning;
+    session.wasRunning = false;
+    session.runningSince = null;
+
+    const msgs = await deps.recentMessages(cid, 3).catch(() => []);
+    if (session.closed || session.cid !== cid) return;
+    const last = [...msgs].reverse().find((m) => m.role === "assistant");
+    const nextText = last?.text ?? "";
+    const textChanged = !!nextText && nextText !== session.lastAssistantText;
+
+    if (textChanged) {
+      session.lastRepliedAt = repliedAt;
+      session.lastAssistantText = nextText;
+      let tail = nextText;
+      if (
+        session.spokenLength > 0 &&
+        session.spokenLength <= nextText.length &&
+        nextText.startsWith(session.streamedText.slice(0, session.spokenLength))
+      ) {
+        tail = nextText.slice(session.spokenLength);
+      }
+      resetStreamState(session);
+      const cleanTail = trimSnippet(tail, MAX_SPEAK_CHARS);
+      if (cleanTail) {
+        enqueueSpeak(session, cleanTail, "reply");
+      }
+    } else if (justFinished) {
+      resetStreamState(session);
+    }
+  };
+
+  const runCheck = async (session: VoiceSession): Promise<void> => {
+    if (session.closed || !session.ready || !session.cid) return;
+    if (session.pollInFlight) {
+      session.pollDirty = true;
+      return;
+    }
+    session.pollInFlight = true;
+    try {
+      do {
+        session.pollDirty = false;
+        if (session.closed || !session.ready || !session.cid) break;
+        await pollAgentOnce(session);
+      } while (session.pollDirty && !session.closed && session.ready);
+    } catch {
+    } finally {
+      session.pollInFlight = false;
+      if (!session.closed && session.ready) scheduleNextPoll(session);
+    }
+  };
+
+  const wakeFromSubscription = (session: VoiceSession) => {
+    if (session.closed || !session.ready) return;
+    const now = Date.now();
+    const elapsed = now - session.lastWakeAt;
+    if (elapsed >= SUBSCRIBE_COALESCE_MS) {
+      session.lastWakeAt = now;
+      if (session.wakeTimer) {
+        clearTimeout(session.wakeTimer);
+        session.wakeTimer = null;
+      }
+      void runCheck(session);
+      return;
+    }
+    if (!session.wakeTimer) {
+      session.wakeTimer = setTimeout(() => {
+        session.wakeTimer = null;
+        session.lastWakeAt = Date.now();
+        void runCheck(session);
+      }, SUBSCRIBE_COALESCE_MS - elapsed);
+    }
+  };
+
+  const attachSubscription = (session: VoiceSession) => {
+    detachSubscription(session);
+    if (!session.cid || !deps.subscribe || session.closed) return;
+    session.unsubscribeView = deps.subscribe(session.cid, () =>
+      wakeFromSubscription(session),
+    );
   };
 
   const flushUserTranscript = async (session: VoiceSession) => {
@@ -237,6 +705,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.lastSentKey = norm;
     session.lastSentAt = now;
     session.speakingAllowed = false;
+    session.speakQueue.length = 0;
     try {
       await deps.deliver(session.cid, `${VOICE_MESSAGE_PREFIX}${message}`);
       recordEvent("voice_sent", {
@@ -249,6 +718,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         agent: info?.title || session.cid,
         message: trimSnippet(message, 140),
       });
+      void runCheck(session);
     } catch {}
   };
 
@@ -300,12 +770,13 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           generationConfig: {
             responseModalities: ["AUDIO"],
             speechConfig: {
+              languageCode: "en-US",
               voiceConfig: {
                 prebuiltVoiceConfig: { voiceName: session.voice },
               },
             },
           },
-          inputAudioTranscription: {},
+          inputAudioTranscription: { languageCodes: ["en-US"] },
           outputAudioTranscription: {},
           systemInstruction: {
             parts: [{ text: buildSystemInstruction(agent) }],
@@ -349,6 +820,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             },
           });
         }
+        attachSubscription(session);
+        scheduleNextPoll(session);
         return;
       }
 
@@ -388,6 +861,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
       if (sc.interrupted) {
         session.speakingAllowed = false;
+        session.speakQueue.length = 0;
         sendClient(session.ws, { type: "interrupted" });
       }
 
@@ -438,6 +912,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         if (session.speakingAllowed) {
           session.speakingAllowed = false;
           sendClient(session.ws, { type: "turnComplete" });
+          dispatchNextSpeak(session, "reply");
         } else {
           void flushUserTranscript(session);
         }
@@ -477,53 +952,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         session.ws.close(1012, "upstream closed");
       } catch {}
     });
-
-    // Watch the active agent: report live working status while running and
-    // speak completed replies via realtimeInput.text.
-    session.watchTimer = setInterval(async () => {
-      if (session.closed || !session.ready || !session.cid) return;
-      try {
-        const current = await deps.getAgent(session.cid);
-        if (!current) return;
-        if (current.status === "running") {
-          const now = Date.now();
-          if (session.runningSince === null) {
-            session.runningSince = now;
-          }
-          const elapsedSec = Math.floor((now - session.runningSince) / 1000);
-          sendClient(session.ws, {
-            type: "working",
-            elapsedSec,
-            activity: current.activity || null,
-          });
-          return;
-        }
-        session.runningSince = null;
-        const msgs = await deps.recentMessages(session.cid, 3);
-        const last = [...msgs].reverse().find((m) => m.role === "assistant");
-        const nextText = last?.text ?? "";
-        const textChanged =
-          !!nextText && nextText !== session.lastAssistantText;
-        if (textChanged) {
-          session.lastRepliedAt = current.replied_at;
-          const spoken = trimSnippet(nextText, 1400);
-          session.lastAssistantText = nextText;
-          session.lastSpokenText = nextText;
-          session.lastSpokenAt = Date.now();
-          session.speakingAllowed = true;
-          recordEvent("voice_speak", {
-            cid: session.cid,
-            kind: "reply",
-            chars: spoken.length,
-          });
-          sendUpstream(session, {
-            realtimeInput: {
-              text: `[SPEAK] ${spoken}`,
-            },
-          });
-        }
-      } catch {}
-    }, deps.watchIntervalMs ?? WATCH_INTERVAL_MS);
   };
 
   router.get("/api/voice/status", async (ex) => {
@@ -564,6 +992,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         ready: false,
         closed: false,
         speakingAllowed: false,
+        speakQueue: [],
         pendingUserTranscript: "",
         flushTimer: null,
         lastSentKey: "",
@@ -573,7 +1002,18 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         lastRepliedAt: null,
         lastAssistantText: "",
         runningSince: null,
+        wasRunning: false,
+        runHasSpoken: false,
+        spokenLength: 0,
+        streamedText: "",
+        activeGenerationKey: null,
+        lastWorkingSentAt: 0,
+        lastWakeAt: 0,
+        pollInFlight: false,
+        pollDirty: false,
         watchTimer: null,
+        wakeTimer: null,
+        unsubscribeView: null,
         pendingAudio: [],
       };
       sessions.set(ws, session);
@@ -618,27 +1058,26 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         });
       } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;
-        session.speakingAllowed = true;
-        recordEvent("voice_speak", {
-          cid: session.cid,
-          kind: "manual",
-          chars: msg.text.length,
-        });
-        sendUpstream(session, {
-          realtimeInput: { text: `[SPEAK] ${msg.text}` },
-        });
+        enqueueSpeak(session, msg.text, "manual");
       } else if (msg.type === "switch" && typeof msg.cid === "string") {
         clearFlushTimer(session);
         session.pendingUserTranscript = "";
+        session.speakQueue.length = 0;
+        session.wasRunning = false;
+        session.runningSince = null;
+        session.lastWorkingSentAt = 0;
+        resetStreamState(session);
         session.cid = msg.cid;
+        attachSubscription(session);
         void Promise.all([
           deps.getAgent(msg.cid).catch(() => null),
           deps.recentMessages(msg.cid, 2).catch(() => []),
         ]).then(([info, msgs]) => {
-          if (session.closed) return;
+          if (session.closed || session.cid !== msg.cid) return;
           session.lastRepliedAt = info?.replied_at ?? null;
           const last = [...msgs].reverse().find((m) => m.role === "assistant");
           session.lastAssistantText = last?.text ?? "";
+          void runCheck(session);
         });
       }
     },

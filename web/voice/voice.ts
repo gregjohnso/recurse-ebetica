@@ -11,7 +11,14 @@ const OUTPUT_SAMPLE_RATE = 24000;
 const VOICE_STORAGE_KEY = "recurse.voiceName";
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 1200;
-const BUILDING_ACTIVITY_RE = /\b(?:command|build|running)\b/i;
+const USER_SPEECH_AMBIENT_SUPPRESS_MS = 2500;
+const RES_WINDOW_SEC = 0.25;
+const RES_SPEAKER_ACTIVE_RMS = 0.008;
+const RES_BARGE_IN_RATIO = 1.45;
+const RES_BARGE_IN_FLOOR = 0.035;
+const RES_DUCK_GAIN = 0.04;
+const BUILDING_ACTIVITY_RE =
+  /\b(?:command|build|running|editing|writing|patching)\b/i;
 const DEFAULT_VOICES = [
   "Aoede",
   "Puck",
@@ -154,22 +161,15 @@ function resampleFloat32(
   return out;
 }
 
-function downsampleToInt16(
+function downsampleToFloat32(
   input: Float32Array,
   fromRate: number,
   toRate: number,
-): Int16Array {
-  if (fromRate === toRate) {
-    const out = new Int16Array(input.length);
-    for (let i = 0; i < input.length; i++) {
-      const s = Math.max(-1, Math.min(1, input[i]!));
-      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-    }
-    return out;
-  }
+): Float32Array {
+  if (fromRate === toRate) return new Float32Array(input);
   const ratio = fromRate / toRate;
   const outLen = Math.max(1, Math.round(input.length / ratio));
-  const out = new Int16Array(outLen);
+  const out = new Float32Array(outLen);
   for (let i = 0; i < outLen; i++) {
     const start = Math.floor(i * ratio);
     const end = Math.min(input.length, Math.floor((i + 1) * ratio));
@@ -179,7 +179,22 @@ function downsampleToInt16(
       sum += input[j]!;
       count++;
     }
-    const s = Math.max(-1, Math.min(1, count ? sum / count : 0));
+    out[i] = count ? sum / count : 0;
+  }
+  return out;
+}
+
+function float32ToInt16WithRamp(
+  input: Float32Array,
+  startGain: number,
+  endGain: number,
+): Int16Array {
+  const out = new Int16Array(input.length);
+  const denom = Math.max(1, input.length - 1);
+  const delta = endGain - startGain;
+  for (let i = 0; i < input.length; i++) {
+    const g = startGain + (delta * i) / denom;
+    const s = Math.max(-1, Math.min(1, input[i]! * g));
     out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return out;
@@ -280,6 +295,9 @@ export function installVoiceComms(): void {
   let ws: WebSocket | null = null;
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
+  let playBus: GainNode | null = null;
+  let mediaDest: MediaStreamAudioDestinationNode | null = null;
+  let audioEl: HTMLAudioElement | null = null;
   let captureNode: AudioNode | null = null;
   let workletPort: MessagePort | null = null;
   let silentGain: GainNode | null = null;
@@ -288,7 +306,14 @@ export function installVoiceComms(): void {
   let ambientDelayTimer: ReturnType<typeof setTimeout> | null = null;
   let ambientActive = false;
   let pendingAmbientMode: "thinking" | "building" = "thinking";
+  let lastUserSpeechAt = 0;
   let nextPlayTime = 0;
+  let resGain = 1.0;
+  const speakerRmsRing: Array<{
+    startSec: number;
+    endSec: number;
+    rms: number;
+  }> = [];
   const activeSources = new Set<AudioBufferSourceNode>();
   let captionRole: "user" | "assistant" | null = null;
   let captionText = "";
@@ -314,6 +339,7 @@ export function installVoiceComms(): void {
   };
 
   const requestAmbient = (mode: "thinking" | "building") => {
+    if (Date.now() - lastUserSpeechAt < USER_SPEECH_AMBIENT_SUPPRESS_MS) return;
     pendingAmbientMode = mode;
     if (ambientActive) {
       ambient?.setMode(mode);
@@ -322,7 +348,10 @@ export function installVoiceComms(): void {
     if (ambientDelayTimer) return;
     ambientDelayTimer = setTimeout(() => {
       ambientDelayTimer = null;
-      if (phase === "tool") {
+      if (
+        phase === "tool" &&
+        Date.now() - lastUserSpeechAt >= USER_SPEECH_AMBIENT_SUPPRESS_MS
+      ) {
         ambientActive = true;
         ambient?.setMode(pendingAmbientMode);
       }
@@ -368,7 +397,7 @@ export function installVoiceComms(): void {
   };
 
   const playReceiptChime = () => {
-    if (!audioCtx) return;
+    if (!audioCtx || !playBus) return;
     try {
       if (audioCtx.state === "suspended") void audioCtx.resume();
       const now = audioCtx.currentTime;
@@ -381,14 +410,60 @@ export function installVoiceComms(): void {
       gain.gain.exponentialRampToValueAtTime(0.05, now + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
       osc.connect(gain);
-      gain.connect(audioCtx.destination);
+      gain.connect(playBus);
       osc.start(now);
       osc.stop(now + 0.09);
     } catch {}
   };
 
+  const recordSpeakerEnvelope = (
+    chan: Float32Array,
+    startSec: number,
+    sampleRateHz: number,
+  ) => {
+    const blockSamples = Math.max(1, Math.round(sampleRateHz * 0.04));
+    for (let off = 0; off < chan.length; off += blockSamples) {
+      const end = Math.min(chan.length, off + blockSamples);
+      let sumSq = 0;
+      for (let i = off; i < end; i++) {
+        const v = chan[i]!;
+        sumSq += v * v;
+      }
+      const rms = Math.sqrt(sumSq / (end - off));
+      speakerRmsRing.push({
+        startSec: startSec + off / sampleRateHz,
+        endSec: startSec + end / sampleRateHz,
+        rms,
+      });
+    }
+    if (audioCtx) {
+      const cutoff = audioCtx.currentTime - RES_WINDOW_SEC - 0.1;
+      while (speakerRmsRing.length > 0 && speakerRmsRing[0]!.endSec < cutoff) {
+        speakerRmsRing.shift();
+      }
+    }
+  };
+
+  const peakSpeakerRms = (fromSec: number, toSec: number): number => {
+    let peak = 0;
+    while (
+      speakerRmsRing.length > 0 &&
+      speakerRmsRing[0]!.endSec < fromSec - 0.1
+    ) {
+      speakerRmsRing.shift();
+    }
+    for (const entry of speakerRmsRing) {
+      if (entry.endSec >= fromSec && entry.startSec <= toSec) {
+        if (entry.rms > peak) peak = entry.rms;
+      }
+    }
+    return peak;
+  };
+
   const stopPlayback = () => {
     fadeOutAmbient();
+    speakerRmsRing.length = 0;
+    resGain = 1.0;
     for (const src of activeSources) {
       try {
         src.stop();
@@ -399,7 +474,7 @@ export function installVoiceComms(): void {
   };
 
   const playPcmChunk = (b64: string) => {
-    if (!audioCtx) return;
+    if (!audioCtx || !playBus) return;
     if (audioCtx.state === "suspended") void audioCtx.resume();
     const pcm = base64ToInt16(b64);
     if (!pcm.length) return;
@@ -408,7 +483,7 @@ export function installVoiceComms(): void {
     for (let i = 0; i < pcm.length; i++) chan[i] = pcm[i]! / 32768;
     const src = audioCtx.createBufferSource();
     src.buffer = buffer;
-    src.connect(audioCtx.destination);
+    src.connect(playBus);
     // Feed exact reference samples (resampled to AudioContext rate) into the
     // NLMS AEC worklet so correlated speaker echo is cancelled while preserving
     // full-duplex barge-in.
@@ -423,6 +498,7 @@ export function installVoiceComms(): void {
     const now = audioCtx.currentTime;
     const startAt = Math.max(now + 0.015, nextPlayTime);
     nextPlayTime = startAt + buffer.duration;
+    recordSpeakerEnvelope(chan, startAt, OUTPUT_SAMPLE_RATE);
     activeSources.add(src);
     src.onended = () => {
       activeSources.delete(src);
@@ -431,7 +507,28 @@ export function installVoiceComms(): void {
       }
     };
     src.start(startAt);
-    if (phase !== "speaking" && phase !== "tool") setPhase("speaking");
+    if (phase !== "speaking") setPhase("speaking");
+  };
+
+  const releaseAudioElement = () => {
+    if (audioEl) {
+      try {
+        audioEl.pause();
+        audioEl.srcObject = null;
+        audioEl.remove();
+      } catch {}
+      audioEl = null;
+    }
+    mediaDest = null;
+  };
+
+  const fallbackToDirectDestination = () => {
+    if (!audioCtx || !playBus) return;
+    try {
+      playBus.disconnect();
+      playBus.connect(audioCtx.destination);
+    } catch {}
+    releaseAudioElement();
   };
 
   const teardown = (keepError = false) => {
@@ -440,6 +537,7 @@ export function installVoiceComms(): void {
     clearReconnectTimer();
     clearAmbientDelay();
     ambientActive = false;
+    lastUserSpeechAt = 0;
     stopPlayback();
     if (ambient) {
       ambient.destroy();
@@ -470,6 +568,13 @@ export function installVoiceComms(): void {
       } catch {}
       silentGain = null;
     }
+    if (playBus) {
+      try {
+        playBus.disconnect();
+      } catch {}
+      playBus = null;
+    }
+    releaseAudioElement();
     if (stream) {
       for (const t of stream.getTracks()) t.stop();
       stream = null;
@@ -495,11 +600,29 @@ export function installVoiceComms(): void {
 
   const handlePcmInput = (samples: Float32Array) => {
     if (muted || !ws || ws.readyState !== WebSocket.OPEN || !audioCtx) return;
-    const pcm = downsampleToInt16(
+    const pcm16f = downsampleToFloat32(
       samples,
       audioCtx.sampleRate,
       INPUT_SAMPLE_RATE,
     );
+    let sumSq = 0;
+    for (let i = 0; i < pcm16f.length; i++) {
+      const v = pcm16f[i]!;
+      sumSq += v * v;
+    }
+    const micRms = Math.sqrt(sumSq / Math.max(1, pcm16f.length));
+    const now = audioCtx.currentTime;
+    const refRms = peakSpeakerRms(now - RES_WINDOW_SEC, now + 0.03);
+    let targetGain = 1.0;
+    if (refRms >= RES_SPEAKER_ACTIVE_RMS) {
+      const strongNearEnd =
+        micRms > refRms * RES_BARGE_IN_RATIO + RES_BARGE_IN_FLOOR;
+      targetGain = strongNearEnd ? 1.0 : RES_DUCK_GAIN;
+    }
+    const prevGain = resGain;
+    const alpha = targetGain > prevGain ? 0.65 : 0.35;
+    resGain = prevGain + (targetGain - prevGain) * alpha;
+    const pcm = float32ToInt16WithRamp(pcm16f, prevGain, resGain);
     ws.send(pcm.buffer);
   };
 
@@ -558,7 +681,6 @@ export function installVoiceComms(): void {
               ? "Sending to agent…"
               : "Checking agents…",
           );
-          requestAmbient("thinking");
         } else if (s === "error") {
           if (msg.recoverable === true) {
             return;
@@ -569,9 +691,9 @@ export function installVoiceComms(): void {
         }
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
+        lastUserSpeechAt = 0;
         playReceiptChime();
         setPhase("tool", `Working…`);
-        requestAmbient("thinking");
         captionRole = null;
         captionText = "";
         captionEl.textContent = `Sent to ${agent}: ${msg.message}`;
@@ -606,11 +728,22 @@ export function installVoiceComms(): void {
         typeof msg.text === "string" &&
         (msg.role === "user" || msg.role === "assistant")
       ) {
+        if (msg.role === "user") {
+          lastUserSpeechAt = Date.now();
+          fadeOutAmbient();
+        }
         if (captionRole !== msg.role) {
           captionRole = msg.role;
           captionText = "";
         }
-        captionText = `${captionText}${msg.text}`.slice(-240);
+        const sep =
+          captionText &&
+          !/\s$/.test(captionText) &&
+          !/^\s/.test(msg.text) &&
+          msg.role === "assistant"
+            ? " "
+            : "";
+        captionText = `${captionText}${sep}${msg.text}`.slice(-240);
         const prefix = msg.role === "user" ? "You: " : "Recurse: ";
         captionEl.textContent = `${prefix}${captionText.trim()}`;
       }
@@ -647,7 +780,40 @@ export function installVoiceComms(): void {
     setPhase("connecting");
 
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      // Create AudioContext, MediaStreamAudioDestinationNode, and offscreen
+      // <audio> sink synchronously inside the click gesture BEFORE awaiting
+      // getUserMedia(), so iOS Safari VPIO hardware AEC binds cleanly without
+      // expiring the user-gesture autoplay token.
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      audioCtx = new AudioCtor();
+      if (audioCtx.state === "suspended") void audioCtx.resume();
+
+      playBus = audioCtx.createGain();
+      if (typeof audioCtx.createMediaStreamDestination === "function") {
+        mediaDest = audioCtx.createMediaStreamDestination();
+        playBus.connect(mediaDest);
+        const el = document.createElement("audio");
+        el.className = "voice-audio-sink";
+        el.autoplay = true;
+        el.setAttribute("playsinline", "");
+        el.setAttribute("webkit-playsinline", "");
+        el.setAttribute("autoplay", "");
+        el.srcObject = mediaDest.stream;
+        document.body.append(el);
+        audioEl = el;
+        void el.play().catch(() => {
+          if (audioEl === el) fallbackToDirectDestination();
+        });
+      } else {
+        playBus.connect(audioCtx.destination);
+      }
+
+      ambient = createAmbientBed(audioCtx, playBus);
+
+      const captured = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
@@ -655,19 +821,17 @@ export function installVoiceComms(): void {
           channelCount: 1,
         },
       });
-      const AudioCtor =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext })
-          .webkitAudioContext;
-      audioCtx = new AudioCtor();
+      if (userClosing || !audioCtx) {
+        for (const t of captured.getTracks()) t.stop();
+        return;
+      }
+      stream = captured;
       if (audioCtx.state === "suspended") await audioCtx.resume();
 
       const source = audioCtx.createMediaStreamSource(stream);
       silentGain = audioCtx.createGain();
       silentGain.gain.value = 0;
       silentGain.connect(audioCtx.destination);
-
-      ambient = createAmbientBed(audioCtx, audioCtx.destination);
 
       if (audioCtx.audioWorklet) {
         workletUrl = URL.createObjectURL(

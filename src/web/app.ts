@@ -8,7 +8,11 @@ import { readFile } from "node:fs/promises";
 import { FffWorker } from "../extensions/extra/fff/fff_worker";
 import { registerExplorerRoutes } from "./explorer";
 import { registerTerminalRoutes } from "./terminal";
-import { registerVoiceRoutes } from "./voice";
+import {
+  describeVoiceActivity,
+  extractAssistantText,
+  registerVoiceRoutes,
+} from "./voice";
 import { GEMINI_CREDENTIAL } from "../auth";
 
 import { buildInstance, type Instance } from "../agents/instance";
@@ -698,12 +702,17 @@ export async function buildApp(options: AppOptions): Promise<App> {
       const cwd = await filesDeps.imageCwd(cid).catch(() => null);
       const [liveStatus] = durable.liveStatus(cid);
       const shells = shellView(cid);
-      const runningShell = shells.items.find((s) => s.status === "running");
-      const activity = runningShell
-        ? `running a command`
-        : liveStatus === "running"
-          ? `working through tools`
-          : null;
+      const runningShell = shells.items.some((s) => s.status === "running");
+      const live =
+        liveStatus === "running"
+          ? await durable.live(cid).catch(() => undefined)
+          : undefined;
+      const activity =
+        liveStatus === "running"
+          ? describeVoiceActivity(live, runningShell).activity
+          : runningShell
+            ? "running a command"
+            : null;
       return {
         id: String(c.id),
         title: typeof c.title === "string" ? c.title : "",
@@ -715,6 +724,46 @@ export async function buildApp(options: AppOptions): Promise<App> {
         activity,
       };
     },
+    liveState: async (cid) => {
+      const c = conversations.load(cid, { withPending: false });
+      if (!c) return null;
+      const [liveStatus, runId] = durable.liveStatus(cid);
+      const shells = shellView(cid);
+      const runningShell = shells.items.some((s) => s.status === "running");
+      if (liveStatus !== "running") {
+        return {
+          status: typeof c.status === "string" ? c.status : "idle",
+          runId: null,
+          liveText: "",
+          generationKey: null,
+          toolRunning: runningShell,
+          activity: runningShell ? "running a command" : null,
+          replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
+        };
+      }
+      const live = await durable.live(cid).catch(() => undefined);
+      const liveText = extractAssistantText(live?.generation?.message?.content);
+      const attempt = live?.generation?.attempt ?? 0;
+      const activeRunId =
+        live?.run?.taskId !== undefined ? String(live.run.taskId) : runId;
+      const generationKey = live?.generation?.message
+        ? `${activeRunId ?? "run"}:${attempt}`
+        : null;
+      const { activity, toolRunning } = describeVoiceActivity(
+        live,
+        runningShell,
+      );
+      return {
+        status: "running",
+        runId: activeRunId ?? runId,
+        liveText,
+        generationKey,
+        toolRunning,
+        activity,
+        replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
+      };
+    },
+    subscribe: (cid, listener) => durable.subscribeView(cid, listener),
     recentMessages: async (cid, limit) => {
       const page = await transcript(cid, { limit: Math.max(limit * 6, 30) });
       if (!page) return [];
@@ -724,21 +773,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
           | { role?: string; content?: unknown }
           | undefined;
         if (!msg || (msg.role !== "user" && msg.role !== "assistant")) continue;
-        let text = "";
-        if (typeof msg.content === "string") text = msg.content;
-        else if (Array.isArray(msg.content)) {
-          text = msg.content
-            .map((p) =>
-              p &&
-              typeof p === "object" &&
-              (p as { type?: string }).type === "text" &&
-              typeof (p as { text?: string }).text === "string"
-                ? (p as { text: string }).text
-                : "",
-            )
-            .filter(Boolean)
-            .join("\n");
-        }
+        const text = extractAssistantText(msg.content);
         if (text.trim()) out.push({ role: msg.role, text });
       }
       return out.slice(-limit);

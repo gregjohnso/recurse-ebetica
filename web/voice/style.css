@@ -191,3 +191,10 @@ html[data-tui] #voice-bar {
 html[data-embed] #voice-btn {
   display: none;
 }
+.voice-audio-sink {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}

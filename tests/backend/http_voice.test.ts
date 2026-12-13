@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { startServer } from "../../src/server";
 import { Router, jsonResponse } from "../../src/web/router";
 import {
+  describeVoiceActivity,
+  extractCompleteSentences,
   registerVoiceRoutes,
+  type VoiceLiveState,
   type VoiceMessageSnippet,
 } from "../../src/web/voice";
 
@@ -689,6 +692,354 @@ test("flushing a real operator utterance mutes pending speakingAllowed and runni
         (e) => e.event === "voice_speak" && e.fields?.kind === "progress",
       ),
     ).toBe(false);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});
+
+test("extractCompleteSentences and describeVoiceActivity handle streaming boundaries and tool modes", () => {
+  expect(
+    extractCompleteSentences("Too short. Now this completes a sentence.", 0),
+  ).toEqual({
+    sentences: ["Too short. Now this completes a sentence."],
+    nextIndex: 41,
+  });
+
+  // Path fragment at end-of-stream waits for the extension before splitting.
+  expect(extractCompleteSentences("I updated src/web/voice.", 0)).toEqual({
+    sentences: [],
+    nextIndex: 0,
+  });
+  expect(
+    extractCompleteSentences(
+      "I updated src/web/voice.ts and verified the build.",
+      0,
+    ),
+  ).toEqual({
+    sentences: ["I updated src/web/voice.ts and verified the build."],
+    nextIndex: 50,
+  });
+
+  // Paragraph break splits once >= 20 chars.
+  expect(
+    extractCompleteSentences(
+      "First paragraph without punctuation\n\nSecond paragraph still streaming",
+      0,
+    ),
+  ).toEqual({
+    sentences: ["First paragraph without punctuation"],
+    nextIndex: 37,
+  });
+
+  // Unclosed code fence does not split prematurely.
+  expect(
+    extractCompleteSentences("Running snippet:\n```ts\nconsole.log('hi.');", 0),
+  ).toEqual({
+    sentences: [],
+    nextIndex: 0,
+  });
+
+  expect(describeVoiceActivity(undefined, false)).toEqual({
+    activity: "thinking",
+    toolRunning: false,
+  });
+  expect(
+    describeVoiceActivity(
+      { tools: [{ name: "read", status: "running" }] },
+      false,
+    ),
+  ).toEqual({
+    activity: "reading code",
+    toolRunning: true,
+  });
+  expect(
+    describeVoiceActivity(
+      { tools: [{ name: "edit", status: "running" }] },
+      false,
+    ),
+  ).toEqual({
+    activity: "editing code",
+    toolRunning: true,
+  });
+  expect(
+    describeVoiceActivity(
+      { tools: [{ name: "bash", status: "running" }] },
+      false,
+    ),
+  ).toEqual({
+    activity: "running a command",
+    toolRunning: true,
+  });
+});
+
+test("streaming voice speaks sentences incrementally, queues behind turnComplete, flushes tail instantly on finish, and locks English setup", async () => {
+  const upstreamReceived: Array<Record<string, unknown>> = [];
+  const spokenPrompts: string[] = [];
+  let upstreamSocket: { send(data: string): void } | null = null;
+  let holdFirstTurn = true;
+  let firstSpeakText = "";
+
+  const completeUpstreamSpeak = (text: string) => {
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text },
+          modelTurn: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: "audio/pcm;rate=24000",
+                  data: Buffer.from([1, 2, 3, 4]).toString("base64"),
+                },
+              },
+            ],
+          },
+          turnComplete: true,
+        },
+      }),
+    );
+  };
+
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      open(ws) {
+        upstreamSocket = ws;
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        upstreamReceived.push(msg);
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+          return;
+        }
+        const rt = msg.realtimeInput as { text?: string } | undefined;
+        if (rt?.text && rt.text.startsWith("[SPEAK]")) {
+          const text = rt.text.replace(/^\[SPEAK\]\s*/, "");
+          spokenPrompts.push(text);
+          if (holdFirstTurn && spokenPrompts.length === 1) {
+            firstSpeakText = text;
+            return;
+          }
+          completeUpstreamSpeak(text);
+        }
+      },
+    },
+  });
+
+  const subscribers = new Set<() => void>();
+  const notifyView = () => {
+    for (const fn of subscribers) fn();
+  };
+
+  const messages: VoiceMessageSnippet[] = [];
+  let live: VoiceLiveState = {
+    status: "idle",
+    runId: null,
+    liveText: "",
+    generationKey: null,
+    toolRunning: false,
+    activity: null,
+    replied_at: 1000,
+  };
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    // Long idle watch interval proves instant wakeup via subscribe + fast live poll.
+    watchIntervalMs: 5000,
+    livePollIntervalMs: 40,
+    listAgents: () => [],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "recurse",
+      status: live.status,
+      queued: 0,
+      replied_at: live.replied_at ?? null,
+      cwd: "/tmp",
+      activity: live.activity ?? null,
+    }),
+    liveState: async () => ({ ...live }),
+    subscribe: (_cid, listener) => {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+    recentMessages: async () => [...messages],
+    deliver: async () => "msg-1",
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1`,
+    );
+    ws.onmessage = (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    };
+    const waitFor = (pred: () => boolean, timeoutMs = 2000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(
+                `Timed out; spoken=${JSON.stringify(spokenPrompts)} events=${JSON.stringify(received)}`,
+              ),
+            );
+          setTimeout(check, 15);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+
+    // Verify setup locks/hints English speech recognition and synthesis.
+    const setupMsg = upstreamReceived.find((m) => "setup" in m)?.setup as
+      | {
+          generationConfig?: { speechConfig?: { languageCode?: string } };
+          inputAudioTranscription?: { languageCodes?: string[] };
+          systemInstruction?: { parts?: Array<{ text?: string }> };
+        }
+      | undefined;
+    expect(setupMsg?.generationConfig?.speechConfig?.languageCode).toBe(
+      "en-US",
+    );
+    expect(setupMsg?.inputAudioTranscription?.languageCodes).toEqual(["en-US"]);
+    expect(setupMsg?.systemInstruction?.parts?.[0]?.text ?? "").toContain(
+      "English",
+    );
+
+    // 1. Agent starts running a tool before text streams -> working event emitted.
+    live = {
+      status: "running",
+      runId: "run-1",
+      liveText: "",
+      generationKey: null,
+      toolRunning: true,
+      activity: "editing code",
+      replied_at: 1000,
+    };
+    notifyView();
+    await waitFor(() =>
+      received.some(
+        (m) => m.type === "working" && m.activity === "editing code",
+      ),
+    );
+
+    // 2. Sentence 1 arrives while running -> spoken immediately!
+    const s1 = "First sentence finished streaming right away.";
+    const s2 = "Second sentence arrived while speaking.";
+    live = {
+      status: "running",
+      runId: "run-1",
+      liveText: s1,
+      generationKey: "run-1:1",
+      toolRunning: false,
+      activity: "thinking",
+      replied_at: 1000,
+    };
+    notifyView();
+    await waitFor(() => spokenPrompts.length === 1);
+    expect(spokenPrompts).toEqual([s1]);
+
+    // 3. Sentence 2 arrives BEFORE sentence 1's turnComplete -> MUST be queued, not sent yet!
+    live = {
+      status: "running",
+      runId: "run-1",
+      liveText: `${s1} ${s2}`,
+      generationKey: "run-1:1",
+      toolRunning: false,
+      activity: "thinking",
+      replied_at: 1000,
+    };
+    notifyView();
+    await new Promise((r) => setTimeout(r, 120));
+    expect(spokenPrompts).toEqual([s1]);
+
+    // 4. Sentence 1 completes -> sentence 2 is immediately dispatched!
+    holdFirstTurn = false;
+    completeUpstreamSpeak(firstSpeakText);
+    await waitFor(() => spokenPrompts.length === 2);
+    expect(spokenPrompts).toEqual([s1, s2]);
+    await waitFor(
+      () => received.filter((m) => m.type === "turnComplete").length >= 2,
+    );
+
+    // 5. Turn finishes with the exact same two sentences -> ZERO duplicate speech!
+    messages.push({ role: "assistant", text: `${s1} ${s2}` });
+    live = {
+      status: "idle",
+      runId: null,
+      liveText: "",
+      generationKey: null,
+      toolRunning: false,
+      activity: null,
+      replied_at: 1001,
+    };
+    notifyView();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(spokenPrompts).toEqual([s1, s2]);
+
+    // 6. Second turn with a short (<20 char) tail flushed IMMEDIATELY on turn finish via subscribe!
+    const t1 = "Streaming reply starts with one full sentence.";
+    const tail = "All done!";
+    live = {
+      status: "running",
+      runId: "run-2",
+      liveText: `${t1} ${tail}`,
+      generationKey: "run-2:1",
+      toolRunning: false,
+      activity: "thinking",
+      replied_at: 1001,
+    };
+    notifyView();
+    await waitFor(() => spokenPrompts.length === 3);
+    expect(spokenPrompts[2]).toBe(t1);
+
+    const finishStarted = Date.now();
+    messages.push({ role: "assistant", text: `${t1} ${tail}` });
+    live = {
+      status: "idle",
+      runId: null,
+      liveText: "",
+      generationKey: null,
+      toolRunning: false,
+      activity: null,
+      replied_at: 1002,
+    };
+    notifyView();
+    await waitFor(() => spokenPrompts.length === 4);
+    expect(Date.now() - finishStarted).toBeLessThan(600);
+    expect(spokenPrompts).toEqual([s1, s2, t1, tail]);
 
     ws.close(1000, "test complete");
   } finally {
