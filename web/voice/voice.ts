@@ -8,6 +8,17 @@ import { STOP_ICON, VOICE_ICON, VOICE_MUTE_ICON } from "../icons.js";
 
 const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
+const VOICE_STORAGE_KEY = "recurse.voiceName";
+const DEFAULT_VOICES = [
+  "Aoede",
+  "Puck",
+  "Kore",
+  "Charon",
+  "Fenrir",
+  "Leda",
+  "Orus",
+  "Zephyr",
+];
 
 const WORKLET_CODE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
@@ -115,6 +126,28 @@ export function installVoiceComms(): void {
 
   const actions = document.createElement("div");
   actions.className = "voice-actions";
+  const voiceSelect = document.createElement("select");
+  voiceSelect.className = "voice-select";
+  voiceSelect.title = "Voice";
+  voiceSelect.setAttribute("aria-label", "Voice");
+  let selectedVoice = "Aoede";
+  try {
+    const saved = localStorage.getItem(VOICE_STORAGE_KEY);
+    if (saved && DEFAULT_VOICES.includes(saved)) selectedVoice = saved;
+  } catch {}
+  const fillVoices = (names: string[]) => {
+    voiceSelect.replaceChildren(
+      ...names.map((name) => {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        opt.selected = name === selectedVoice;
+        return opt;
+      }),
+    );
+  };
+  fillVoices(DEFAULT_VOICES);
+
   const muteBtn = document.createElement("button");
   muteBtn.type = "button";
   muteBtn.className = "voice-action-btn";
@@ -129,7 +162,7 @@ export function installVoiceComms(): void {
   endBtn.setAttribute("aria-label", "End voice call");
   endBtn.innerHTML = STOP_ICON;
 
-  actions.append(muteBtn, endBtn);
+  actions.append(voiceSelect, muteBtn, endBtn);
   bar.append(dot, copy, actions);
   shell.prepend(bar);
 
@@ -338,7 +371,10 @@ export function installVoiceComms(): void {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const cid =
       state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
-    const qs = cid ? `?cid=${encodeURIComponent(cid)}` : "";
+    const params = new URLSearchParams();
+    if (cid) params.set("cid", cid);
+    if (selectedVoice) params.set("voice", selectedVoice);
+    const qs = params.toString() ? `?${params.toString()}` : "";
     const socket = new WebSocket(
       `${proto}//${location.host}/api/voice/ws${qs}`,
     );
@@ -421,6 +457,17 @@ export function installVoiceComms(): void {
     if (phase === "listening") setPhase("listening");
   });
 
+  voiceSelect.addEventListener("change", () => {
+    selectedVoice = voiceSelect.value || "Aoede";
+    try {
+      localStorage.setItem(VOICE_STORAGE_KEY, selectedVoice);
+    } catch {}
+    if (phase !== "idle" && phase !== "error") {
+      teardown(false);
+      void start();
+    }
+  });
+
   endBtn.addEventListener("click", () => teardown(false));
 
   window.addEventListener("recurse:selection-change", () => {
@@ -435,8 +482,10 @@ export function installVoiceComms(): void {
   // Hide the voice button cleanly if Gemini is not configured.
   void fetch("/api/voice/status")
     .then((r) => (r.ok ? r.json() : null))
-    .then((data: { available?: boolean } | null) => {
+    .then((data: { available?: boolean; voices?: string[] } | null) => {
       if (data && data.available === false) btn.hidden = true;
+      if (Array.isArray(data?.voices) && data.voices.length)
+        fillVoices(data.voices);
     })
     .catch(() => {});
 }

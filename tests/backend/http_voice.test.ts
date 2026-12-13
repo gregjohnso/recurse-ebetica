@@ -67,7 +67,9 @@ test("voice status requires operator auth and reports availability without expos
   ).dispatch(exchange("/api/voice/status", { operator: true }));
   expect(okRes.status).toBe(200);
   const body = (await okRes.json()) as Record<string, unknown>;
-  expect(body).toEqual({ available: true, model: "gemini-4-live" });
+  expect(body.available).toBe(true);
+  expect(body.model).toBe("gemini-4-live");
+  expect(Array.isArray(body.voices)).toBe(true);
   expect(JSON.stringify(body)).not.toContain("test-key");
 
   await expect(
@@ -104,7 +106,7 @@ test("voice websocket enforces operator auth and same-origin and preserves cid",
   ).rejects.toThrow("cross-origin WebSocket rejected");
 
   let upgradedData: unknown = null;
-  const ex = exchange("/api/voice/ws?cid=abc123", {
+  const ex = exchange("/api/voice/ws?cid=abc123&voice=Puck", {
     operator: true,
     host: "127.0.0.1:8787",
     origin: "http://127.0.0.1:8787",
@@ -116,7 +118,25 @@ test("voice websocket enforces operator auth and same-origin and preserves cid",
   };
   const upgraded = await dispatch(ex);
   expect(upgraded.status).toBe(101);
-  expect(upgradedData).toEqual({ kind: "voice", cid: "abc123" });
+  expect(upgradedData).toEqual({ kind: "voice", cid: "abc123", voice: "Puck" });
+
+  let fallbackData: unknown = null;
+  const exBad = exchange("/api/voice/ws?cid=abc123&voice=NotAVoice", {
+    operator: true,
+    host: "127.0.0.1:8787",
+    origin: "http://127.0.0.1:8787",
+    upgrade: true,
+  });
+  exBad.upgrade = (data: unknown) => {
+    fallbackData = data;
+    return true;
+  };
+  await dispatch(exBad);
+  expect(fallbackData).toEqual({
+    kind: "voice",
+    cid: "abc123",
+    voice: "Aoede",
+  });
 });
 
 test("simulated multi-turn voice conversation gates unprompted speech, deduplicates sends, speaks only agent replies, and stays alive across turns", async () => {

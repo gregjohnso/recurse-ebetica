@@ -11,6 +11,17 @@ const GEMINI_LIVE_MODEL = "models/gemini-4-live";
 const GEMINI_LIVE_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const DEFAULT_VOICE_NAME = "Aoede";
+export const GEMINI_VOICES = [
+  "Aoede",
+  "Puck",
+  "Kore",
+  "Charon",
+  "Fenrir",
+  "Leda",
+  "Orus",
+  "Zephyr",
+] as const;
+const ALLOWED_VOICES: ReadonlySet<string> = new Set(GEMINI_VOICES);
 const WATCH_INTERVAL_MS = 800;
 const TRANSCRIPT_FLUSH_MS = 900;
 const DEDUPE_WINDOW_MS = 10_000;
@@ -20,6 +31,7 @@ const MAX_SNIPPET_CHARS = 1600;
 export interface VoiceSocketData {
   readonly kind: "voice";
   cid: string;
+  voice: string;
 }
 
 export interface VoiceAgentSummary {
@@ -52,6 +64,7 @@ interface VoiceSession {
   ws: ServerWebSocket<VoiceSocketData>;
   upstream: WebSocket | null;
   cid: string;
+  voice: string;
   ready: boolean;
   closed: boolean;
   speakingAllowed: boolean;
@@ -218,7 +231,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: DEFAULT_VOICE_NAME },
+                prebuiltVoiceConfig: { voiceName: session.voice },
               },
             },
           },
@@ -403,7 +416,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     if (!isOperator(ex) || agentMarked(ex))
       throw new HttpError(403, "operator authentication required");
     const key = await deps.apiKey();
-    return jsonResponse({ available: !!key, model: "gemini-4-live" });
+    return jsonResponse({
+      available: !!key,
+      model: "gemini-4-live",
+      voices: [...GEMINI_VOICES],
+    });
   });
 
   router.get("/api/voice/ws", async (ex) => {
@@ -413,7 +430,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       throw new HttpError(403, "cross-origin WebSocket rejected");
     if (!ex.upgrade) throw new HttpError(426, "WebSocket upgrade unavailable");
     const cid = ex.url.searchParams.get("cid") ?? "";
-    const data: VoiceSocketData = { kind: "voice", cid };
+    const requestedVoice = ex.url.searchParams.get("voice") ?? "";
+    const voice = ALLOWED_VOICES.has(requestedVoice)
+      ? requestedVoice
+      : DEFAULT_VOICE_NAME;
+    const data: VoiceSocketData = { kind: "voice", cid, voice };
     if (!ex.upgrade(data))
       throw new HttpError(426, "WebSocket upgrade required");
     return new Response(null, { status: 101 });
@@ -425,6 +446,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         ws,
         upstream: null,
         cid: ws.data.cid,
+        voice: ws.data.voice || DEFAULT_VOICE_NAME,
         ready: false,
         closed: false,
         speakingAllowed: false,
