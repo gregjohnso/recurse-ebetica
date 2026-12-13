@@ -1,0 +1,437 @@
+// Live Gemini voice comms client: streams 16 kHz Int16 PCM mic audio over
+// /api/voice/ws, plays 24 kHz Int16 PCM responses with instant barge-in, and
+// renders a compact status/caption bar above the composer.
+import { $ } from "../dom.js";
+import { DRAFT, embedded, state } from "../state.js";
+import { ensureStylesheet } from "../util.js";
+import { STOP_ICON, VOICE_ICON, VOICE_MUTE_ICON } from "../icons.js";
+
+const INPUT_SAMPLE_RATE = 16000;
+const OUTPUT_SAMPLE_RATE = 24000;
+
+const WORKLET_CODE = `
+class PcmCaptureProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buf = [];
+    this._len = 0;
+    this._target = 2048;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch || !ch.length) return true;
+    this._buf.push(new Float32Array(ch));
+    this._len += ch.length;
+    if (this._len >= this._target) {
+      const merged = new Float32Array(this._len);
+      let off = 0;
+      for (const part of this._buf) {
+        merged.set(part, off);
+        off += part.length;
+      }
+      this._buf = [];
+      this._len = 0;
+      this.port.postMessage(merged, [merged.buffer]);
+    }
+    return true;
+  }
+}
+registerProcessor("pcm-capture-processor", PcmCaptureProcessor);
+`;
+
+function downsampleToInt16(
+  input: Float32Array,
+  fromRate: number,
+  toRate: number,
+): Int16Array {
+  if (fromRate === toRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]!));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = fromRate / toRate;
+  const outLen = Math.max(1, Math.round(input.length / ratio));
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += input[j]!;
+      count++;
+    }
+    const s = Math.max(-1, Math.min(1, count ? sum / count : 0));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function base64ToInt16(b64: string): Int16Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Int16Array(bytes.buffer);
+}
+
+type VoicePhase =
+  | "idle"
+  | "connecting"
+  | "listening"
+  | "speaking"
+  | "tool"
+  | "error";
+
+export function installVoiceComms(): void {
+  if (embedded) return;
+  const btn = $<HTMLButtonElement>("#voice-btn");
+  const shell = $("#composer-shell");
+  if (!btn || !shell) return;
+
+  btn.innerHTML = VOICE_ICON;
+
+  const bar = document.createElement("div");
+  bar.id = "voice-bar";
+  bar.hidden = true;
+  bar.setAttribute("role", "region");
+  bar.setAttribute("aria-label", "Live voice comms");
+
+  const dot = document.createElement("span");
+  dot.className = "voice-dot";
+  dot.setAttribute("aria-hidden", "true");
+
+  const copy = document.createElement("div");
+  copy.className = "voice-copy";
+  const statusEl = document.createElement("span");
+  statusEl.className = "voice-status";
+  statusEl.setAttribute("role", "status");
+  statusEl.setAttribute("aria-live", "polite");
+  const captionEl = document.createElement("span");
+  captionEl.className = "voice-caption";
+  copy.append(statusEl, captionEl);
+
+  const actions = document.createElement("div");
+  actions.className = "voice-actions";
+  const muteBtn = document.createElement("button");
+  muteBtn.type = "button";
+  muteBtn.className = "voice-action-btn";
+  muteBtn.title = "Mute microphone";
+  muteBtn.setAttribute("aria-label", "Mute microphone");
+  muteBtn.innerHTML = VOICE_ICON;
+
+  const endBtn = document.createElement("button");
+  endBtn.type = "button";
+  endBtn.className = "voice-action-btn end";
+  endBtn.title = "End voice call";
+  endBtn.setAttribute("aria-label", "End voice call");
+  endBtn.innerHTML = STOP_ICON;
+
+  actions.append(muteBtn, endBtn);
+  bar.append(dot, copy, actions);
+  shell.prepend(bar);
+
+  let phase: VoicePhase = "idle";
+  let muted = false;
+  let ws: WebSocket | null = null;
+  let stream: MediaStream | null = null;
+  let audioCtx: AudioContext | null = null;
+  let captureNode: AudioNode | null = null;
+  let silentGain: GainNode | null = null;
+  let workletUrl: string | null = null;
+  let nextPlayTime = 0;
+  const activeSources = new Set<AudioBufferSourceNode>();
+  let captionRole: "user" | "assistant" | null = null;
+  let captionText = "";
+
+  const setPhase = (next: VoicePhase, label?: string) => {
+    phase = next;
+    bar.dataset.state = next;
+    bar.hidden = next === "idle";
+    btn.classList.toggle("connecting", next === "connecting");
+    btn.classList.toggle(
+      "active",
+      next === "listening" || next === "speaking" || next === "tool",
+    );
+    btn.setAttribute(
+      "aria-pressed",
+      String(next !== "idle" && next !== "error"),
+    );
+    btn.title = next === "idle" ? "Start voice comms" : "End voice comms";
+    btn.setAttribute("aria-label", btn.title);
+    if (label) {
+      statusEl.textContent = label;
+    } else {
+      statusEl.textContent =
+        next === "connecting"
+          ? "Connecting voice…"
+          : next === "listening"
+            ? muted
+              ? "Muted"
+              : "Listening"
+            : next === "speaking"
+              ? "Speaking"
+              : next === "tool"
+                ? "Talking to agent…"
+                : next === "error"
+                  ? "Voice disconnected"
+                  : "";
+    }
+  };
+
+  const stopPlayback = () => {
+    for (const src of activeSources) {
+      try {
+        src.stop();
+      } catch {}
+    }
+    activeSources.clear();
+    nextPlayTime = 0;
+  };
+
+  const playPcmChunk = (b64: string) => {
+    if (!audioCtx) return;
+    if (audioCtx.state === "suspended") void audioCtx.resume();
+    const pcm = base64ToInt16(b64);
+    if (!pcm.length) return;
+    const buffer = audioCtx.createBuffer(1, pcm.length, OUTPUT_SAMPLE_RATE);
+    const chan = buffer.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) chan[i] = pcm[i]! / 32768;
+    const src = audioCtx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+    const startAt = Math.max(now + 0.015, nextPlayTime);
+    nextPlayTime = startAt + buffer.duration;
+    activeSources.add(src);
+    src.onended = () => {
+      activeSources.delete(src);
+      if (activeSources.size === 0 && phase === "speaking") {
+        setPhase("listening");
+      }
+    };
+    src.start(startAt);
+    if (phase !== "speaking" && phase !== "tool") setPhase("speaking");
+  };
+
+  const teardown = (keepError = false) => {
+    stopPlayback();
+    if (ws) {
+      try {
+        if (
+          ws.readyState === WebSocket.OPEN ||
+          ws.readyState === WebSocket.CONNECTING
+        ) {
+          ws.close(1000, "hangup");
+        }
+      } catch {}
+      ws = null;
+    }
+    if (captureNode) {
+      try {
+        captureNode.disconnect();
+      } catch {}
+      captureNode = null;
+    }
+    if (silentGain) {
+      try {
+        silentGain.disconnect();
+      } catch {}
+      silentGain = null;
+    }
+    if (stream) {
+      for (const t of stream.getTracks()) t.stop();
+      stream = null;
+    }
+    if (audioCtx) {
+      void audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+    if (workletUrl) {
+      URL.revokeObjectURL(workletUrl);
+      workletUrl = null;
+    }
+    muted = false;
+    muteBtn.classList.remove("muted");
+    muteBtn.innerHTML = VOICE_ICON;
+    if (!keepError) {
+      captionRole = null;
+      captionText = "";
+      captionEl.textContent = "";
+      setPhase("idle");
+    }
+  };
+
+  const handlePcmInput = (samples: Float32Array) => {
+    if (muted || !ws || ws.readyState !== WebSocket.OPEN || !audioCtx) return;
+    const pcm = downsampleToInt16(
+      samples,
+      audioCtx.sampleRate,
+      INPUT_SAMPLE_RATE,
+    );
+    ws.send(pcm.buffer);
+  };
+
+  const start = async () => {
+    ensureStylesheet("voice-style", "voice.css");
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setPhase("error", "Microphone requires HTTPS and browser support.");
+      return;
+    }
+    captionRole = null;
+    captionText = "";
+    captionEl.textContent = "";
+    setPhase("connecting");
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      audioCtx = new AudioCtor();
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      silentGain.connect(audioCtx.destination);
+
+      if (audioCtx.audioWorklet) {
+        workletUrl = URL.createObjectURL(
+          new Blob([WORKLET_CODE], { type: "application/javascript" }),
+        );
+        await audioCtx.audioWorklet.addModule(workletUrl);
+        const worklet = new AudioWorkletNode(audioCtx, "pcm-capture-processor");
+        worklet.port.onmessage = (event: MessageEvent<Float32Array>) => {
+          if (event.data instanceof Float32Array) handlePcmInput(event.data);
+        };
+        source.connect(worklet);
+        worklet.connect(silentGain);
+        captureNode = worklet;
+      } else {
+        const proc = audioCtx.createScriptProcessor(4096, 1, 1);
+        proc.onaudioprocess = (ev) => {
+          handlePcmInput(ev.inputBuffer.getChannelData(0));
+        };
+        source.connect(proc);
+        proc.connect(silentGain);
+        captureNode = proc;
+      }
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : "Microphone access denied.";
+      setPhase("error", msg);
+      teardown(true);
+      return;
+    }
+
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const cid =
+      state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
+    const qs = cid ? `?cid=${encodeURIComponent(cid)}` : "";
+    const socket = new WebSocket(
+      `${proto}//${location.host}/api/voice/ws${qs}`,
+    );
+    socket.binaryType = "arraybuffer";
+    ws = socket;
+
+    socket.addEventListener("message", (event) => {
+      if (ws !== socket || typeof event.data !== "string") return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(event.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      if (msg.type === "state") {
+        const s = String(msg.state ?? "");
+        if (s === "ready") setPhase("listening");
+        else if (s === "tool")
+          setPhase(
+            "tool",
+            msg.detail === "send_to_agent"
+              ? "Sending to agent…"
+              : "Checking agents…",
+          );
+        else if (s === "error") {
+          setPhase("error", String(msg.detail || "Voice error."));
+          teardown(true);
+        }
+      } else if (msg.type === "audio" && typeof msg.data === "string") {
+        playPcmChunk(msg.data);
+      } else if (msg.type === "interrupted") {
+        stopPlayback();
+        setPhase("listening");
+      } else if (msg.type === "turnComplete") {
+        if (activeSources.size === 0 && phase === "speaking")
+          setPhase("listening");
+      } else if (
+        msg.type === "transcript" &&
+        typeof msg.text === "string" &&
+        (msg.role === "user" || msg.role === "assistant")
+      ) {
+        if (captionRole !== msg.role) {
+          captionRole = msg.role;
+          captionText = "";
+        }
+        captionText = `${captionText}${msg.text}`.slice(-240);
+        const prefix = msg.role === "user" ? "You: " : "Recurse: ";
+        captionEl.textContent = `${prefix}${captionText.trim()}`;
+      }
+    });
+
+    socket.addEventListener("error", () => {
+      if (ws !== socket) return;
+      setPhase("error", "Voice connection failed.");
+      teardown(true);
+    });
+
+    socket.addEventListener("close", () => {
+      if (ws !== socket) return;
+      if (phase !== "error") teardown(false);
+    });
+  };
+
+  btn.addEventListener("click", () => {
+    if (phase === "idle" || phase === "error") void start();
+    else teardown(false);
+  });
+
+  muteBtn.addEventListener("click", () => {
+    muted = !muted;
+    muteBtn.classList.toggle("muted", muted);
+    muteBtn.innerHTML = muted ? VOICE_MUTE_ICON : VOICE_ICON;
+    muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
+    muteBtn.setAttribute("aria-label", muteBtn.title);
+    if (phase === "listening") setPhase("listening");
+  });
+
+  endBtn.addEventListener("click", () => teardown(false));
+
+  window.addEventListener("recurse:selection-change", () => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const cid =
+      state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
+    if (cid) ws.send(JSON.stringify({ type: "switch", cid }));
+  });
+
+  window.addEventListener("beforeunload", () => teardown(false));
+
+  // Hide the voice button cleanly if Gemini is not configured.
+  void fetch("/api/voice/status")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data: { available?: boolean } | null) => {
+      if (data && data.available === false) btn.hidden = true;
+    })
+    .catch(() => {});
+}

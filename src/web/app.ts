@@ -8,6 +8,8 @@ import { readFile } from "node:fs/promises";
 import { FffWorker } from "../extensions/extra/fff/fff_worker";
 import { registerExplorerRoutes } from "./explorer";
 import { registerTerminalRoutes } from "./terminal";
+import { registerVoiceRoutes } from "./voice";
+import { GEMINI_CREDENTIAL } from "../auth";
 
 import { buildInstance, type Instance } from "../agents/instance";
 import type { TranscriptQuery } from "../agents/durable/transcript";
@@ -667,6 +669,110 @@ export async function buildApp(options: AppOptions): Promise<App> {
     cwd: filesDeps.imageCwd,
     signal: instance.shutdownController.signal,
   });
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => {
+      const [, key] = await instance.oauth.storedApiKey(GEMINI_CREDENTIAL);
+      return key;
+    },
+    listAgents: () =>
+      conversations
+        .allConvs({ withPending: false })
+        .filter((c) => typeof c.side_of !== "string")
+        .sort((a, b) => Number(b.updated ?? 0) - Number(a.updated ?? 0))
+        .map((c) => ({
+          id: String(c.id),
+          title: typeof c.title === "string" ? c.title : "",
+          status: typeof c.status === "string" ? c.status : "idle",
+          queued: Number(c.queued ?? 0),
+          replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
+          cwd:
+            typeof c.cwd === "string"
+              ? c.cwd
+              : typeof c.workdir === "string"
+                ? c.workdir
+                : null,
+        })),
+    getAgent: async (cid) => {
+      const c = conversations.load(cid, { withPending: false });
+      if (!c) return null;
+      const cwd = await filesDeps.imageCwd(cid).catch(() => null);
+      return {
+        id: String(c.id),
+        title: typeof c.title === "string" ? c.title : "",
+        status: typeof c.status === "string" ? c.status : "idle",
+        queued: Number(c.queued ?? 0),
+        replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
+        cwd,
+      };
+    },
+    recentMessages: async (cid, limit) => {
+      const page = await transcript(cid, { limit: Math.max(limit * 3, 12) });
+      if (!page) return [];
+      const out: Array<{ role: string; text: string }> = [];
+      for (const [, entry] of page.rows) {
+        const msg = entry.message as
+          | { role?: string; content?: unknown }
+          | undefined;
+        if (!msg || (msg.role !== "user" && msg.role !== "assistant")) continue;
+        let text = "";
+        if (typeof msg.content === "string") text = msg.content;
+        else if (Array.isArray(msg.content)) {
+          text = msg.content
+            .map((p) =>
+              p &&
+              typeof p === "object" &&
+              (p as { type?: string }).type === "text" &&
+              typeof (p as { text?: string }).text === "string"
+                ? (p as { text: string }).text
+                : "",
+            )
+            .filter(Boolean)
+            .join("\n");
+        }
+        if (text.trim()) out.push({ role: msg.role, text });
+      }
+      return out.slice(-limit);
+    },
+    deliver: async (cid, content) => {
+      requireActionReady();
+      const id = await delivery.deliver(cid, content, {
+        requestLegacyRun: false,
+        origin: "operator",
+      });
+      delivery.requestRun(cid);
+      return id;
+    },
+    signal: instance.shutdownController.signal,
+  });
+
+  const websocket = {
+    open(ws: Parameters<typeof terminal.websocket.open>[0]) {
+      const data = ws.data as { kind?: string } | undefined;
+      if (data?.kind === "voice")
+        voice.websocket.open(ws as Parameters<typeof voice.websocket.open>[0]);
+      else terminal.websocket.open(ws);
+    },
+    message(
+      ws: Parameters<typeof terminal.websocket.message>[0],
+      raw: string | Buffer,
+    ) {
+      const data = ws.data as { kind?: string } | undefined;
+      if (data?.kind === "voice")
+        voice.websocket.message(
+          ws as Parameters<typeof voice.websocket.message>[0],
+          raw,
+        );
+      else terminal.websocket.message(ws, raw);
+    },
+    close(ws: Parameters<typeof terminal.websocket.close>[0]) {
+      const data = ws.data as { kind?: string } | undefined;
+      if (data?.kind === "voice")
+        voice.websocket.close(
+          ws as Parameters<typeof voice.websocket.close>[0],
+        );
+      else terminal.websocket.close(ws);
+    },
+  };
 
   const loopLag = new LoopLag({
     logger: logger("loop_lag", sink),
@@ -809,7 +915,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
       running = startServer({
         tailscaleSocket: socket,
         handler,
-        websocket: terminal.websocket,
+        websocket,
         logger: web,
         host: o.host,
         port: o.port,
@@ -823,6 +929,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
           await Promise.allSettled([
             explorer.close(),
             terminal.close(),
+            voice.close(),
           ]).finally(() =>
             instance.shutdown(drained).finally(() => config.close()),
           );
@@ -832,9 +939,11 @@ export async function buildApp(options: AppOptions): Promise<App> {
     } catch (error) {
       // Invariant: The watcher is already running: stop it before failing (port
       // in use).
-      await Promise.allSettled([explorer.close(), terminal.close()]).finally(
-        () => instance.shutdown().finally(() => config.close()),
-      );
+      await Promise.allSettled([
+        explorer.close(),
+        terminal.close(),
+        voice.close(),
+      ]).finally(() => instance.shutdown().finally(() => config.close()));
       throw error;
     }
     loopLag.start();

@@ -220,6 +220,7 @@ import {
 } from "./artifacts/pane.js";
 import { openPullRequestFinder } from "./diff.js";
 import { configureSidePane, relaySideKey } from "./side-pane.js";
+import { installVoiceComms } from "./voice/index.js";
 import * as files from "./files.js";
 import { explorerSearchOwnsKey } from "./explorer/index.js";
 import {
@@ -1177,6 +1178,7 @@ function restoreShortcutPane(): void {
 }
 renderShortcuts();
 restoreShortcutPane();
+installVoiceComms();
 paintKeyState();
 
 window.addEventListener("recurse:update-ready", (event: Event) => {

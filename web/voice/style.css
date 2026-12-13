@@ -1,0 +1,117 @@
+/* Live Gemini voice comms bar docked above the composer. */
+#voice-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+#voice-bar[hidden] {
+  display: none;
+}
+.voice-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition:
+    background var(--motion-fast),
+    transform var(--motion-fast);
+}
+#voice-bar[data-state="connecting"] .voice-dot {
+  background: var(--warn);
+}
+#voice-bar[data-state="listening"] .voice-dot {
+  background: var(--running);
+}
+#voice-bar[data-state="speaking"] .voice-dot {
+  background: var(--accent);
+}
+#voice-bar[data-state="tool"] .voice-dot {
+  background: var(--warn);
+}
+#voice-bar[data-state="error"] .voice-dot {
+  background: var(--danger);
+}
+.voice-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.voice-status {
+  font-weight: 600;
+  color: var(--text);
+}
+#voice-bar[data-state="error"] .voice-status {
+  color: var(--error-text);
+}
+.voice-caption {
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.voice-caption:empty {
+  display: none;
+}
+.voice-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.voice-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--text);
+  cursor: pointer;
+}
+.voice-action-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.voice-action-btn.muted {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.voice-action-btn.end {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+@media (hover: hover) {
+  .voice-action-btn:hover {
+    background: var(--panel);
+    border-color: var(--border-strong);
+  }
+  .voice-action-btn.end:hover {
+    background: color-mix(in srgb, var(--danger) 14%, var(--panel));
+  }
+}
+#voice-btn.active {
+  color: var(--running);
+  background: color-mix(in srgb, var(--running) 14%, transparent);
+}
+#voice-btn.connecting {
+  color: var(--warn);
+}
+#voice-btn[hidden],
+html[data-embed] #voice-btn {
+  display: none;
+}
