@@ -1,204 +1,59 @@
-// Operator-only same-origin Gemini Live voice relay (/api/voice/ws).
-// Keeps the stored Gemini API key strictly on the server, streams 16 kHz PCM
-// audio up, forwards operator speech transcripts straight to the active agent
-// with zero chatbot tool-turn latency, and streams the active agent's replies
-// sentence-by-sentence over 24 kHz PCM with instant barge-in.
+// Operator-only same-origin voice routes (/api/voice/status, /api/voice/ws).
+// Provider-agnostic session bridge: handles auth, origin validation, sentence
+// streaming, subscribeView wakeups, echo/dedupe guards, manual agent switching,
+// structured voice.jsonl logging, and relay/live modes over VoiceProvider.
+
 import type { ServerWebSocket } from "bun";
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
-import { agentMarked, isOperator } from "./request_auth";
-import { HttpError, jsonResponse, type Router } from "./router";
+import { authMethod } from "../request";
+import { HttpError, jsonResponse, type Exchange, type Router } from "../router";
+import { createGeminiLiveProvider } from "./gemini_live";
+import {
+  VOICE_MODES,
+  VoiceConnectError,
+  type VoiceBackendConnection,
+  type VoiceBackendEvent,
+  type VoiceMode,
+  type VoiceProvider,
+  type VoiceToolCall,
+  type VoiceToolResponse,
+} from "./provider";
+import {
+  LIVE_TOOL_DECLARATIONS,
+  MAX_SPEAK_CHARS,
+  buildLiveSystemInstruction,
+  buildRelaySystemInstruction,
+  extractCompleteSentences,
+  isSelfEcho,
+  transcriptFlushDelayMs,
+  trimSnippet,
+  type VoiceAgentSummary,
+  type VoiceLiveState,
+  type VoiceMessageSnippet,
+} from "./relay_helpers";
 
-const GEMINI_LIVE_MODEL = "models/gemini-4-live";
-const GEMINI_LIVE_WS_BASE =
-  "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
-const DEFAULT_VOICE_NAME = "Aoede";
-export const GEMINI_VOICES = [
-  "Aoede",
-  "Puck",
-  "Kore",
-  "Charon",
-  "Fenrir",
-  "Leda",
-  "Orus",
-  "Zephyr",
-] as const;
-const ALLOWED_VOICES: ReadonlySet<string> = new Set(GEMINI_VOICES);
-export const VOICE_MODES = ["relay", "live"] as const;
-export type VoiceMode = (typeof VOICE_MODES)[number];
 const DEFAULT_VOICE_MODE: VoiceMode = "relay";
-const ALLOWED_MODES: ReadonlySet<string> = new Set(VOICE_MODES);
 const WATCH_INTERVAL_MS = 800;
 const LIVE_POLL_INTERVAL_MS = 150;
 const WORKING_EVENT_INTERVAL_MS = 800;
 const SUBSCRIBE_COALESCE_MS = 50;
-const TRANSCRIPT_FLUSH_SENTENCE_MS = 750;
-const TRANSCRIPT_FLUSH_CLAUSE_MS = 1800;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
-const MAX_SNIPPET_CHARS = 1600;
-const MAX_SPEAK_CHARS = 1400;
-const MIN_STREAM_SENTENCE_CHARS = 20;
 const VOICE_MESSAGE_PREFIX = "[voice] ";
-const SENTENCE_END_RE = /[.?!]["')\]]*\s*$/;
-
-const LIVE_TOOL_DECLARATIONS = [
-  {
-    functionDeclarations: [
-      {
-        name: "send_to_agent",
-        description:
-          "Send a coding task, command, file edit, or repo question asynchronously to the active coding agent (or another agent by id).",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            message: {
-              type: "STRING",
-              description: "The instruction or question to send to the agent.",
-            },
-            agent_id: {
-              type: "STRING",
-              description:
-                "Optional target agent id; defaults to the active agent.",
-            },
-          },
-          required: ["message"],
-        },
-      },
-      {
-        name: "read_agent_reply",
-        description:
-          "Read the current status and recent messages from the active coding agent (or another agent by id).",
-        parameters: {
-          type: "OBJECT",
-          properties: {
-            agent_id: {
-              type: "STRING",
-              description: "Optional agent id; defaults to the active agent.",
-            },
-            limit: {
-              type: "INTEGER",
-              description: "Number of recent messages to read (default 4).",
-            },
-          },
-        },
-      },
-      {
-        name: "list_agents",
-        description:
-          "List the operator's coding agents along with their ids, titles, and current status.",
-        parameters: {
-          type: "OBJECT",
-          properties: {},
-        },
-      },
-    ],
-  },
-];
 
 export interface VoiceSocketData {
   readonly kind: "voice";
   cid: string;
   voice: string;
   mode: VoiceMode;
+  provider?: string;
 }
 
-export interface VoiceAgentSummary {
-  id: string;
-  title: string;
-  status: string;
-  queued: number;
-  replied_at: number | null;
-  cwd: string | null;
-  activity?: string | null;
-}
-
-export interface VoiceMessageSnippet {
-  role: string;
-  text: string;
-}
-
-export interface VoiceLiveState {
-  status: string;
-  runId: string | null;
-  liveText: string;
-  generationKey: string | null;
-  toolRunning?: boolean;
-  activity?: string | null;
-  replied_at?: number | null;
-}
-
-const BASH_TOOL_RE = /^(?:bash|shell|exec|terminal)$/i;
-const EDIT_TOOL_RE = /^(?:write|edit|apply_patch|patch|notebook_edit)$/i;
-const READ_TOOL_RE = /^(?:read|grep|find|search|ls|glob)$/i;
-
-export function extractAssistantText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map((p) =>
-      p &&
-      typeof p === "object" &&
-      (p as { type?: string }).type === "text" &&
-      typeof (p as { text?: string }).text === "string"
-        ? (p as { text: string }).text
-        : "",
-    )
-    .filter(Boolean)
-    .join("\n");
-}
-
-export function describeVoiceActivity(
-  live:
-    | {
-        tools?: readonly { name: string; status: string }[];
-        nestedTools?: readonly { name: string; status: string }[];
-        generation?: { message?: { content?: unknown } };
-      }
-    | undefined,
-  runningShell: boolean,
-): { activity: string; toolRunning: boolean } {
-  const activeTools: string[] = [];
-  for (const slot of live?.tools ?? []) {
-    if (slot.status === "running" || slot.status === "pending")
-      activeTools.push(slot.name);
-  }
-  for (const slot of live?.nestedTools ?? []) {
-    if (slot.status === "running" || slot.status === "pending")
-      activeTools.push(slot.name);
-  }
-  const content = live?.generation?.message?.content;
-  if (Array.isArray(content)) {
-    for (const part of content) {
-      if (
-        part &&
-        typeof part === "object" &&
-        (part as { type?: string }).type === "toolCall" &&
-        typeof (part as { name?: string }).name === "string"
-      ) {
-        activeTools.push((part as { name: string }).name);
-      }
-    }
-  }
-  if (runningShell || activeTools.some((n) => BASH_TOOL_RE.test(n))) {
-    return { activity: "running a command", toolRunning: true };
-  }
-  if (activeTools.some((n) => EDIT_TOOL_RE.test(n))) {
-    return { activity: "editing code", toolRunning: true };
-  }
-  if (activeTools.length > 0) {
-    return {
-      activity: activeTools.every((n) => READ_TOOL_RE.test(n))
-        ? "reading code"
-        : "working through tools",
-      toolRunning: true,
-    };
-  }
-  return { activity: "thinking", toolRunning: false };
-}
-
-interface VoiceRoutesDeps {
-  apiKey(): Promise<string | null>;
+export interface VoiceRoutesDeps {
+  providers?: readonly VoiceProvider[];
+  apiKey?(): Promise<string | null>;
+  upstreamUrl?: string;
   listAgents(): VoiceAgentSummary[];
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
@@ -208,7 +63,6 @@ interface VoiceRoutesDeps {
   log?(event: string, fields?: Record<string, unknown>): void;
   logFile?: string;
   signal?: AbortSignal;
-  upstreamUrl?: string;
   watchIntervalMs?: number;
   livePollIntervalMs?: number;
   transcriptFlushMs?: number;
@@ -216,7 +70,8 @@ interface VoiceRoutesDeps {
 
 interface VoiceSession {
   ws: ServerWebSocket<VoiceSocketData>;
-  upstream: WebSocket | null;
+  connection: VoiceBackendConnection | null;
+  providerId: string | null;
   cid: string;
   voice: string;
   mode: VoiceMode;
@@ -248,6 +103,19 @@ interface VoiceSession {
   pendingAudio: string[];
 }
 
+function isOperatorRequest(ex: Exchange): boolean {
+  const method = authMethod(ex);
+  return method === "cookie" || method === "tailscale" || method === "local";
+}
+
+function isAgentMarkedRequest(ex: Exchange): boolean {
+  return (
+    ex.request.headers.has("x-recurse-agent") ||
+    ex.request.headers.has("x-recurse-agent-caller") ||
+    ex.state.backend_agent != null
+  );
+}
+
 function sameOriginAllowed(request: Request): boolean {
   const origin = request.headers.get("origin");
   if (!origin) return true;
@@ -261,176 +129,35 @@ function sameOriginAllowed(request: Request): boolean {
   }
 }
 
-function trimSnippet(text: string, max = MAX_SNIPPET_CHARS): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
-
-function hasUnclosedFence(prefix: string): boolean {
-  const matches = prefix.match(/```/g);
-  return matches !== null && matches.length % 2 === 1;
-}
-
-/**
- * Extract complete sentences from streaming assistant text starting at `fromIndex`.
- * Splits on `.`, `!`, `?` (followed by whitespace or end-of-stream, skipping
- * mid-stream path tails like `src/web/voice.` and unclosed code fences) or
- * paragraph breaks (`\n\n`) once the candidate has at least 20 trimmed chars.
- */
-export function extractCompleteSentences(
-  text: string,
-  fromIndex: number,
-): { sentences: string[]; nextIndex: number } {
-  const sentences: string[] = [];
-  let cursor = fromIndex;
-  const len = text.length;
-  let i = fromIndex;
-
-  while (i < len) {
-    if (text[i] === "\n") {
-      let j = i;
-      let newlines = 0;
-      while (
-        j < len &&
-        (text[j] === "\n" ||
-          text[j] === "\r" ||
-          text[j] === " " ||
-          text[j] === "\t")
-      ) {
-        if (text[j] === "\n") newlines++;
-        j++;
-      }
-      if (newlines >= 2) {
-        const candidate = text.slice(cursor, i).trim();
-        if (
-          candidate.length >= MIN_STREAM_SENTENCE_CHARS &&
-          !hasUnclosedFence(text.slice(0, i))
-        ) {
-          sentences.push(candidate);
-          cursor = j;
-          i = j;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    const ch = text[i];
-    if (ch === "." || ch === "!" || ch === "?") {
-      let end = i + 1;
-      while (
-        end < len &&
-        (text[end] === "." || text[end] === "!" || text[end] === "?")
-      ) {
-        end++;
-      }
-      while (
-        end < len &&
-        (text[end] === '"' ||
-          text[end] === "'" ||
-          text[end] === ")" ||
-          text[end] === "]")
-      ) {
-        end++;
-      }
-      const atEnd = end === len;
-      const followedBySpace = !atEnd && /\s/.test(text[end]!);
-      if (atEnd || followedBySpace) {
-        const isTrailingPathDot =
-          atEnd &&
-          ch === "." &&
-          end === i + 1 &&
-          /[/_\\][A-Za-z0-9_-]+$/.test(text.slice(cursor, i));
-        const candidate = text.slice(cursor, end).trim();
-        if (
-          !isTrailingPathDot &&
-          candidate.length >= MIN_STREAM_SENTENCE_CHARS &&
-          !hasUnclosedFence(text.slice(0, end))
-        ) {
-          sentences.push(candidate);
-          cursor = end;
-          i = end;
-          continue;
-        }
-      }
-      i = end;
-      continue;
-    }
-
-    i++;
-  }
-
-  return { sentences, nextIndex: cursor };
-}
-
-function isSelfEcho(
-  candidate: string,
-  spoken: string,
-  elapsedMs: number,
-): boolean {
-  if (!spoken || elapsedMs > 12_000) return false;
-  const norm = (s: string) =>
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  const c = norm(candidate);
-  const sp = norm(spoken);
-  if (!c || !sp) return false;
-  if (sp.includes(c)) return true;
-  const cWords = c.split(" ").filter((w) => w.length > 2);
-  if (!cWords.length) return false;
-  const spSet = new Set(sp.split(" "));
-  const hits = cWords.filter((w) => spSet.has(w)).length;
-  return hits / cWords.length >= 0.8;
-}
-
-export function transcriptFlushDelayMs(
-  text: string,
-  overrideMs?: number,
-): number {
-  if (overrideMs !== undefined) return overrideMs;
-  return SENTENCE_END_RE.test(text.trim())
-    ? TRANSCRIPT_FLUSH_SENTENCE_MS
-    : TRANSCRIPT_FLUSH_CLAUSE_MS;
-}
-
-function buildSystemInstruction(agent: VoiceAgentSummary | null): string {
-  const name = agent?.title || agent?.id || "the active agent";
-  return [
-    `You are ONLY a verbatim text-to-speech voice output for the coding agent "${name}".`,
-    "The operator always speaks English (en-US). Always transcribe and interpret operator speech strictly in English.",
-    "NEVER answer, comment on, or react to the operator's spoken audio yourself.",
-    "ONLY speak when you receive a text input starting with [SPEAK].",
-    "When you receive [SPEAK], read the text after [SPEAK] STRICTLY VERBATIM word-for-word in a natural English voice, with zero paraphrasing, zero commentary, and zero additions; only skip raw markdown formatting characters like backticks or asterisks.",
-    "For any other audio input from the operator, respond with nothing.",
-  ].join("\n");
-}
-
-function buildLiveSystemInstruction(
-  agent: VoiceAgentSummary | null,
-  recent: VoiceMessageSnippet[],
-): string {
-  const name = agent?.title || agent?.id || "the active agent";
-  const contextLines = recent
-    .slice(-4)
-    .map((m) => `${m.role}: ${trimSnippet(m.text, 280)}`);
-  return [
-    `You are the direct live voice assistant for the Recurse coding agent "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}.`,
-    "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
-    "Keep spoken replies brief and conversational — avoid reading raw markdown, code blocks, or long file paths verbatim.",
-    "Delegate real coding, file inspection, edits, tests, and shell commands asynchronously using send_to_agent, and briefly confirm you handed it off.",
-    "Use read_agent_reply or list_agents when the operator asks what an agent did or which agents exist. Never claim you ran commands or edited files yourself.",
-    "When you receive a text message starting with [AGENT_UPDATE], announce the completed result to the operator naturally and concisely.",
-    ...(contextLines.length
-      ? ["Recent active-agent context:", ...contextLines]
-      : []),
-  ].join("\n");
-}
-
 export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
+  const providers: readonly VoiceProvider[] =
+    deps.providers && deps.providers.length > 0
+      ? deps.providers
+      : deps.apiKey
+        ? [
+            createGeminiLiveProvider({
+              apiKey: deps.apiKey,
+              upstreamUrl: deps.upstreamUrl,
+            }),
+          ]
+        : [];
+  const providerById = new Map<string, VoiceProvider>();
+  for (const p of providers) providerById.set(p.capabilities.id, p);
+
+  const resolveDefaultProvider = async (): Promise<VoiceProvider | null> => {
+    for (const p of providers) {
+      if (await p.isAvailable().catch(() => false)) return p;
+    }
+    return providers[0] ?? null;
+  };
+
+  const resolveProvider = async (
+    requestedId?: string | null,
+  ): Promise<VoiceProvider | null> => {
+    if (requestedId) return providerById.get(requestedId) ?? null;
+    return resolveDefaultProvider();
+  };
+
   const sessions = new Map<ServerWebSocket<VoiceSocketData>, VoiceSession>();
   let logChain: Promise<void> | null = null;
 
@@ -503,27 +230,12 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     clearFlushTimer(session);
     clearWatchTimers(session);
     detachSubscription(session);
-    if (session.upstream) {
+    if (session.connection) {
+      const conn = session.connection;
+      session.connection = null;
       try {
-        if (
-          session.upstream.readyState === WebSocket.OPEN ||
-          session.upstream.readyState === WebSocket.CONNECTING
-        ) {
-          session.upstream.close(1000, reason);
-        }
+        conn.close(reason);
       } catch {}
-      session.upstream = null;
-    }
-  };
-
-  const sendUpstream = (session: VoiceSession, payload: unknown): boolean => {
-    const up = session.upstream;
-    if (!up || up.readyState !== WebSocket.OPEN) return false;
-    try {
-      up.send(JSON.stringify(payload));
-      return true;
-    } catch {
-      return false;
     }
   };
 
@@ -549,11 +261,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         chars: spoken.length,
         queued: session.speakQueue.length,
       });
-      sendUpstream(session, {
-        realtimeInput: {
-          text: `[SPEAK] ${spoken}`,
-        },
-      });
+      session.connection?.sendText(`[SPEAK] ${spoken}`);
       return true;
     }
     return false;
@@ -718,11 +426,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             kind: "agent_update",
             chars: summary.length,
           });
-          sendUpstream(session, {
-            realtimeInput: {
-              text: `[AGENT_UPDATE] The active agent finished its turn and replied: ${summary}`,
-            },
-          });
+          session.connection?.sendText(
+            `[AGENT_UPDATE] The active agent finished its turn and replied: ${summary}`,
+          );
         }
         return;
       }
@@ -796,19 +502,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
   const handleLiveToolCalls = async (
     session: VoiceSession,
-    calls: Array<{
-      id?: string;
-      name?: string;
-      args?: Record<string, unknown>;
-    }>,
+    calls: readonly VoiceToolCall[],
   ) => {
-    const responses: Array<{
-      id?: string;
-      name: string;
-      response: Record<string, unknown>;
-    }> = [];
+    const responses: VoiceToolResponse[] = [];
     for (const call of calls) {
-      const name = typeof call.name === "string" ? call.name : "";
+      const name = call.name;
       const args = call.args ?? {};
       if (!name) continue;
       sendClient(session.ws, { type: "state", state: "tool", detail: name });
@@ -904,9 +602,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       }
     }
     if (!session.closed && responses.length > 0) {
-      sendUpstream(session, {
-        toolResponse: { functionResponses: responses },
-      });
+      session.connection?.sendToolResponses(responses);
     }
   };
 
@@ -958,98 +654,22 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     } catch {}
   };
 
-  const connectUpstream = async (session: VoiceSession) => {
-    const key = await deps.apiKey();
-    if (!key) {
-      recordEvent("voice_upstream_error", {
-        cid: session.cid,
-        detail: "missing_gemini_key",
-      });
-      sendClient(session.ws, {
-        type: "state",
-        state: "error",
-        detail: "Gemini API key not configured in Settings → Providers.",
-        recoverable: false,
-      });
-      try {
-        session.ws.close(1011, "missing gemini key");
-      } catch {}
-      return;
-    }
-    const [agent, recent] = session.cid
-      ? await Promise.all([
-          deps.getAgent(session.cid).catch(() => null),
-          deps.recentMessages(session.cid, 4).catch(() => []),
-        ])
-      : [null, []];
+  const handleBackendEvent = (
+    session: VoiceSession,
+    provider: VoiceProvider,
+    agent: VoiceAgentSummary | null,
+    ev: VoiceBackendEvent,
+  ): void => {
     if (session.closed) return;
-    session.lastRepliedAt = agent?.replied_at ?? null;
-    const latestAssistant = [...recent]
-      .reverse()
-      .find((m) => m.role === "assistant");
-    session.lastAssistantText = latestAssistant?.text ?? "";
 
-    const upstreamBase = deps.upstreamUrl ?? GEMINI_LIVE_WS_BASE;
-    const upstream = new WebSocket(
-      `${upstreamBase}?key=${encodeURIComponent(key)}`,
-    );
-    session.upstream = upstream;
-
-    upstream.addEventListener("open", () => {
-      if (session.closed) {
-        upstream.close(1000, "client closed");
-        return;
-      }
-      const isLive = session.mode === "live";
-      sendUpstream(session, {
-        setup: {
-          model: GEMINI_LIVE_MODEL,
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              languageCode: "en-US",
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: session.voice },
-              },
-            },
-          },
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          ...(isLive ? { tools: LIVE_TOOL_DECLARATIONS } : {}),
-          systemInstruction: {
-            parts: [
-              {
-                text: isLive
-                  ? buildLiveSystemInstruction(agent, recent)
-                  : buildSystemInstruction(agent),
-              },
-            ],
-          },
-        },
-      });
-    });
-
-    upstream.addEventListener("message", async (event) => {
-      if (session.closed) return;
-      let raw: string;
-      if (typeof event.data === "string") raw = event.data;
-      else if (event.data instanceof ArrayBuffer)
-        raw = new TextDecoder().decode(event.data);
-      else if (event.data instanceof Blob) raw = await event.data.text();
-      else raw = String(event.data);
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
-      if (msg.setupComplete) {
+    switch (ev.type) {
+      case "ready": {
         session.ready = true;
         if (session.mode === "live") session.speakingAllowed = true;
         const agentTitle = agent?.title || session.cid || null;
         recordEvent("voice_ready", {
           cid: session.cid,
+          provider: provider.capabilities.id,
           voice: session.voice,
           mode: session.mode,
           agentTitle,
@@ -1057,45 +677,36 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         sendClient(session.ws, {
           type: "state",
           state: "ready",
+          provider: provider.capabilities.id,
           mode: session.mode,
           agentTitle,
         });
         for (const chunk of session.pendingAudio.splice(0)) {
-          sendUpstream(session, {
-            realtimeInput: {
-              audio: { data: chunk, mimeType: "audio/pcm;rate=16000" },
-            },
-          });
+          session.connection?.sendAudio(chunk);
         }
         attachSubscription(session);
         scheduleNextPoll(session);
         return;
       }
 
-      if (session.mode === "live" && msg.toolCall) {
-        const tc = msg.toolCall as {
-          functionCalls?: Array<{
-            id?: string;
-            name?: string;
-            args?: Record<string, unknown>;
-          }>;
-        };
-        if (Array.isArray(tc.functionCalls) && tc.functionCalls.length > 0) {
-          void handleLiveToolCalls(session, tc.functionCalls);
+      case "toolCalls": {
+        if (session.mode === "live" && ev.calls.length > 0) {
+          void handleLiveToolCalls(session, ev.calls);
         }
         return;
       }
 
-      if (msg.goAway) {
+      case "goAway": {
         recordEvent("voice_upstream_close", {
           cid: session.cid,
+          provider: provider.capabilities.id,
           code: 1000,
           reason: "goAway",
         });
         sendClient(session.ws, {
           type: "state",
           state: "error",
-          detail: "Voice session limit reached — reconnecting…",
+          detail: ev.detail || "Voice session limit reached — reconnecting…",
           recoverable: true,
         });
         closeSession(session, "goAway");
@@ -1105,82 +716,68 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         return;
       }
 
-      const sc = msg.serverContent as
-        | {
-            interrupted?: boolean;
-            turnComplete?: boolean;
-            inputTranscription?: { text?: string };
-            outputTranscription?: { text?: string };
-            modelTurn?: {
-              parts?: Array<{
-                inlineData?: { mimeType?: string; data?: string };
-              }>;
-            };
-          }
-        | undefined;
-      if (!sc) return;
-
-      if (sc.interrupted) {
+      case "interrupted": {
         if (session.mode === "relay") {
           session.speakingAllowed = false;
           session.speakQueue.length = 0;
         }
         sendClient(session.ws, { type: "interrupted" });
+        return;
       }
 
-      if (sc.inputTranscription?.text) {
-        sendClient(session.ws, {
-          type: "transcript",
-          role: "user",
-          text: sc.inputTranscription.text,
-        });
-        if (session.mode === "relay") {
-          session.pendingUserTranscript += sc.inputTranscription.text;
-          // Flush straight to the active agent once the operator pauses speaking
-          // — shorter pause after terminal punctuation, longer mid-clause.
-          clearFlushTimer(session);
-          session.flushTimer = setTimeout(
-            () => {
-              void flushUserTranscript(session);
-            },
-            transcriptFlushDelayMs(
-              session.pendingUserTranscript,
-              deps.transcriptFlushMs,
-            ),
-          );
-        }
-      }
-
-      // In live mode Gemini speaks directly; in relay mode strictly gate output
-      // so only active-agent [SPEAK] replies play aloud.
-      if (session.mode === "live" || session.speakingAllowed) {
-        if (sc.outputTranscription?.text) {
-          session.lastSpokenText =
-            `${session.lastSpokenText} ${sc.outputTranscription.text}`.slice(
-              -1200,
+      case "transcript": {
+        if (ev.role === "user") {
+          sendClient(session.ws, {
+            type: "transcript",
+            role: "user",
+            text: ev.text,
+          });
+          if (session.mode === "relay") {
+            session.pendingUserTranscript += ev.text;
+            // Flush straight to the active agent once the operator pauses speaking
+            // — shorter pause after terminal punctuation, longer mid-clause.
+            clearFlushTimer(session);
+            session.flushTimer = setTimeout(
+              () => {
+                void flushUserTranscript(session);
+              },
+              transcriptFlushDelayMs(
+                session.pendingUserTranscript,
+                deps.transcriptFlushMs,
+              ),
             );
+          }
+          return;
+        }
+        // In live mode the backend speaks directly; in relay mode strictly gate
+        // output so only active-agent [SPEAK] replies play aloud.
+        if (session.mode === "live" || session.speakingAllowed) {
+          session.lastSpokenText = `${session.lastSpokenText} ${ev.text}`.slice(
+            -1200,
+          );
           session.lastSpokenAt = Date.now();
           sendClient(session.ws, {
             type: "transcript",
             role: "assistant",
-            text: sc.outputTranscription.text,
+            text: ev.text,
           });
         }
-        if (sc.modelTurn?.parts) {
-          for (const part of sc.modelTurn.parts) {
-            const data = part.inlineData?.data;
-            if (data) {
-              sendClient(session.ws, {
-                type: "audio",
-                data,
-                mimeType: part.inlineData?.mimeType || "audio/pcm;rate=24000",
-              });
-            }
-          }
-        }
+        return;
       }
 
-      if (sc.turnComplete) {
+      case "audio": {
+        if (session.mode === "live" || session.speakingAllowed) {
+          sendClient(session.ws, {
+            type: "audio",
+            data: ev.data,
+            sampleRate: ev.sampleRate,
+            mimeType: `audio/pcm;rate=${ev.sampleRate}`,
+          });
+        }
+        return;
+      }
+
+      case "turnComplete": {
         if (session.mode === "live") {
           sendClient(session.ws, { type: "turnComplete" });
         } else if (session.speakingAllowed) {
@@ -1190,72 +787,212 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         } else {
           void flushUserTranscript(session);
         }
+        return;
       }
-    });
 
-    upstream.addEventListener("error", () => {
-      if (session.closed) return;
+      case "error": {
+        recordEvent("voice_upstream_error", {
+          cid: session.cid,
+          provider: provider.capabilities.id,
+          detail: ev.detail,
+        });
+        sendClient(session.ws, {
+          type: "state",
+          state: "error",
+          detail: ev.detail,
+          recoverable: ev.recoverable,
+        });
+        if (!ev.recoverable) {
+          closeSession(session, ev.detail);
+          try {
+            session.ws.close(1011, ev.detail.slice(0, 120));
+          } catch {}
+        }
+        return;
+      }
+
+      case "close": {
+        const reason = ev.reason || `code ${ev.code}`;
+        recordEvent("voice_upstream_close", {
+          cid: session.cid,
+          provider: provider.capabilities.id,
+          code: ev.code,
+          reason: ev.reason || "",
+        });
+        sendClient(session.ws, {
+          type: "state",
+          state: "error",
+          detail: `Voice disconnected (${reason}).`,
+          recoverable: true,
+        });
+        closeSession(session, "upstream closed");
+        try {
+          session.ws.close(1012, "upstream closed");
+        } catch {}
+        return;
+      }
+    }
+  };
+
+  const connectBackend = async (session: VoiceSession) => {
+    const provider = await resolveProvider(session.providerId);
+    if (!provider) {
       recordEvent("voice_upstream_error", {
         cid: session.cid,
-        detail: "websocket_error",
+        detail: "no_voice_provider",
       });
       sendClient(session.ws, {
         type: "state",
         state: "error",
-        detail: "Gemini Live connection error.",
-        recoverable: true,
+        detail: "No voice provider configured.",
+        recoverable: false,
       });
-    });
-
-    upstream.addEventListener("close", (ev) => {
-      if (session.closed) return;
-      const reason = ev.reason || `code ${ev.code}`;
-      recordEvent("voice_upstream_close", {
-        cid: session.cid,
-        code: ev.code,
-        reason: ev.reason || "",
-      });
-      sendClient(session.ws, {
-        type: "state",
-        state: "error",
-        detail: `Voice disconnected (${reason}).`,
-        recoverable: true,
-      });
-      closeSession(session, "upstream closed");
       try {
-        session.ws.close(1012, "upstream closed");
+        session.ws.close(1011, "no voice provider");
       } catch {}
-    });
+      return;
+    }
+    session.providerId = provider.capabilities.id;
+
+    const [agent, recent] = session.cid
+      ? await Promise.all([
+          deps.getAgent(session.cid).catch(() => null),
+          deps.recentMessages(session.cid, 4).catch(() => []),
+        ])
+      : [null, []];
+    if (session.closed) return;
+
+    session.lastRepliedAt = agent?.replied_at ?? null;
+    const latestAssistant = [...recent]
+      .reverse()
+      .find((m) => m.role === "assistant");
+    session.lastAssistantText = latestAssistant?.text ?? "";
+
+    const isLive = session.mode === "live";
+    const systemInstruction = isLive
+      ? buildLiveSystemInstruction(agent, recent)
+      : buildRelaySystemInstruction(agent);
+
+    const queuedEvents: VoiceBackendEvent[] = [];
+    let attached = false;
+    let connection: VoiceBackendConnection;
+    try {
+      connection = await provider.connect(
+        {
+          voice: session.voice,
+          mode: session.mode,
+          systemInstruction,
+          ...(isLive ? { tools: LIVE_TOOL_DECLARATIONS } : {}),
+        },
+        (ev) => {
+          if (!attached) {
+            queuedEvents.push(ev);
+            return;
+          }
+          handleBackendEvent(session, provider, agent, ev);
+        },
+      );
+    } catch (error) {
+      if (session.closed) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      const recoverable =
+        error instanceof VoiceConnectError ? error.recoverable : false;
+      recordEvent("voice_upstream_error", {
+        cid: session.cid,
+        provider: provider.capabilities.id,
+        detail,
+      });
+      sendClient(session.ws, {
+        type: "state",
+        state: "error",
+        detail,
+        recoverable,
+      });
+      closeSession(session, "connect failed");
+      try {
+        session.ws.close(recoverable ? 1012 : 1011, detail.slice(0, 120));
+      } catch {}
+      return;
+    }
+
+    if (session.closed) {
+      connection.close("client closed");
+      return;
+    }
+    session.connection = connection;
+    attached = true;
+    for (const ev of queuedEvents) {
+      if (session.closed) break;
+      handleBackendEvent(session, provider, agent, ev);
+    }
   };
 
   router.get("/api/voice/status", async (ex) => {
-    if (!isOperator(ex) || agentMarked(ex))
+    if (!isOperatorRequest(ex) || isAgentMarkedRequest(ex))
       throw new HttpError(403, "operator authentication required");
-    const key = await deps.apiKey();
+    const statuses = await Promise.all(
+      providers.map(async (p) => ({
+        id: p.capabilities.id,
+        label: p.capabilities.label,
+        model: p.capabilities.model,
+        available: await p.isAvailable().catch(() => false),
+        voices: [...p.capabilities.voices],
+        defaultVoice: p.capabilities.defaultVoice,
+        modes: [...p.capabilities.modes],
+        inputSampleRate: p.capabilities.inputSampleRate,
+        outputSampleRate: p.capabilities.outputSampleRate,
+      })),
+    );
+    const defaultStatus =
+      statuses.find((s) => s.available) ?? statuses[0] ?? null;
     return jsonResponse({
-      available: !!key,
-      model: "gemini-4-live",
-      voices: [...GEMINI_VOICES],
-      modes: [...VOICE_MODES],
+      available: statuses.some((s) => s.available),
+      provider: defaultStatus?.id ?? null,
+      model: defaultStatus?.model ?? null,
+      voices: defaultStatus?.voices ?? [],
+      modes: defaultStatus?.modes ?? [...VOICE_MODES],
+      providers: statuses,
     });
   });
 
   router.get("/api/voice/ws", async (ex) => {
-    if (!isOperator(ex) || agentMarked(ex))
+    if (!isOperatorRequest(ex) || isAgentMarkedRequest(ex))
       throw new HttpError(403, "operator authentication required");
     if (!sameOriginAllowed(ex.request))
       throw new HttpError(403, "cross-origin WebSocket rejected");
     if (!ex.upgrade) throw new HttpError(426, "WebSocket upgrade unavailable");
+
+    const requestedProvider = ex.url.searchParams.get("provider")?.trim() ?? "";
+    const chosen = await resolveProvider(requestedProvider || null);
+    if (requestedProvider && !chosen) {
+      throw new HttpError(400, `unknown voice provider: ${requestedProvider}`);
+    }
+
     const cid = ex.url.searchParams.get("cid") ?? "";
     const requestedVoice = ex.url.searchParams.get("voice") ?? "";
-    const voice = ALLOWED_VOICES.has(requestedVoice)
-      ? requestedVoice
-      : DEFAULT_VOICE_NAME;
+    const voice =
+      chosen && chosen.capabilities.voices.includes(requestedVoice)
+        ? requestedVoice
+        : (chosen?.capabilities.defaultVoice ?? requestedVoice);
+
     const requestedMode = ex.url.searchParams.get("mode") ?? "";
-    const mode: VoiceMode = ALLOWED_MODES.has(requestedMode)
+    const allowedModes: readonly VoiceMode[] =
+      chosen?.capabilities.modes ?? VOICE_MODES;
+    const defaultMode: VoiceMode = allowedModes[0] ?? DEFAULT_VOICE_MODE;
+    const mode: VoiceMode = allowedModes.includes(requestedMode as VoiceMode)
       ? (requestedMode as VoiceMode)
-      : DEFAULT_VOICE_MODE;
-    const data: VoiceSocketData = { kind: "voice", cid, voice, mode };
+      : defaultMode;
+
+    const data: VoiceSocketData =
+      requestedProvider || (chosen && chosen !== providers[0])
+        ? {
+            kind: "voice",
+            cid,
+            voice,
+            mode,
+            provider: chosen?.capabilities.id,
+          }
+        : { kind: "voice", cid, voice, mode };
     if (!ex.upgrade(data))
       throw new HttpError(426, "WebSocket upgrade required");
     return new Response(null, { status: 101 });
@@ -1263,14 +1000,19 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
   const websocket = {
     open(ws: ServerWebSocket<VoiceSocketData>) {
-      const mode: VoiceMode = ALLOWED_MODES.has(ws.data.mode)
+      const mode: VoiceMode = VOICE_MODES.includes(ws.data.mode)
         ? ws.data.mode
         : DEFAULT_VOICE_MODE;
+      const initialProvider = ws.data.provider
+        ? providerById.get(ws.data.provider)
+        : providers[0];
       const session: VoiceSession = {
         ws,
-        upstream: null,
+        connection: null,
+        providerId: ws.data.provider ?? null,
         cid: ws.data.cid,
-        voice: ws.data.voice || DEFAULT_VOICE_NAME,
+        voice:
+          ws.data.voice || initialProvider?.capabilities.defaultVoice || "",
         mode,
         ready: false,
         closed: false,
@@ -1304,9 +1046,10 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         cid: session.cid,
         voice: session.voice,
         mode: session.mode,
+        ...(session.providerId ? { provider: session.providerId } : {}),
       });
       sendClient(ws, { type: "state", state: "connecting" });
-      void connectUpstream(session);
+      void connectBackend(session);
     },
     message(ws: ServerWebSocket<VoiceSocketData>, raw: string | Buffer) {
       const session = sessions.get(ws);
@@ -1319,11 +1062,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           if (session.pendingAudio.length < 16) session.pendingAudio.push(b64);
           return;
         }
-        sendUpstream(session, {
-          realtimeInput: {
-            audio: { data: b64, mimeType: "audio/pcm;rate=16000" },
-          },
-        });
+        session.connection?.sendAudio(b64);
         return;
       }
       let msg: Record<string, unknown>;
@@ -1338,11 +1077,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             session.pendingAudio.push(msg.data);
           return;
         }
-        sendUpstream(session, {
-          realtimeInput: {
-            audio: { data: msg.data, mimeType: "audio/pcm;rate=16000" },
-          },
-        });
+        session.connection?.sendAudio(msg.data);
       } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;
         if (session.mode === "live") {
@@ -1353,7 +1088,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               kind: "manual",
               chars: clean.length,
             });
-            sendUpstream(session, { realtimeInput: { text: clean } });
+            session.connection?.sendText(clean);
           }
         } else {
           enqueueSpeak(session, msg.text, "manual");
@@ -1396,7 +1131,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               .filter(Boolean)
               .join(" | ");
             const note = `[CONTEXT_SWITCH] Operator switched to agent "${title}" (id: ${nextCid}, status: ${info?.status ?? "idle"}).${recentSummary ? ` Recent messages: ${recentSummary}` : ""} Do not speak until the operator addresses you.`;
-            sendUpstream(session, { realtimeInput: { text: note } });
+            session.connection?.sendText(note);
           }
           void runCheck(session);
         });

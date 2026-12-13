@@ -9,8 +9,11 @@ import {
   extractCompleteSentences,
   registerVoiceRoutes,
   transcriptFlushDelayMs,
+  type VoiceBackendConnection,
+  type VoiceConnectOptions,
   type VoiceLiveState,
   type VoiceMessageSnippet,
+  type VoiceProvider,
 } from "../../src/web/voice";
 
 function makeRouter(hasKey = true) {
@@ -1538,5 +1541,210 @@ test("switching agents mid-call keeps voice connected, re-targets deliveries, an
     await voice.close();
     await srv.close();
     mockUpstream.stop(true);
+  }
+});
+
+test("custom VoiceProvider plugs into /api/voice/status and /api/voice/ws without Gemini", async () => {
+  let receivedConnect: VoiceConnectOptions | null = null;
+  let audioReceived = 0;
+  let connectionClosed = false;
+
+  const customProvider: VoiceProvider = {
+    capabilities: {
+      id: "custom-voice",
+      label: "Custom Voice",
+      model: "custom-voice-v1",
+      voices: ["Nova", "Orion"],
+      defaultVoice: "Nova",
+      modes: ["relay", "live"],
+      inputSampleRate: 16000,
+      outputSampleRate: 16000,
+    },
+    async isAvailable() {
+      return true;
+    },
+    async connect(options, onEvent): Promise<VoiceBackendConnection> {
+      receivedConnect = options;
+      onEvent({ type: "ready" });
+      return {
+        sendAudio() {
+          audioReceived++;
+          if (audioReceived === 1) {
+            onEvent({
+              type: "transcript",
+              role: "user",
+              text: "check deployment status.",
+            });
+          }
+        },
+        sendText(text) {
+          if (text.startsWith("[SPEAK]")) {
+            const reply = text.replace(/^\[SPEAK\]\s*/, "");
+            onEvent({ type: "transcript", role: "assistant", text: reply });
+            onEvent({
+              type: "audio",
+              data: Buffer.from([10, 20, 30, 40]).toString("base64"),
+              sampleRate: 16000,
+            });
+            onEvent({ type: "turnComplete" });
+          }
+        },
+        sendToolResponses() {},
+        close() {
+          connectionClosed = true;
+        },
+      };
+    },
+  };
+
+  const delivered: string[] = [];
+  const messages: VoiceMessageSnippet[] = [];
+  let status = "idle";
+  let repliedAt: number | null = 1000;
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    providers: [customProvider],
+    watchIntervalMs: 30,
+    transcriptFlushMs: 40,
+    listAgents: () => [
+      {
+        id: "agent-1",
+        title: "CustomAgent",
+        status,
+        queued: 0,
+        replied_at: repliedAt,
+        cwd: "/tmp",
+      },
+    ],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "CustomAgent",
+      status,
+      queued: 0,
+      replied_at: repliedAt,
+      cwd: "/tmp",
+    }),
+    recentMessages: async () => [...messages],
+    deliver: async (_cid, content) => {
+      delivered.push(content);
+      status = "running";
+      setTimeout(() => {
+        messages.push({
+          role: "assistant",
+          text: "Deployment is healthy on custom voice.",
+        });
+        repliedAt = Date.now() / 1000;
+        status = "idle";
+      }, 40);
+      return "msg-custom-1";
+    },
+  });
+
+  // 1. Verify /api/voice/status advertises the custom provider and capabilities.
+  const statusRes = await (
+    router as unknown as { dispatch(ex: unknown): Promise<Response> }
+  ).dispatch(exchange("/api/voice/status", { operator: true }));
+  expect(statusRes.status).toBe(200);
+  const statusBody = (await statusRes.json()) as {
+    available: boolean;
+    provider: string;
+    model: string;
+    voices: string[];
+    providers: Array<Record<string, unknown>>;
+  };
+  expect(statusBody.available).toBe(true);
+  expect(statusBody.provider).toBe("custom-voice");
+  expect(statusBody.model).toBe("custom-voice-v1");
+  expect(statusBody.voices).toEqual(["Nova", "Orion"]);
+  expect(statusBody.providers).toEqual([
+    {
+      id: "custom-voice",
+      label: "Custom Voice",
+      model: "custom-voice-v1",
+      available: true,
+      voices: ["Nova", "Orion"],
+      defaultVoice: "Nova",
+      modes: ["relay", "live"],
+      inputSampleRate: 16000,
+      outputSampleRate: 16000,
+    },
+  ]);
+
+  // 2. Verify a full WebSocket voice turn runs end-to-end with zero Gemini code.
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await (
+          router as unknown as { dispatch(ex: unknown): Promise<Response> }
+        ).dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&provider=custom-voice&voice=Nova`,
+    );
+    ws.onmessage = (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    };
+    const waitFor = (pred: () => boolean, timeoutMs = 2000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(`Timed out; events=${JSON.stringify(received)}`),
+            );
+          setTimeout(check, 20);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+    expect(receivedConnect).not.toBeNull();
+    expect(receivedConnect!.voice).toBe("Nova");
+    expect(receivedConnect!.mode).toBe("relay");
+    expect(
+      received.some(
+        (m) =>
+          m.type === "state" &&
+          m.state === "ready" &&
+          m.provider === "custom-voice",
+      ),
+    ).toBe(true);
+
+    ws.send(new Int16Array([100, 200, 300, 400]).buffer);
+    await waitFor(() => received.some((m) => m.type === "turnComplete"));
+
+    expect(audioReceived).toBe(1);
+    expect(delivered).toEqual(["[voice] check deployment status."]);
+    expect(
+      received
+        .filter((m) => m.type === "transcript" && m.role === "assistant")
+        .map((m) => m.text),
+    ).toEqual(["Deployment is healthy on custom voice."]);
+    const audioFrames = received.filter((m) => m.type === "audio");
+    expect(audioFrames.length).toBe(1);
+    expect(audioFrames[0]!.sampleRate).toBe(16000);
+
+    ws.close(1000, "test complete");
+    await waitFor(() => connectionClosed);
+  } finally {
+    await voice.close();
+    await srv.close();
   }
 });

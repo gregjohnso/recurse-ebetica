@@ -9,6 +9,7 @@ import { FffWorker } from "../extensions/extra/fff/fff_worker";
 import { registerExplorerRoutes } from "./explorer";
 import { registerTerminalRoutes } from "./terminal";
 import {
+  createGeminiLiveProvider,
   describeVoiceActivity,
   extractAssistantText,
   registerVoiceRoutes,
@@ -674,10 +675,14 @@ export async function buildApp(options: AppOptions): Promise<App> {
     signal: instance.shutdownController.signal,
   });
   const voice = registerVoiceRoutes(router, {
-    apiKey: async () => {
-      const [, key] = await instance.oauth.storedApiKey(GEMINI_CREDENTIAL);
-      return key;
-    },
+    providers: [
+      createGeminiLiveProvider({
+        apiKey: async () => {
+          const [, key] = await instance.oauth.storedApiKey(GEMINI_CREDENTIAL);
+          return key;
+        },
+      }),
+    ],
     listAgents: () =>
       conversations
         .allConvs({ withPending: false })

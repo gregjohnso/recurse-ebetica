@@ -1,6 +1,6 @@
-// Live Gemini voice comms client: streams 16 kHz Int16 PCM mic audio over
-// /api/voice/ws, plays 24 kHz Int16 PCM responses with instant barge-in, and
-// renders a compact status/caption bar above the composer.
+// Live voice comms client: streams Int16 PCM mic audio over /api/voice/ws,
+// plays provider PCM responses at their reported sample rate with instant
+// barge-in, and renders a compact status/caption bar above the composer.
 import { $ } from "../dom.js";
 import { DRAFT, embedded, state } from "../state.js";
 import {
@@ -16,6 +16,7 @@ const INPUT_SAMPLE_RATE = 16000;
 const OUTPUT_SAMPLE_RATE = 24000;
 const VOICE_STORAGE_KEY = "recurse.voiceName";
 const MODE_STORAGE_KEY = "recurse.voiceMode";
+const PROVIDER_STORAGE_KEY = "recurse.voiceProvider";
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 1200;
 const USER_SPEECH_AMBIENT_SUPPRESS_MS = 2500;
@@ -219,6 +220,18 @@ function base64ToInt16(b64: string): Int16Array {
   return new Int16Array(bytes.buffer);
 }
 
+interface VoiceProviderStatus {
+  id: string;
+  label: string;
+  model: string;
+  available: boolean;
+  voices: string[];
+  defaultVoice: string;
+  modes: VoiceMode[];
+  inputSampleRate: number;
+  outputSampleRate: number;
+}
+
 type VoicePhase =
   | "idle"
   | "connecting"
@@ -268,6 +281,13 @@ export function installVoiceComms(): void {
     if (saved && DEFAULT_VOICES.includes(saved)) selectedVoice = saved;
   } catch {}
   let availableVoices = [...DEFAULT_VOICES];
+  let availableModes: VoiceMode[] = ["relay", "live"];
+  let availableProviders: VoiceProviderStatus[] = [];
+  let selectedProviderId = "";
+  try {
+    const savedProvider = localStorage.getItem(PROVIDER_STORAGE_KEY);
+    if (savedProvider) selectedProviderId = savedProvider;
+  } catch {}
 
   const muteBtn = document.createElement("button");
   muteBtn.type = "button";
@@ -305,6 +325,17 @@ export function installVoiceComms(): void {
   modeSeg.setAttribute("role", "radiogroup");
   modeSeg.setAttribute("aria-label", "Voice mode");
 
+  const providerHeading = document.createElement("div");
+  providerHeading.className = "voice-menu-heading";
+  providerHeading.textContent = "Provider";
+  providerHeading.hidden = true;
+
+  const providerList = document.createElement("div");
+  providerList.className = "voice-menu-list";
+  providerList.setAttribute("role", "listbox");
+  providerList.setAttribute("aria-label", "Voice provider");
+  providerList.hidden = true;
+
   const voiceHeading = document.createElement("div");
   voiceHeading.className = "voice-menu-heading";
   voiceHeading.textContent = "Voice";
@@ -314,7 +345,13 @@ export function installVoiceComms(): void {
   voiceList.setAttribute("role", "listbox");
   voiceList.setAttribute("aria-label", "Voice");
 
-  optionsMenu.append(modeSeg, voiceHeading, voiceList);
+  optionsMenu.append(
+    modeSeg,
+    providerHeading,
+    providerList,
+    voiceHeading,
+    voiceList,
+  );
 
   const updateOptionsTrigger = () => {
     const modeLabel =
@@ -338,10 +375,31 @@ export function installVoiceComms(): void {
     optionsBtn.setAttribute("aria-expanded", "false");
   };
 
+  const applyProvider = (provider: VoiceProviderStatus) => {
+    selectedProviderId = provider.id;
+    availableVoices =
+      provider.voices.length > 0 ? [...provider.voices] : [...DEFAULT_VOICES];
+    if (!availableVoices.includes(selectedVoice)) {
+      selectedVoice =
+        provider.defaultVoice && availableVoices.includes(provider.defaultVoice)
+          ? provider.defaultVoice
+          : availableVoices[0]!;
+    }
+    availableModes =
+      provider.modes.length > 0 ? [...provider.modes] : ["relay", "live"];
+    if (!availableModes.includes(selectedMode)) {
+      selectedMode = availableModes[0]!;
+    }
+    renderOptionsMenu();
+  };
+
   const renderOptionsMenu = () => {
     updateOptionsTrigger();
+    const visibleModes = VOICE_MODES.filter((m) =>
+      availableModes.includes(m.value),
+    );
     modeSeg.replaceChildren(
-      ...VOICE_MODES.map(({ value, label }) => {
+      ...visibleModes.map(({ value, label }) => {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "voice-mode-btn";
@@ -364,6 +422,45 @@ export function installVoiceComms(): void {
         return b;
       }),
     );
+    const showProviders = availableProviders.length > 1;
+    providerHeading.hidden = !showProviders;
+    providerList.hidden = !showProviders;
+    if (showProviders) {
+      providerList.replaceChildren(
+        ...availableProviders.map((p) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "menu-item voice-menu-option";
+          b.setAttribute("role", "option");
+          b.setAttribute("aria-selected", String(p.id === selectedProviderId));
+          const text = document.createElement("span");
+          text.textContent = p.label;
+          const mark = document.createElement("span");
+          mark.className = "voice-menu-check";
+          mark.setAttribute("aria-hidden", "true");
+          mark.innerHTML = p.id === selectedProviderId ? CHECK_ICON : "";
+          b.append(text, mark);
+          b.addEventListener("click", () => {
+            if (selectedProviderId === p.id) {
+              closeOptionsMenu();
+              return;
+            }
+            try {
+              localStorage.setItem(PROVIDER_STORAGE_KEY, p.id);
+            } catch {}
+            applyProvider(p);
+            closeOptionsMenu();
+            if (phase !== "idle" && phase !== "error") {
+              teardown(false);
+              void start();
+            }
+          });
+          return b;
+        }),
+      );
+    } else {
+      providerList.replaceChildren();
+    }
     voiceList.replaceChildren(
       ...availableVoices.map((name) => {
         const b = document.createElement("button");
@@ -801,12 +898,19 @@ export function installVoiceComms(): void {
     nextPlayTime = 0;
   };
 
-  const playPcmChunk = (b64: string) => {
+  const playPcmChunk = (b64: string, sampleRate?: number) => {
     if (!audioCtx || !playBus) return;
     if (audioCtx.state === "suspended") void audioCtx.resume();
     const pcm = base64ToInt16(b64);
     if (!pcm.length) return;
-    const buffer = audioCtx.createBuffer(1, pcm.length, OUTPUT_SAMPLE_RATE);
+    const rate =
+      typeof sampleRate === "number" &&
+      Number.isFinite(sampleRate) &&
+      sampleRate >= 8000 &&
+      sampleRate <= 96000
+        ? sampleRate
+        : OUTPUT_SAMPLE_RATE;
+    const buffer = audioCtx.createBuffer(1, pcm.length, rate);
     const chan = buffer.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) chan[i] = pcm[i]! / 32768;
     const src = audioCtx.createBufferSource();
@@ -816,17 +920,13 @@ export function installVoiceComms(): void {
     // NLMS AEC worklet so correlated speaker echo is cancelled while preserving
     // full-duplex barge-in.
     if (workletPort) {
-      const ref = resampleFloat32(
-        chan,
-        OUTPUT_SAMPLE_RATE,
-        audioCtx.sampleRate,
-      );
+      const ref = resampleFloat32(chan, rate, audioCtx.sampleRate);
       workletPort.postMessage(ref, [ref.buffer]);
     }
     const now = audioCtx.currentTime;
     const startAt = Math.max(now + 0.015, nextPlayTime);
     nextPlayTime = startAt + buffer.duration;
-    recordSpeakerEnvelope(chan, startAt, OUTPUT_SAMPLE_RATE);
+    recordSpeakerEnvelope(chan, startAt, rate);
     activeSources.add(src);
     src.onended = () => {
       activeSources.delete(src);
@@ -926,12 +1026,22 @@ export function installVoiceComms(): void {
     }
   };
 
+  const activeInputSampleRate = (): number => {
+    const p = availableProviders.find((item) => item.id === selectedProviderId);
+    return p &&
+      Number.isFinite(p.inputSampleRate) &&
+      p.inputSampleRate >= 8000 &&
+      p.inputSampleRate <= 96000
+      ? p.inputSampleRate
+      : INPUT_SAMPLE_RATE;
+  };
+
   const handlePcmInput = (samples: Float32Array) => {
     if (muted || !ws || ws.readyState !== WebSocket.OPEN || !audioCtx) return;
     const pcm16f = downsampleToFloat32(
       samples,
       audioCtx.sampleRate,
-      INPUT_SAMPLE_RATE,
+      activeInputSampleRate(),
     );
     let sumSq = 0;
     for (let i = 0; i < pcm16f.length; i++) {
@@ -997,6 +1107,9 @@ export function installVoiceComms(): void {
     boundCid = cid;
     const params = new URLSearchParams();
     if (cid) params.set("cid", cid);
+    if (availableProviders.length > 1 && selectedProviderId) {
+      params.set("provider", selectedProviderId);
+    }
     if (selectedVoice) params.set("voice", selectedVoice);
     params.set("mode", selectedMode);
     const qs = params.toString() ? `?${params.toString()}` : "";
@@ -1069,7 +1182,9 @@ export function installVoiceComms(): void {
           );
         }
       } else if (msg.type === "audio" && typeof msg.data === "string") {
-        playPcmChunk(msg.data);
+        const rate =
+          typeof msg.sampleRate === "number" ? msg.sampleRate : undefined;
+        playPcmChunk(msg.data, rate);
       } else if (msg.type === "interrupted") {
         sealLiveTurn("assistant");
         stopPlayback();
@@ -1274,13 +1389,35 @@ export function installVoiceComms(): void {
 
   window.addEventListener("beforeunload", () => teardown(false));
 
-  // Hide the voice button cleanly if Gemini is not configured.
+  // Hide the voice button cleanly if no voice provider is configured.
   void fetch("/api/voice/status")
     .then((r) => (r.ok ? r.json() : null))
-    .then((data: { available?: boolean; voices?: string[] } | null) => {
-      if (data && data.available === false) btn.hidden = true;
-      if (Array.isArray(data?.voices) && data.voices.length)
-        fillVoices(data.voices);
-    })
+    .then(
+      (
+        data: {
+          available?: boolean;
+          provider?: string | null;
+          voices?: string[];
+          providers?: VoiceProviderStatus[];
+        } | null,
+      ) => {
+        if (data && data.available === false) btn.hidden = true;
+        const liveProviders = Array.isArray(data?.providers)
+          ? data.providers.filter((p) => p.available)
+          : [];
+        availableProviders = liveProviders;
+        if (liveProviders.length > 0) {
+          const matched =
+            liveProviders.find((p) => p.id === selectedProviderId) ??
+            liveProviders.find((p) => p.id === data?.provider) ??
+            liveProviders[0]!;
+          applyProvider(matched);
+        } else if (Array.isArray(data?.voices) && data.voices.length) {
+          if (typeof data.provider === "string")
+            selectedProviderId = data.provider;
+          fillVoices(data.voices);
+        }
+      },
+    )
     .catch(() => {});
 }
