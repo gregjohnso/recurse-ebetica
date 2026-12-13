@@ -416,6 +416,113 @@ export function installVoiceComms(): void {
   bar.append(muteBtn, dot, copy, actions);
   shell.prepend(optionsMenu, bar);
 
+  // Per-agent Live Mode transcript panel mounted inside #scroll right after
+  // #messages so spoken user/assistant turns appear right in the chat box
+  // without interfering with Lit's ownership of #messages.
+  interface VoiceTurn {
+    role: "user" | "assistant";
+    text: string;
+    closed: boolean;
+  }
+  const MAX_LIVE_TURNS = 40;
+  const liveTurnsByAgent = new Map<string, VoiceTurn[]>();
+  const scrollContainer = $("#scroll");
+  const voiceThread = document.createElement("div");
+  voiceThread.id = "voice-thread";
+  voiceThread.hidden = true;
+  voiceThread.setAttribute("role", "region");
+  voiceThread.setAttribute("aria-label", "Live voice transcript");
+  const voiceThreadHead = document.createElement("div");
+  voiceThreadHead.className = "voice-thread-head";
+  const voiceThreadTitle = document.createElement("span");
+  voiceThreadTitle.textContent = "Live voice";
+  const voiceThreadClear = document.createElement("button");
+  voiceThreadClear.type = "button";
+  voiceThreadClear.className = "voice-thread-clear";
+  voiceThreadClear.textContent = "Clear";
+  voiceThreadHead.append(voiceThreadTitle, voiceThreadClear);
+  const voiceThreadList = document.createElement("div");
+  voiceThreadList.className = "voice-thread-list";
+  voiceThread.append(voiceThreadHead, voiceThreadList);
+  scrollContainer?.append(voiceThread);
+
+  const activeAgentId = (): string =>
+    state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
+
+  const renderLiveThread = (autoScroll = false) => {
+    const cid = activeAgentId();
+    const turns = cid ? (liveTurnsByAgent.get(cid) ?? []) : [];
+    const nearBottom =
+      !!scrollContainer &&
+      scrollContainer.scrollHeight -
+        scrollContainer.scrollTop -
+        scrollContainer.clientHeight <
+        140;
+    if (!turns.length) {
+      voiceThread.hidden = true;
+      voiceThreadList.replaceChildren();
+      return;
+    }
+    voiceThread.hidden = false;
+    voiceThreadList.replaceChildren(
+      ...turns.map((turn) => {
+        const row = document.createElement("div");
+        row.className = `msg ${turn.role} voice-live-msg`;
+        if (turn.role === "user") {
+          const bubble = document.createElement("div");
+          bubble.className = "bubble";
+          bubble.textContent = turn.text.trim();
+          row.append(bubble);
+        } else {
+          const content = document.createElement("div");
+          content.className = "content";
+          const p = document.createElement("p");
+          p.textContent = turn.text.trim();
+          content.append(p);
+          row.append(content);
+        }
+        return row;
+      }),
+    );
+    if (autoScroll && nearBottom && scrollContainer) {
+      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+    }
+  };
+
+  const appendLiveTurn = (role: "user" | "assistant", chunk: string) => {
+    if (selectedMode !== "live") return;
+    const cid = boundCid || activeAgentId();
+    if (!cid || !chunk) return;
+    let turns = liveTurnsByAgent.get(cid);
+    if (!turns) {
+      turns = [];
+      liveTurnsByAgent.set(cid, turns);
+    }
+    const last = turns.at(-1);
+    if (last && last.role === role && !last.closed) {
+      last.text = `${last.text}${chunk}`.replace(/\s{2,}/g, " ");
+    } else {
+      if (last) last.closed = true;
+      turns.push({ role, text: chunk.trimStart(), closed: false });
+      if (turns.length > MAX_LIVE_TURNS)
+        turns.splice(0, turns.length - MAX_LIVE_TURNS);
+    }
+    if (cid === activeAgentId()) renderLiveThread(true);
+  };
+
+  const sealLiveTurn = (role?: "user" | "assistant") => {
+    const cid = boundCid || activeAgentId();
+    const turns = cid ? liveTurnsByAgent.get(cid) : undefined;
+    const last = turns?.at(-1);
+    if (last && (!role || last.role === role)) last.closed = true;
+  };
+
+  voiceThreadClear.addEventListener("click", () => {
+    const cid = activeAgentId();
+    if (cid) liveTurnsByAgent.delete(cid);
+    renderLiveThread(false);
+  });
+
   let phase: VoicePhase = "idle";
   let muted = false;
   let userClosing = false;
@@ -778,13 +885,13 @@ export function installVoiceComms(): void {
   };
 
   let boundCid = "";
-  const activeAgentId = (): string =>
-    state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
 
   const syncActiveAgent = () => {
+    renderLiveThread(false);
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const cid = activeAgentId();
     if (cid === boundCid) return;
+    sealLiveTurn();
     boundCid = cid;
     stopPlayback();
     captionRole = null;
@@ -873,9 +980,11 @@ export function installVoiceComms(): void {
       } else if (msg.type === "audio" && typeof msg.data === "string") {
         playPcmChunk(msg.data);
       } else if (msg.type === "interrupted") {
+        sealLiveTurn("assistant");
         stopPlayback();
         setPhase("listening");
       } else if (msg.type === "turnComplete") {
+        sealLiveTurn();
         if (activeSources.size === 0 && phase === "speaking")
           setPhase("listening");
       } else if (
@@ -887,6 +996,7 @@ export function installVoiceComms(): void {
           lastUserSpeechAt = Date.now();
           fadeOutAmbient();
         }
+        appendLiveTurn(msg.role, msg.text);
         if (captionRole !== msg.role) {
           captionRole = msg.role;
           captionText = "";
