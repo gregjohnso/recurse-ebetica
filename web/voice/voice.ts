@@ -367,6 +367,11 @@ export function installVoiceComms(): void {
           setPhase("error", String(msg.detail || "Voice error."));
           teardown(true);
         }
+      } else if (msg.type === "sent" && typeof msg.message === "string") {
+        const agent = typeof msg.agent === "string" ? msg.agent : "agent";
+        captionRole = null;
+        captionText = "";
+        captionEl.textContent = `Sent to ${agent}: ${msg.message}`;
       } else if (msg.type === "audio" && typeof msg.data === "string") {
         playPcmChunk(msg.data);
       } else if (msg.type === "interrupted") {

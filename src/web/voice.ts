@@ -10,9 +10,9 @@ const GEMINI_LIVE_MODEL = "models/gemini-4-live";
 const GEMINI_LIVE_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const DEFAULT_VOICE_NAME = "Aoede";
-const WATCH_INTERVAL_MS = 3000;
+const WATCH_INTERVAL_MS = 1200;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
-const MAX_SNIPPET_CHARS = 1200;
+const MAX_SNIPPET_CHARS = 1600;
 
 export interface VoiceSocketData {
   readonly kind: "voice";
@@ -49,6 +49,7 @@ interface VoiceSession {
   ready: boolean;
   closed: boolean;
   lastRepliedAt: number | null;
+  lastAssistantText: string;
   watchTimer: ReturnType<typeof setInterval> | null;
   pendingAudio: string[];
 }
@@ -76,20 +77,22 @@ function buildSystemInstruction(
   recent: VoiceMessageSnippet[],
   allAgents: VoiceAgentSummary[],
 ): string {
+  const name = agent?.title || agent?.id || "the active agent";
   const lines = [
-    "You are Recurse's live voice interface speaking in real time with the operator.",
-    "Keep spoken replies natural, concise, and direct — usually 1 to 3 sentences unless asked to elaborate.",
-    "Do not read long file paths, raw diffs, or code blocks aloud; summarize them clearly in plain English.",
-    "When the operator asks you to make changes, run commands, investigate code, or message an agent, call send_to_agent so the coding agent does the work while you keep chatting.",
-    "When asked what agents are running or what finished, call list_agents or read_agent_reply.",
+    `You ARE the live voice relay (ears and voice) for the Recurse coding agent "${name}".`,
+    "You are NOT an independent assistant. Your job is to connect the operator directly to this agent by voice.",
+    "STRICT RULE: For EVERY substantive message, question, instruction, or reaction from the operator, ALWAYS call send_to_agent immediately with what the operator said — do NOT try to answer technical questions, write code, or claim you did work yourself.",
+    "When calling send_to_agent, give only a tiny 2–5 word acknowledgment (like 'Got it, on it' or 'Passing that over') and wait for the agent's real reply.",
+    "Only skip send_to_agent for pure conversational filler ('hold on', 'never mind', 'thanks', 'stop talking') or when they only ask for status (call read_agent_reply or list_agents).",
+    "Whenever a [Reply from active agent] notification arrives, speak the agent's answer directly to the operator in FIRST PERSON ('I updated...', 'I checked...') in crisp, natural spoken English (1–3 sentences unless they ask for more). Never read raw code, hashes, or long file paths verbatim.",
   ];
   if (agent) {
     lines.push(
-      `\nActive conversation: "${agent.title || agent.id}" (id: ${agent.id}, status: ${agent.status}${agent.cwd ? `, cwd: ${agent.cwd}` : ""}).`,
+      `\nActive agent: "${name}" (id: ${agent.id}, status: ${agent.status}${agent.cwd ? `, cwd: ${agent.cwd}` : ""}).`,
     );
   }
   if (recent.length) {
-    lines.push("\nRecent messages in the active conversation:");
+    lines.push("\nRecent messages in this conversation (for context only):");
     for (const m of recent.slice(-6)) {
       const snippet = trimSnippet(m.text, 320);
       if (snippet) lines.push(`- ${m.role}: ${snippet}`);
@@ -100,7 +103,7 @@ function buildSystemInstruction(
     .slice(0, 8);
   if (active.length) {
     lines.push(
-      `\nCurrently active agents: ${active.map((a) => `${a.title || a.id} (${a.status})`).join(", ")}.`,
+      `\nCurrently busy agents: ${active.map((a) => `${a.title || a.id} (${a.status})`).join(", ")}.`,
     );
   }
   return lines.join("\n");
@@ -246,13 +249,19 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           } else {
             await deps.deliver(target, message);
             const info = await deps.getAgent(target);
+            sendClient(session.ws, {
+              type: "sent",
+              agent: info?.title || target,
+              message: trimSnippet(message, 140),
+            });
             responses.push({
               id: call.id,
               name,
               response: {
                 ok: true,
                 agent: info?.title || target,
-                status: "queued",
+                status:
+                  "Delivered to the agent. Wait for [Reply from active agent] to speak the real answer.",
               },
             });
           }
@@ -343,6 +352,10 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       : [null, []];
     if (session.closed) return;
     session.lastRepliedAt = agent?.replied_at ?? null;
+    const latestAssistant = [...recent]
+      .reverse()
+      .find((m) => m.role === "assistant");
+    session.lastAssistantText = latestAssistant?.text ?? "";
     const systemInstruction = buildSystemInstruction(
       agent,
       recent,
@@ -514,21 +527,24 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       } catch {}
     });
 
-    // Proactively notify the live voice session if the active agent finishes a turn.
+    // Proactively relay the active agent's replies back into the live voice call.
     session.watchTimer = setInterval(async () => {
       if (session.closed || !session.ready || !session.cid) return;
       try {
         const current = await deps.getAgent(session.cid);
-        if (!current?.replied_at) return;
-        if (
-          session.lastRepliedAt !== null &&
-          current.replied_at > session.lastRepliedAt &&
-          current.status !== "running"
-        ) {
+        if (!current || current.status === "running") return;
+        const repliedChanged =
+          current.replied_at !== null &&
+          current.replied_at !== session.lastRepliedAt;
+        const msgs = await deps.recentMessages(session.cid, 3);
+        const last = [...msgs].reverse().find((m) => m.role === "assistant");
+        const nextText = last?.text ?? "";
+        const textChanged =
+          !!nextText && nextText !== session.lastAssistantText;
+        if (repliedChanged || textChanged) {
           session.lastRepliedAt = current.replied_at;
-          const msgs = await deps.recentMessages(session.cid, 2);
-          const last = [...msgs].reverse().find((m) => m.role === "assistant");
-          if (last?.text) {
+          if (nextText) session.lastAssistantText = nextText;
+          if (nextText) {
             sendUpstream(session, {
               clientContent: {
                 turns: [
@@ -536,7 +552,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
                     role: "user",
                     parts: [
                       {
-                        text: `[System notification: Agent "${current.title || session.cid}" just finished its turn. Latest reply: ${trimSnippet(last.text, 500)}. Briefly let the operator know.]`,
+                        text: `[Reply from active agent "${current.title || session.cid}"]:\n${trimSnippet(nextText, 1400)}\n\nSpeak this reply directly to the operator in first person, concise and conversational.`,
                       },
                     ],
                   },
@@ -545,8 +561,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               },
             });
           }
-        } else if (session.lastRepliedAt === null) {
-          session.lastRepliedAt = current.replied_at;
         }
       } catch {}
     }, WATCH_INTERVAL_MS);
@@ -565,7 +579,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     if (!sameOriginAllowed(ex.request))
       throw new HttpError(403, "cross-origin WebSocket rejected");
     if (!ex.upgrade) throw new HttpError(426, "WebSocket upgrade unavailable");
-    const cid = typeof ex.query.cid === "string" ? ex.query.cid : "";
+    const cid = ex.url.searchParams.get("cid") ?? "";
     const data: VoiceSocketData = { kind: "voice", cid };
     if (!ex.upgrade(data))
       throw new HttpError(426, "WebSocket upgrade required");
@@ -581,6 +595,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         ready: false,
         closed: false,
         lastRepliedAt: null,
+        lastAssistantText: "",
         watchTimer: null,
         pendingAudio: [],
       };
@@ -631,9 +646,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         });
       } else if (msg.type === "switch" && typeof msg.cid === "string") {
         session.cid = msg.cid;
-        void deps.getAgent(msg.cid).then((info) => {
+        void Promise.all([
+          deps.getAgent(msg.cid).catch(() => null),
+          deps.recentMessages(msg.cid, 2).catch(() => []),
+        ]).then(([info, msgs]) => {
           if (session.closed) return;
           session.lastRepliedAt = info?.replied_at ?? null;
+          const last = [...msgs].reverse().find((m) => m.role === "assistant");
+          session.lastAssistantText = last?.text ?? "";
           if (session.ready && info) {
             sendUpstream(session, {
               clientContent: {
@@ -642,7 +662,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
                     role: "user",
                     parts: [
                       {
-                        text: `[Context update: Operator switched view to agent "${info.title || info.id}" (id: ${info.id}, status: ${info.status}). Do not speak unless addressed.]`,
+                        text: `[Context update: Operator switched to agent "${info.title || info.id}" (id: ${info.id}, status: ${info.status}). Forward all subsequent messages to this agent. Do not speak unless addressed.]`,
                       },
                     ],
                   },

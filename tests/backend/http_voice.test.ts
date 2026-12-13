@@ -99,13 +99,18 @@ test("voice websocket enforces operator auth and same-origin", async () => {
     ),
   ).rejects.toThrow("cross-origin WebSocket rejected");
 
-  const upgraded = await dispatch(
-    exchange("/api/voice/ws?cid=abc123", {
-      operator: true,
-      host: "127.0.0.1:8787",
-      origin: "http://127.0.0.1:8787",
-      upgrade: true,
-    }),
-  );
+  let upgradedData: unknown = null;
+  const ex = exchange("/api/voice/ws?cid=abc123", {
+    operator: true,
+    host: "127.0.0.1:8787",
+    origin: "http://127.0.0.1:8787",
+    upgrade: true,
+  });
+  ex.upgrade = (data: unknown) => {
+    upgradedData = data;
+    return true;
+  };
+  const upgraded = await dispatch(ex);
   expect(upgraded.status).toBe(101);
+  expect(upgradedData).toEqual({ kind: "voice", cid: "abc123" });
 });
