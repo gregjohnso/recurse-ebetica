@@ -438,15 +438,23 @@ export function installVoiceComms(): void {
   voiceThreadHead.className = "voice-thread-head";
   const voiceThreadTitle = document.createElement("span");
   voiceThreadTitle.textContent = "Live voice";
+  const voiceThreadActions = document.createElement("div");
+  voiceThreadActions.className = "voice-thread-actions";
+  const voiceThreadToggle = document.createElement("button");
+  voiceThreadToggle.type = "button";
+  voiceThreadToggle.className = "voice-thread-clear";
+  voiceThreadToggle.textContent = "Hide";
   const voiceThreadClear = document.createElement("button");
   voiceThreadClear.type = "button";
   voiceThreadClear.className = "voice-thread-clear";
   voiceThreadClear.textContent = "Clear";
-  voiceThreadHead.append(voiceThreadTitle, voiceThreadClear);
+  voiceThreadActions.append(voiceThreadToggle, voiceThreadClear);
+  voiceThreadHead.append(voiceThreadTitle, voiceThreadActions);
   const voiceThreadList = document.createElement("div");
   voiceThreadList.className = "voice-thread-list";
   voiceThread.append(voiceThreadHead, voiceThreadList);
   scrollContainer?.append(voiceThread);
+  let voiceThreadCollapsed = false;
 
   const activeAgentId = (): string =>
     state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
@@ -493,14 +501,18 @@ export function installVoiceComms(): void {
       return;
     }
     voiceThread.hidden = false;
+    voiceThreadTitle.textContent = `Live voice (${turns.length})`;
+    voiceThreadList.hidden = voiceThreadCollapsed;
+    voiceThreadToggle.textContent = voiceThreadCollapsed ? "Show" : "Hide";
     voiceThreadList.replaceChildren(...turns.map(makeLiveTurnRow));
-    if (autoScroll) scrollVoiceIntoView(true);
+    if (autoScroll && !voiceThreadCollapsed) scrollVoiceIntoView(true);
   };
 
   const appendLiveTurn = (role: "user" | "assistant", chunk: string) => {
     if (selectedMode !== "live") return;
     const cid = boundCid || activeAgentId();
     if (!cid || !chunk) return;
+    voiceThreadCollapsed = false;
     let turns = liveTurnsByAgent.get(cid);
     if (!turns) {
       turns = [];
@@ -511,7 +523,7 @@ export function installVoiceComms(): void {
     if (last && last.role === role && !last.closed) {
       last.text = `${last.text}${chunk}`.replace(/\s{2,}/g, " ");
       if (isActiveView) {
-        if (last.textEl && last.row?.isConnected) {
+        if (last.textEl && last.row?.isConnected && !voiceThreadList.hidden) {
           last.textEl.textContent = last.text.trim();
           scrollVoiceIntoView();
         } else {
@@ -537,6 +549,9 @@ export function installVoiceComms(): void {
     }
     if (isActiveView) {
       voiceThread.hidden = false;
+      voiceThreadTitle.textContent = `Live voice (${turns.length})`;
+      voiceThreadList.hidden = false;
+      voiceThreadToggle.textContent = "Hide";
       voiceThreadList.append(makeLiveTurnRow(turn));
       scrollVoiceIntoView(role === "user");
     }
@@ -552,11 +567,31 @@ export function installVoiceComms(): void {
     }
   };
 
+  voiceThreadToggle.addEventListener("click", () => {
+    voiceThreadCollapsed = !voiceThreadCollapsed;
+    renderLiveThread(!voiceThreadCollapsed);
+  });
+
   voiceThreadClear.addEventListener("click", () => {
     const cid = activeAgentId();
     if (cid) liveTurnsByAgent.delete(cid);
+    voiceThreadCollapsed = false;
     renderLiveThread(false);
   });
+
+  // When a new real message renders into #messages while voice is closed,
+  // collapse #voice-thread so the new message is immediately visible at the
+  // bottom of #scroll instead of pushed above old live banter.
+  const messagesContainer = $("#messages");
+  if (messagesContainer) {
+    new MutationObserver(() => {
+      if (phase === "idle" && !voiceThread.hidden && !voiceThreadCollapsed) {
+        voiceThreadCollapsed = true;
+        voiceThreadList.hidden = true;
+        voiceThreadToggle.textContent = "Show";
+      }
+    }).observe(messagesContainer, { childList: true });
+  }
 
   let phase: VoicePhase = "idle";
   let muted = false;
@@ -636,7 +671,28 @@ export function installVoiceComms(): void {
     const active = next !== "idle";
     bar.dataset.state = next;
     bar.hidden = !active;
-    if (composer) composer.hidden = active;
+    if (composer) {
+      composer.hidden = active;
+      if (!active) {
+        // Restore textarea natural height cleanly after returning from hidden
+        // (iOS Safari can leave textarea height collapsed if resized while hidden).
+        const input = $<HTMLTextAreaElement>("#input");
+        if (input) {
+          input.style.height = "";
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        // Collapse live voice transcript on exit so newly typed messages in
+        // #messages appear right at the bottom without scrolling off-screen.
+        if (!voiceThread.hidden && !voiceThreadCollapsed) {
+          voiceThreadCollapsed = true;
+          voiceThreadList.hidden = true;
+          voiceThreadToggle.textContent = "Show";
+          if (scrollContainer) {
+            scrollContainer.scrollTop = scrollContainer.scrollHeight;
+          }
+        }
+      }
+    }
     btn.classList.toggle("connecting", next === "connecting");
     btn.classList.toggle(
       "active",
