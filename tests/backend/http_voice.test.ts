@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
-import { Router } from "../../src/web/router";
-import { registerVoiceRoutes } from "../../src/web/voice";
+import { startServer } from "../../src/server";
+import { Router, jsonResponse } from "../../src/web/router";
+import {
+  registerVoiceRoutes,
+  type VoiceMessageSnippet,
+} from "../../src/web/voice";
 
 function makeRouter(hasKey = true) {
   const router = new Router();
@@ -81,7 +85,7 @@ test("voice status requires operator auth and reports availability without expos
   ).rejects.toThrow("operator authentication required");
 });
 
-test("voice websocket enforces operator auth and same-origin", async () => {
+test("voice websocket enforces operator auth and same-origin and preserves cid", async () => {
   const { router } = makeRouter(true);
   const dispatch = (ex: unknown) =>
     (
@@ -113,4 +117,233 @@ test("voice websocket enforces operator auth and same-origin", async () => {
   const upgraded = await dispatch(ex);
   expect(upgraded.status).toBe(101);
   expect(upgradedData).toEqual({ kind: "voice", cid: "abc123" });
+});
+
+test("simulated multi-turn voice conversation gates unprompted speech, deduplicates sends, speaks only agent replies, and stays alive across turns", async () => {
+  // 1. Mock upstream Gemini Live server over real WebSocket.
+  const upstreamReceived: Array<Record<string, unknown>> = [];
+  let audioTurn = 0;
+  let audioChunksInTurn = 0;
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        upstreamReceived.push(msg);
+        if (msg.clientContent) {
+          // Real Gemini 4 Live fails if clientContent is mixed into a live audio stream.
+          ws.close(1007, "clientContent not allowed during realtimeInput");
+          return;
+        }
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+          return;
+        }
+        const rt = msg.realtimeInput as
+          | { audio?: { data: string }; text?: string }
+          | undefined;
+        if (rt?.audio) {
+          audioChunksInTurn++;
+          if (audioChunksInTurn === 1) {
+            audioTurn++;
+            const spoken = audioTurn === 1 ? "check the tests" : "ship it now";
+            // Stream user speech transcription, plus an unprompted chatbot reply that MUST be muted!
+            ws.send(
+              JSON.stringify({
+                serverContent: { inputTranscription: { text: spoken } },
+              }),
+            );
+            ws.send(
+              JSON.stringify({
+                serverContent: {
+                  outputTranscription: { text: "UNPROMPTED CHATBOT LEAK" },
+                  modelTurn: {
+                    parts: [
+                      {
+                        inlineData: {
+                          mimeType: "audio/pcm;rate=24000",
+                          data: Buffer.from([1, 2, 3, 4]).toString("base64"),
+                        },
+                      },
+                    ],
+                  },
+                  turnComplete: true,
+                },
+              }),
+            );
+          }
+          return;
+        }
+        if (rt?.text && rt.text.startsWith("[SPEAK]")) {
+          const replyText = rt.text.replace(/^\[SPEAK\]\s*/, "");
+          ws.send(
+            JSON.stringify({
+              serverContent: {
+                outputTranscription: { text: replyText },
+                modelTurn: {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: "audio/pcm;rate=24000",
+                        data: Buffer.from([9, 8, 7, 6, 5, 4]).toString(
+                          "base64",
+                        ),
+                      },
+                    },
+                  ],
+                },
+                turnComplete: true,
+              },
+            }),
+          );
+          audioChunksInTurn = 0;
+        }
+      },
+    },
+  });
+
+  // 2. Fake Recurse conversation state driven by delivered operator messages.
+  const delivered: string[] = [];
+  const messages: VoiceMessageSnippet[] = [];
+  let status = "idle";
+  let repliedAt: number | null = 1000;
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 40,
+    transcriptFlushMs: 50,
+    listAgents: () => [
+      {
+        id: "agent-1",
+        title: "recurse",
+        status,
+        queued: 0,
+        replied_at: repliedAt,
+        cwd: "/tmp",
+      },
+    ],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "recurse",
+      status,
+      queued: 0,
+      replied_at: repliedAt,
+      cwd: "/tmp",
+    }),
+    recentMessages: async () => [...messages],
+    deliver: async (_cid, content) => {
+      delivered.push(content);
+      status = "running";
+      // Simulate the coding agent thinking and replying 80ms later.
+      setTimeout(() => {
+        messages.push({
+          role: "assistant",
+          text:
+            delivered.length === 1
+              ? "All tests are green."
+              : "Pushed to main and deployed.",
+        });
+        repliedAt = Date.now() / 1000;
+        status = "idle";
+      }, 80);
+      return `msg-${delivered.length}`;
+    },
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    let closedEarly = false;
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1`,
+    );
+
+    const waitFor = (pred: () => boolean, timeoutMs = 3000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(`Timed out; events=${JSON.stringify(received)}`),
+            );
+          setTimeout(check, 20);
+        };
+        check();
+      });
+
+    ws.onmessage = (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    };
+    ws.onclose = () => {
+      if (received.filter((m) => m.type === "turnComplete").length < 2)
+        closedEarly = true;
+    };
+
+    // Wait for setupComplete -> ready
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+
+    // Turn 1: stream PCM audio -> agent replies -> spoken back!
+    ws.send(new Int16Array([100, 200, 300, 400]).buffer);
+    await waitFor(
+      () => received.filter((m) => m.type === "turnComplete").length >= 1,
+    );
+
+    // Session MUST still be open after Turn 1 completes!
+    expect(closedEarly).toBe(false);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    expect(delivered).toEqual(["check the tests"]);
+
+    // Turn 2 over the SAME live socket!
+    ws.send(new Int16Array([500, 600, 700, 800]).buffer);
+    await waitFor(
+      () => received.filter((m) => m.type === "turnComplete").length >= 2,
+    );
+
+    expect(closedEarly).toBe(false);
+    expect(ws.readyState).toBe(WebSocket.OPEN);
+    expect(delivered).toEqual(["check the tests", "ship it now"]);
+
+    // Verify ZERO unprompted chatbot text/audio leaked!
+    const assistantTranscripts = received
+      .filter((m) => m.type === "transcript" && m.role === "assistant")
+      .map((m) => String(m.text));
+    expect(assistantTranscripts).toEqual([
+      "All tests are green.",
+      "Pushed to main and deployed.",
+    ]);
+    expect(received.filter((m) => m.type === "audio").length).toBe(2);
+    // Verify we NEVER sent clientContent to upstream!
+    expect(upstreamReceived.some((m) => "clientContent" in m)).toBe(false);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
 });

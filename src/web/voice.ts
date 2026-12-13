@@ -1,7 +1,8 @@
-// Operator-only same-origin Gemini Live voice comms proxy (/api/voice/ws).
+// Operator-only same-origin Gemini Live voice relay (/api/voice/ws).
 // Keeps the stored Gemini API key strictly on the server, streams 16 kHz PCM
-// audio up and 24 kHz PCM audio + transcripts down, and bridges live tool
-// calls (send_to_agent, list_agents, read_agent_reply) into Recurse.
+// audio up, forwards operator speech transcripts straight to the active agent
+// with zero chatbot tool-turn latency, and speaks only the active agent's
+// completed replies back over 24 kHz PCM with instant barge-in.
 import type { ServerWebSocket } from "bun";
 import { agentMarked, isOperator } from "./request_auth";
 import { HttpError, jsonResponse, type Router } from "./router";
@@ -10,7 +11,8 @@ const GEMINI_LIVE_MODEL = "models/gemini-4-live";
 const GEMINI_LIVE_WS_BASE =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const DEFAULT_VOICE_NAME = "Aoede";
-const WATCH_INTERVAL_MS = 900;
+const WATCH_INTERVAL_MS = 800;
+const TRANSCRIPT_FLUSH_MS = 900;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const MAX_SNIPPET_CHARS = 1600;
@@ -41,6 +43,9 @@ interface VoiceRoutesDeps {
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
   deliver(cid: string, content: string): Promise<string | null>;
   signal?: AbortSignal;
+  upstreamUrl?: string;
+  watchIntervalMs?: number;
+  transcriptFlushMs?: number;
 }
 
 interface VoiceSession {
@@ -50,8 +55,8 @@ interface VoiceSession {
   ready: boolean;
   closed: boolean;
   speakingAllowed: boolean;
-  deliveredThisTurn: boolean;
   pendingUserTranscript: string;
+  flushTimer: ReturnType<typeof setTimeout> | null;
   lastSentKey: string;
   lastSentAt: number;
   lastRepliedAt: number | null;
@@ -78,87 +83,16 @@ function trimSnippet(text: string, max = MAX_SNIPPET_CHARS): string {
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
 }
 
-function buildSystemInstruction(
-  agent: VoiceAgentSummary | null,
-  recent: VoiceMessageSnippet[],
-  allAgents: VoiceAgentSummary[],
-): string {
+function buildSystemInstruction(agent: VoiceAgentSummary | null): string {
   const name = agent?.title || agent?.id || "the active agent";
-  const lines = [
-    `You are a silent voice-to-text-to-voice relay for the Recurse coding agent "${name}".`,
-    "You are NEVER an independent chatbot. NEVER answer the operator yourself, NEVER make small talk, and NEVER speak acknowledgments like 'got it' or 'on it'.",
-    "When the operator speaks, call send_to_agent ONCE with their exact words and emit NO speech afterward.",
-    "ONLY speak when you receive a message starting with [Reply from active agent]. When that arrives, speak ONLY the agent's reply directly to the operator in FIRST PERSON, naturally and concisely (summarizing any code, hashes, or long file paths into plain spoken English).",
-  ];
-  if (agent) {
-    lines.push(
-      `\nActive agent: "${name}" (id: ${agent.id}, status: ${agent.status}${agent.cwd ? `, cwd: ${agent.cwd}` : ""}).`,
-    );
-  }
-  if (recent.length) {
-    lines.push("\nRecent context:");
-    for (const m of recent.slice(-4)) {
-      const snippet = trimSnippet(m.text, 240);
-      if (snippet) lines.push(`- ${m.role}: ${snippet}`);
-    }
-  }
-  const active = allAgents
-    .filter((a) => a.status === "running" || a.status === "waiting")
-    .slice(0, 6);
-  if (active.length) {
-    lines.push(
-      `\nBusy agents: ${active.map((a) => `${a.title || a.id} (${a.status})`).join(", ")}.`,
-    );
-  }
-  return lines.join("\n");
+  return [
+    `You are ONLY the spoken voice output for the coding agent "${name}".`,
+    "NEVER answer the operator's spoken questions yourself.",
+    "ONLY speak when you receive a text input starting with [SPEAK].",
+    "When you receive [SPEAK], read or concisely speak that exact message to the operator in first person, in a natural conversational tone, summarizing any code blocks, hashes, or long paths into plain English.",
+    "For any other audio input from the operator, respond with nothing.",
+  ].join("\n");
 }
-
-const TOOL_DECLARATIONS = [
-  {
-    name: "send_to_agent",
-    description:
-      "Send a message or task to the active Recurse coding agent (or another agent by id or title). Returns immediately while the agent works asynchronously.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        message: {
-          type: "STRING",
-          description: "The instruction or question to send to the agent.",
-        },
-        agent_id: {
-          type: "STRING",
-          description:
-            "Optional agent id or title substring. Omit to target the currently open conversation.",
-        },
-      },
-      required: ["message"],
-    },
-  },
-  {
-    name: "list_agents",
-    description:
-      "List recent and currently running Recurse agents with their status.",
-    parameters: {
-      type: "OBJECT",
-      properties: {},
-    },
-  },
-  {
-    name: "read_agent_reply",
-    description:
-      "Read the latest messages and current status of the active agent (or another agent by id or title).",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        agent_id: {
-          type: "STRING",
-          description:
-            "Optional agent id or title substring. Omit to read the active conversation.",
-        },
-      },
-    },
-  },
-];
 
 export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
   const sessions = new Map<ServerWebSocket<VoiceSocketData>, VoiceSession>();
@@ -169,15 +103,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     } catch {}
   };
 
-  const resolveTargetId = (requested: unknown, fallbackCid: string): string => {
-    const query = typeof requested === "string" ? requested.trim() : "";
-    if (!query) return fallbackCid;
-    const all = deps.listAgents();
-    const exact = all.find((a) => a.id === query);
-    if (exact) return exact.id;
-    const lower = query.toLowerCase();
-    const byTitle = all.find((a) => a.title.toLowerCase().includes(lower));
-    return byTitle ? byTitle.id : query;
+  const clearFlushTimer = (session: VoiceSession) => {
+    if (session.flushTimer) {
+      clearTimeout(session.flushTimer);
+      session.flushTimer = null;
+    }
   };
 
   const closeSession = (
@@ -188,6 +118,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.closed = true;
     session.ready = false;
     session.pendingAudio.length = 0;
+    clearFlushTimer(session);
     if (session.watchTimer) {
       clearInterval(session.watchTimer);
       session.watchTimer = null;
@@ -216,145 +147,31 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     }
   };
 
-  const deliverDeduped = async (
-    session: VoiceSession,
-    target: string,
-    rawMessage: string,
-  ): Promise<{ ok: boolean; deduplicated?: boolean; agent: string }> => {
-    const message = rawMessage.trim();
-    const norm = `${target}\n${message.toLowerCase().replace(/\s+/g, " ")}`;
+  const flushUserTranscript = async (session: VoiceSession) => {
+    clearFlushTimer(session);
+    const message = session.pendingUserTranscript.trim();
+    session.pendingUserTranscript = "";
+    if (!message || message.length < 2 || !session.cid || session.closed)
+      return;
+    const norm = `${session.cid}\n${message.toLowerCase().replace(/\s+/g, " ")}`;
     const now = Date.now();
-    const info = await deps.getAgent(target).catch(() => null);
-    const agent = info?.title || target;
     if (
       session.lastSentKey === norm &&
       now - session.lastSentAt < DEDUPE_WINDOW_MS
     ) {
-      return { ok: true, deduplicated: true, agent };
+      return;
     }
     session.lastSentKey = norm;
     session.lastSentAt = now;
-    session.deliveredThisTurn = true;
-    session.pendingUserTranscript = "";
-    await deps.deliver(target, message);
-    sendClient(session.ws, {
-      type: "sent",
-      agent,
-      message: trimSnippet(message, 140),
-    });
-    return { ok: true, agent };
-  };
-
-  const handleToolCall = async (
-    session: VoiceSession,
-    calls: Array<{
-      id?: string;
-      name?: string;
-      args?: Record<string, unknown>;
-    }>,
-  ) => {
-    const responses: Array<{
-      id?: string;
-      name: string;
-      response: Record<string, unknown>;
-    }> = [];
-    for (const call of calls) {
-      const name = String(call.name ?? "");
-      const args = call.args ?? {};
-      sendClient(session.ws, { type: "state", state: "tool", detail: name });
-      try {
-        if (name === "send_to_agent") {
-          const message =
-            typeof args.message === "string" ? args.message.trim() : "";
-          const target = resolveTargetId(args.agent_id, session.cid);
-          if (!target) {
-            responses.push({
-              id: call.id,
-              name,
-              response: { error: "No active agent selected." },
-            });
-          } else if (!message) {
-            responses.push({
-              id: call.id,
-              name,
-              response: { error: "Message is empty." },
-            });
-          } else {
-            const sent = await deliverDeduped(session, target, message);
-            responses.push({
-              id: call.id,
-              name,
-              response: {
-                ...sent,
-                instruction:
-                  "Delivered. Do NOT speak now; stay silent until [Reply from active agent] arrives.",
-              },
-            });
-          }
-        } else if (name === "list_agents") {
-          const all = deps.listAgents().slice(0, 20);
-          responses.push({
-            id: call.id,
-            name,
-            response: {
-              active_id: session.cid || null,
-              agents: all.map((a) => ({
-                id: a.id,
-                title: a.title || a.id,
-                status: a.status,
-                queued: a.queued,
-              })),
-            },
-          });
-        } else if (name === "read_agent_reply") {
-          const target = resolveTargetId(args.agent_id, session.cid);
-          if (!target) {
-            responses.push({
-              id: call.id,
-              name,
-              response: { error: "No active agent selected." },
-            });
-          } else {
-            const [info, msgs] = await Promise.all([
-              deps.getAgent(target),
-              deps.recentMessages(target, 6),
-            ]);
-            responses.push({
-              id: call.id,
-              name,
-              response: {
-                agent: info?.title || target,
-                status: info?.status ?? "unknown",
-                messages: msgs.slice(-4).map((m) => ({
-                  role: m.role,
-                  text: trimSnippet(m.text, 600),
-                })),
-              },
-            });
-          }
-        } else {
-          responses.push({
-            id: call.id,
-            name,
-            response: { error: `Unknown tool: ${name}` },
-          });
-        }
-      } catch (error) {
-        responses.push({
-          id: call.id,
-          name,
-          response: {
-            error: error instanceof Error ? error.message : "tool failed",
-          },
-        });
-      }
-    }
-    if (!session.closed) {
-      sendUpstream(session, {
-        toolResponse: { functionResponses: responses },
+    try {
+      await deps.deliver(session.cid, message);
+      const info = await deps.getAgent(session.cid).catch(() => null);
+      sendClient(session.ws, {
+        type: "sent",
+        agent: info?.title || session.cid,
+        message: trimSnippet(message, 140),
       });
-      sendClient(session.ws, { type: "state", state: "ready" });
-    }
+    } catch {}
   };
 
   const connectUpstream = async (session: VoiceSession) => {
@@ -373,7 +190,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     const [agent, recent] = session.cid
       ? await Promise.all([
           deps.getAgent(session.cid).catch(() => null),
-          deps.recentMessages(session.cid, 6).catch(() => []),
+          deps.recentMessages(session.cid, 4).catch(() => []),
         ])
       : [null, []];
     if (session.closed) return;
@@ -382,14 +199,10 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       .reverse()
       .find((m) => m.role === "assistant");
     session.lastAssistantText = latestAssistant?.text ?? "";
-    const systemInstruction = buildSystemInstruction(
-      agent,
-      recent,
-      deps.listAgents(),
-    );
 
+    const upstreamBase = deps.upstreamUrl ?? GEMINI_LIVE_WS_BASE;
     const upstream = new WebSocket(
-      `${GEMINI_LIVE_WS_BASE}?key=${encodeURIComponent(key)}`,
+      `${upstreamBase}?key=${encodeURIComponent(key)}`,
     );
     session.upstream = upstream;
 
@@ -412,9 +225,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           systemInstruction: {
-            parts: [{ text: systemInstruction }],
+            parts: [{ text: buildSystemInstruction(agent) }],
           },
-          tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
         },
       });
     });
@@ -455,27 +267,12 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         sendClient(session.ws, {
           type: "state",
           state: "error",
-          detail:
-            "Live voice session time limit reached — tap mic to reconnect.",
+          detail: "Voice session limit reached — tap mic to reconnect.",
         });
         closeSession(session, "goAway");
         try {
           session.ws.close(1000, "goAway");
         } catch {}
-        return;
-      }
-
-      const toolCall = msg.toolCall as
-        | {
-            functionCalls?: Array<{
-              id?: string;
-              name?: string;
-              args?: Record<string, unknown>;
-            }>;
-          }
-        | undefined;
-      if (toolCall?.functionCalls?.length) {
-        void handleToolCall(session, toolCall.functionCalls);
         return;
       }
 
@@ -498,6 +295,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         session.speakingAllowed = false;
         sendClient(session.ws, { type: "interrupted" });
       }
+
       if (sc.inputTranscription?.text) {
         session.speakingAllowed = false;
         session.pendingUserTranscript += sc.inputTranscription.text;
@@ -506,7 +304,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           role: "user",
           text: sc.inputTranscription.text,
         });
+        // Flush straight to the active agent once the operator pauses speaking
+        // — no waiting for Gemini to generate or execute a tool turn.
+        clearFlushTimer(session);
+        session.flushTimer = setTimeout(() => {
+          void flushUserTranscript(session);
+        }, deps.transcriptFlushMs ?? TRANSCRIPT_FLUSH_MS);
       }
+
       // Strictly gate output audio/transcript so only real active-agent replies speak.
       if (session.speakingAllowed) {
         if (sc.outputTranscription?.text) {
@@ -529,21 +334,13 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           }
         }
       }
+
       if (sc.turnComplete) {
         if (session.speakingAllowed) {
           session.speakingAllowed = false;
           sendClient(session.ws, { type: "turnComplete" });
         } else {
-          // If Gemini didn't call send_to_agent for the operator's spoken turn,
-          // forward the captured input transcript directly so nothing is ever dropped.
-          const leftover = session.pendingUserTranscript.trim();
-          const alreadyDelivered = session.deliveredThisTurn;
-          session.pendingUserTranscript = "";
-          session.deliveredThisTurn = false;
-          if (!alreadyDelivered && leftover.length >= 2 && session.cid) {
-            void deliverDeduped(session, session.cid, leftover).catch(() => {});
-          }
-          sendClient(session.ws, { type: "state", state: "ready" });
+          void flushUserTranscript(session);
         }
       }
     });
@@ -560,20 +357,19 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     upstream.addEventListener("close", (ev) => {
       if (session.closed) return;
       const reason = ev.reason || `code ${ev.code}`;
-      if (ev.code !== 1000) {
-        sendClient(session.ws, {
-          type: "state",
-          state: "error",
-          detail: `Voice disconnected (${reason}).`,
-        });
-      }
+      sendClient(session.ws, {
+        type: "state",
+        state: "error",
+        detail: `Voice disconnected (${reason}).`,
+      });
       closeSession(session, "upstream closed");
       try {
         session.ws.close(1000, "upstream closed");
       } catch {}
     });
 
-    // Proactively relay the active agent's replies back into the live voice call.
+    // Watch the active agent and speak its completed replies via realtimeInput.text
+    // (never clientContent, which closes Gemini 4 Live mid-audio-stream).
     session.watchTimer = setInterval(async () => {
       if (session.closed || !session.ready || !session.cid) return;
       try {
@@ -589,30 +385,18 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           !!nextText && nextText !== session.lastAssistantText;
         if (repliedChanged || textChanged) {
           session.lastRepliedAt = current.replied_at;
-          if (nextText) session.lastAssistantText = nextText;
           if (nextText) {
+            session.lastAssistantText = nextText;
             session.speakingAllowed = true;
-            session.pendingUserTranscript = "";
-            session.deliveredThisTurn = false;
             sendUpstream(session, {
-              clientContent: {
-                turns: [
-                  {
-                    role: "user",
-                    parts: [
-                      {
-                        text: `[Reply from active agent "${current.title || session.cid}"]:\n${trimSnippet(nextText, 1400)}\n\nSpeak this reply directly to the operator in first person, concise and conversational.`,
-                      },
-                    ],
-                  },
-                ],
-                turnComplete: true,
+              realtimeInput: {
+                text: `[SPEAK] ${trimSnippet(nextText, 1400)}`,
               },
             });
           }
         }
       } catch {}
-    }, WATCH_INTERVAL_MS);
+    }, deps.watchIntervalMs ?? WATCH_INTERVAL_MS);
   };
 
   router.get("/api/voice/status", async (ex) => {
@@ -644,8 +428,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         ready: false,
         closed: false,
         speakingAllowed: false,
-        deliveredThisTurn: false,
         pendingUserTranscript: "",
+        flushTimer: null,
         lastSentKey: "",
         lastSentAt: 0,
         lastRepliedAt: null,
@@ -661,7 +445,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       const session = sessions.get(ws);
       if (!session || session.closed) return;
       if (typeof raw !== "string") {
-        // Binary Int16 16 kHz PCM frame straight from browser AudioWorklet
         if (raw.byteLength === 0 || raw.byteLength > MAX_AUDIO_FRAME_BYTES)
           return;
         const b64 = Buffer.from(raw).toString("base64");
@@ -693,12 +476,15 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             audio: { data: msg.data, mimeType: "audio/pcm;rate=16000" },
           },
         });
-      } else if (msg.type === "text" && typeof msg.text === "string") {
+      } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;
+        session.speakingAllowed = true;
         sendUpstream(session, {
-          realtimeInput: { text: msg.text },
+          realtimeInput: { text: `[SPEAK] ${msg.text}` },
         });
       } else if (msg.type === "switch" && typeof msg.cid === "string") {
+        clearFlushTimer(session);
+        session.pendingUserTranscript = "";
         session.cid = msg.cid;
         void Promise.all([
           deps.getAgent(msg.cid).catch(() => null),
@@ -708,23 +494,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           session.lastRepliedAt = info?.replied_at ?? null;
           const last = [...msgs].reverse().find((m) => m.role === "assistant");
           session.lastAssistantText = last?.text ?? "";
-          if (session.ready && info) {
-            sendUpstream(session, {
-              clientContent: {
-                turns: [
-                  {
-                    role: "user",
-                    parts: [
-                      {
-                        text: `[Context update: Operator switched to agent "${info.title || info.id}" (id: ${info.id}, status: ${info.status}). Forward all subsequent messages to this agent. Do not speak unless addressed.]`,
-                      },
-                    ],
-                  },
-                ],
-                turnComplete: false,
-              },
-            });
-          }
         });
       }
     },
