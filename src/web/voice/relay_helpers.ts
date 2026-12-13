@@ -273,7 +273,7 @@ export function isSelfEcho(
   spoken: string,
   elapsedMs: number,
 ): boolean {
-  if (!spoken || elapsedMs > 12_000) return false;
+  if (!spoken || elapsedMs > 4_000) return false;
   const norm = (s: string) =>
     s
       .toLowerCase()
@@ -282,13 +282,7 @@ export function isSelfEcho(
       .trim();
   const c = norm(candidate);
   const sp = norm(spoken);
-  if (!c || !sp) return false;
-  if (sp.includes(c)) return true;
-  const cWords = c.split(" ").filter((w) => w.length > 2);
-  if (!cWords.length) return false;
-  const spSet = new Set(sp.split(" "));
-  const hits = cWords.filter((w) => spSet.has(w)).length;
-  return hits / cWords.length >= 0.8;
+  return c.length >= 6 && !!sp && sp.includes(c);
 }
 
 export function transcriptFlushDelayMs(

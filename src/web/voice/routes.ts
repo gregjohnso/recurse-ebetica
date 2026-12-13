@@ -94,9 +94,6 @@ interface VoiceSession {
   speakQueue: string[];
   pendingUserTranscript: string;
   liveUserBuffer: string;
-  liveUserPrevSpokenText: string;
-  liveUserPrevSpokenAt: number;
-  liveUserStartedAt: number;
   liveAssistantBuffer: string;
   liveAssistantNeedsSpace: boolean;
   liveTurnDelegatedToCid: string | null;
@@ -259,9 +256,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     const rawUser = session.liveUserBuffer;
     const rawAssistant = session.liveAssistantBuffer;
     const delegatedCid = session.liveTurnDelegatedToCid;
-    const prevSpokenText = session.liveUserPrevSpokenText;
-    const prevSpokenAt = session.liveUserPrevSpokenAt;
-    const userStartedAt = session.liveUserStartedAt;
 
     session.liveUserBuffer = "";
     session.liveAssistantBuffer = "";
@@ -275,11 +269,15 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
 
     let persistUser: string | null = null;
     if (userText.length >= 2 && delegatedCid !== targetCid) {
-      const isEcho = isSelfEcho(
-        userText,
-        prevSpokenText,
-        userStartedAt - prevSpokenAt,
-      );
+      // Only check echo when Live did NOT reply to this utterance; if Live
+      // generated a reply, always keep the user turn paired with it.
+      const isEcho =
+        !assistantText &&
+        isSelfEcho(
+          userText,
+          session.lastSpokenText,
+          Date.now() - session.lastSpokenAt,
+        );
       const norm = `${targetCid}\n${userText.toLowerCase()}`;
       const now = Date.now();
       const dup =
@@ -862,11 +860,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             text: ev.text,
           });
           if (session.mode === "live") {
-            if (!session.liveUserBuffer) {
-              session.liveUserPrevSpokenText = session.lastSpokenText;
-              session.liveUserPrevSpokenAt = session.lastSpokenAt;
-              session.liveUserStartedAt = Date.now();
-            }
             session.liveUserBuffer += ev.text;
           } else {
             session.pendingUserTranscript += ev.text;
@@ -1214,9 +1207,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         speakQueue: [],
         pendingUserTranscript: "",
         liveUserBuffer: "",
-        liveUserPrevSpokenText: "",
-        liveUserPrevSpokenAt: 0,
-        liveUserStartedAt: 0,
         liveAssistantBuffer: "",
         liveAssistantNeedsSpace: false,
         liveTurnDelegatedToCid: null,
