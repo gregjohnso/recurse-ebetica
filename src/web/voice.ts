@@ -23,7 +23,8 @@ export const GEMINI_VOICES = [
 ] as const;
 const ALLOWED_VOICES: ReadonlySet<string> = new Set(GEMINI_VOICES);
 const WATCH_INTERVAL_MS = 800;
-const TRANSCRIPT_FLUSH_MS = 900;
+const TRANSCRIPT_FLUSH_MS = 1500;
+const PROGRESS_SPEAK_MS = 6000;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const MAX_SNIPPET_CHARS = 1600;
@@ -41,6 +42,7 @@ export interface VoiceAgentSummary {
   queued: number;
   replied_at: number | null;
   cwd: string | null;
+  activity?: string | null;
 }
 
 export interface VoiceMessageSnippet {
@@ -74,6 +76,8 @@ interface VoiceSession {
   lastSentAt: number;
   lastRepliedAt: number | null;
   lastAssistantText: string;
+  runningSince: number | null;
+  progressSpoken: boolean;
   watchTimer: ReturnType<typeof setInterval> | null;
   pendingAudio: string[];
 }
@@ -381,13 +385,43 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
       } catch {}
     });
 
-    // Watch the active agent and speak its completed replies via realtimeInput.text
-    // (never clientContent, which closes Gemini 4 Live mid-audio-stream).
+    // Watch the active agent: report live working status while running and
+    // speak completed replies via realtimeInput.text.
     session.watchTimer = setInterval(async () => {
       if (session.closed || !session.ready || !session.cid) return;
       try {
         const current = await deps.getAgent(session.cid);
-        if (!current || current.status === "running") return;
+        if (!current) return;
+        if (current.status === "running") {
+          const now = Date.now();
+          if (session.runningSince === null) {
+            session.runningSince = now;
+            session.progressSpoken = false;
+          }
+          const elapsedSec = Math.floor((now - session.runningSince) / 1000);
+          sendClient(session.ws, {
+            type: "working",
+            elapsedSec,
+            activity: current.activity || null,
+          });
+          if (
+            !session.progressSpoken &&
+            !session.speakingAllowed &&
+            now - session.runningSince >= PROGRESS_SPEAK_MS
+          ) {
+            session.progressSpoken = true;
+            session.speakingAllowed = true;
+            const detail = current.activity
+              ? `I'm on it — ${current.activity}.`
+              : "I'm working on that now, give me just a moment.";
+            sendUpstream(session, {
+              realtimeInput: { text: `[SPEAK] ${detail}` },
+            });
+          }
+          return;
+        }
+        session.runningSince = null;
+        session.progressSpoken = false;
         const repliedChanged =
           current.replied_at !== null &&
           current.replied_at !== session.lastRepliedAt;
@@ -456,6 +490,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         lastSentAt: 0,
         lastRepliedAt: null,
         lastAssistantText: "",
+        runningSince: null,
+        progressSpoken: false,
         watchTimer: null,
         pendingAudio: [],
       };

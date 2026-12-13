@@ -214,6 +214,26 @@ export function installVoiceComms(): void {
     }
   };
 
+  const playReceiptChime = () => {
+    if (!audioCtx) return;
+    try {
+      if (audioCtx.state === "suspended") void audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(520, now);
+      osc.frequency.exponentialRampToValueAtTime(680, now + 0.065);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.05, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.09);
+    } catch {}
+  };
+
   const stopPlayback = () => {
     for (const src of activeSources) {
       try {
@@ -405,9 +425,21 @@ export function installVoiceComms(): void {
         }
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
+        playReceiptChime();
+        setPhase("tool", `Working…`);
         captionRole = null;
         captionText = "";
         captionEl.textContent = `Sent to ${agent}: ${msg.message}`;
+      } else if (msg.type === "working") {
+        const sec =
+          typeof msg.elapsedSec === "number" && msg.elapsedSec > 0
+            ? ` (${msg.elapsedSec}s)`
+            : "";
+        const act =
+          typeof msg.activity === "string" && msg.activity
+            ? ` · ${msg.activity}`
+            : "";
+        if (phase !== "speaking") setPhase("tool", `Working${act}${sec}`);
       } else if (msg.type === "audio" && typeof msg.data === "string") {
         playPcmChunk(msg.data);
       } else if (msg.type === "interrupted") {

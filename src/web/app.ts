@@ -696,13 +696,23 @@ export async function buildApp(options: AppOptions): Promise<App> {
       const c = conversations.load(cid, { withPending: false });
       if (!c) return null;
       const cwd = await filesDeps.imageCwd(cid).catch(() => null);
+      const [liveStatus] = durable.liveStatus(cid);
+      const shells = shellView(cid);
+      const runningShell = shells.items.find((s) => s.status === "running");
+      const activity = runningShell
+        ? `running a command`
+        : liveStatus === "running"
+          ? `working through tools`
+          : null;
       return {
         id: String(c.id),
         title: typeof c.title === "string" ? c.title : "",
-        status: typeof c.status === "string" ? c.status : "idle",
+        status:
+          liveStatus || (typeof c.status === "string" ? c.status : "idle"),
         queued: Number(c.queued ?? 0),
         replied_at: typeof c.replied_at === "number" ? c.replied_at : null,
         cwd,
+        activity,
       };
     },
     recentMessages: async (cid, limit) => {
