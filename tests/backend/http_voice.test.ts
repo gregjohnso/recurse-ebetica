@@ -943,7 +943,7 @@ test("streaming voice speaks sentences incrementally, queues behind turnComplete
     expect(setupMsg?.generationConfig?.speechConfig?.languageCode).toBe(
       "en-US",
     );
-    expect(setupMsg?.inputAudioTranscription?.languageCodes).toEqual(["en-US"]);
+    expect(setupMsg?.inputAudioTranscription).toEqual({});
     expect(setupMsg?.systemInstruction?.parts?.[0]?.text ?? "").toContain(
       "English",
     );

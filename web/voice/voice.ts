@@ -423,6 +423,8 @@ export function installVoiceComms(): void {
     role: "user" | "assistant";
     text: string;
     closed: boolean;
+    row?: HTMLElement;
+    textEl?: HTMLElement;
   }
   const MAX_LIVE_TURNS = 40;
   const liveTurnsByAgent = new Map<string, VoiceTurn[]>();
@@ -449,44 +451,50 @@ export function installVoiceComms(): void {
   const activeAgentId = (): string =>
     state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
 
+  const makeLiveTurnRow = (turn: VoiceTurn): HTMLElement => {
+    const row = document.createElement("div");
+    row.className = `msg ${turn.role} voice-live-msg${turn.closed ? "" : " streaming"}`;
+    if (turn.role === "user") {
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      bubble.textContent = turn.text.trim();
+      row.append(bubble);
+      turn.textEl = bubble;
+    } else {
+      const content = document.createElement("div");
+      content.className = "content";
+      const p = document.createElement("p");
+      p.textContent = turn.text.trim();
+      content.append(p);
+      row.append(content);
+      turn.textEl = p;
+    }
+    turn.row = row;
+    return row;
+  };
+
+  const scrollVoiceIntoView = (force = false) => {
+    if (!scrollContainer) return;
+    const dist =
+      scrollContainer.scrollHeight -
+      scrollContainer.scrollTop -
+      scrollContainer.clientHeight;
+    if (force || dist < 180) {
+      scrollContainer.scrollTop = scrollContainer.scrollHeight;
+    }
+  };
+
   const renderLiveThread = (autoScroll = false) => {
     const cid = activeAgentId();
     const turns = cid ? (liveTurnsByAgent.get(cid) ?? []) : [];
-    const nearBottom =
-      !!scrollContainer &&
-      scrollContainer.scrollHeight -
-        scrollContainer.scrollTop -
-        scrollContainer.clientHeight <
-        140;
     if (!turns.length) {
       voiceThread.hidden = true;
       voiceThreadList.replaceChildren();
       return;
     }
     voiceThread.hidden = false;
-    voiceThreadList.replaceChildren(
-      ...turns.map((turn) => {
-        const row = document.createElement("div");
-        row.className = `msg ${turn.role} voice-live-msg`;
-        if (turn.role === "user") {
-          const bubble = document.createElement("div");
-          bubble.className = "bubble";
-          bubble.textContent = turn.text.trim();
-          row.append(bubble);
-        } else {
-          const content = document.createElement("div");
-          content.className = "content";
-          const p = document.createElement("p");
-          p.textContent = turn.text.trim();
-          content.append(p);
-          row.append(content);
-        }
-        return row;
-      }),
-    );
-    if (autoScroll && nearBottom && scrollContainer) {
-      scrollContainer.scrollTop = scrollContainer.scrollHeight;
-    }
+    voiceThreadList.replaceChildren(...turns.map(makeLiveTurnRow));
+    if (autoScroll) scrollVoiceIntoView(true);
   };
 
   const appendLiveTurn = (role: "user" | "assistant", chunk: string) => {
@@ -498,23 +506,50 @@ export function installVoiceComms(): void {
       turns = [];
       liveTurnsByAgent.set(cid, turns);
     }
+    const isActiveView = cid === activeAgentId();
     const last = turns.at(-1);
     if (last && last.role === role && !last.closed) {
       last.text = `${last.text}${chunk}`.replace(/\s{2,}/g, " ");
-    } else {
-      if (last) last.closed = true;
-      turns.push({ role, text: chunk.trimStart(), closed: false });
-      if (turns.length > MAX_LIVE_TURNS)
-        turns.splice(0, turns.length - MAX_LIVE_TURNS);
+      if (isActiveView) {
+        if (last.textEl && last.row?.isConnected) {
+          last.textEl.textContent = last.text.trim();
+          scrollVoiceIntoView();
+        } else {
+          renderLiveThread(true);
+        }
+      }
+      return;
     }
-    if (cid === activeAgentId()) renderLiveThread(true);
+    if (last && !last.closed) {
+      last.closed = true;
+      last.row?.classList.remove("streaming");
+    }
+    const turn: VoiceTurn = {
+      role,
+      text: chunk.trimStart(),
+      closed: false,
+    };
+    turns.push(turn);
+    if (turns.length > MAX_LIVE_TURNS) {
+      turns.splice(0, turns.length - MAX_LIVE_TURNS);
+      if (isActiveView) renderLiveThread(true);
+      return;
+    }
+    if (isActiveView) {
+      voiceThread.hidden = false;
+      voiceThreadList.append(makeLiveTurnRow(turn));
+      scrollVoiceIntoView(role === "user");
+    }
   };
 
   const sealLiveTurn = (role?: "user" | "assistant") => {
     const cid = boundCid || activeAgentId();
     const turns = cid ? liveTurnsByAgent.get(cid) : undefined;
     const last = turns?.at(-1);
-    if (last && (!role || last.role === role)) last.closed = true;
+    if (last && (!role || last.role === role)) {
+      last.closed = true;
+      last.row?.classList.remove("streaming");
+    }
   };
 
   voiceThreadClear.addEventListener("click", () => {

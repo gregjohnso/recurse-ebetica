@@ -1013,7 +1013,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               },
             },
           },
-          inputAudioTranscription: { languageCodes: ["en-US"] },
+          inputAudioTranscription: {},
           outputAudioTranscription: {},
           ...(isLive ? { tools: LIVE_TOOL_DECLARATIONS } : {}),
           systemInstruction: {
