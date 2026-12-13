@@ -6,10 +6,13 @@ import type { VoiceToolDeclaration } from "./provider";
 
 export const MAX_SNIPPET_CHARS = 1600;
 export const MAX_SPEAK_CHARS = 1400;
+export const VOICE_WORK_PREFIX = "[voice-work] ";
 export const LIVE_CONNECT_MESSAGES = 20;
 export const LIVE_CONNECT_MAX_CHARS = 12_000;
 export const LIVE_SWITCH_MESSAGES = 12;
 export const LIVE_SWITCH_MAX_CHARS = 6_000;
+const SHORT_UPDATE_MAX_CHARS = 220;
+const SHORT_UPDATE_MAX_SENTENCES = 2;
 const LIVE_RECENT_WINDOW = 6;
 const LIVE_RECENT_MSG_CHARS = 1200;
 const LIVE_EARLIER_MSG_CHARS = 450;
@@ -36,6 +39,7 @@ export interface VoiceAgentSummary {
 export interface VoiceMessageSnippet {
   role: string;
   text: string;
+  fromVoice?: boolean;
 }
 
 export interface VoiceLiveState {
@@ -52,18 +56,18 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
   {
     name: "send_to_agent",
     description:
-      "Send a coding task, command, file edit, or repo question asynchronously to the active coding agent (or another agent by id).",
+      "Start a background coding task, shell command, file read/edit, or heavy analysis asynchronously in this workspace (or another workspace by id).",
     parameters: {
       type: "OBJECT",
       properties: {
         message: {
           type: "STRING",
-          description: "The instruction or question to send to the agent.",
+          description: "The background work instruction or question to run.",
         },
         agent_id: {
           type: "STRING",
           description:
-            "Optional target agent id; defaults to the active agent.",
+            "Optional target workspace/agent id; defaults to the active workspace.",
         },
       },
       required: ["message"],
@@ -72,13 +76,14 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
   {
     name: "read_agent_reply",
     description:
-      "Read the current status and recent messages from the active coding agent (or another agent by id).",
+      "Read the current status and recent messages from this workspace (or another workspace by id), including full background work results.",
     parameters: {
       type: "OBJECT",
       properties: {
         agent_id: {
           type: "STRING",
-          description: "Optional agent id; defaults to the active agent.",
+          description:
+            "Optional workspace/agent id; defaults to the active workspace.",
         },
         limit: {
           type: "INTEGER",
@@ -90,7 +95,7 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
   {
     name: "list_agents",
     description:
-      "List the operator's coding agents along with their ids, titles, and current status.",
+      "List the operator's workspaces/agents along with their ids, titles, and current status.",
     parameters: {
       type: "OBJECT",
       properties: {},
@@ -168,6 +173,19 @@ export const describeVoiceActivity = classifyLiveActivity;
 export function trimSnippet(text: string, max = MAX_SNIPPET_CHARS): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+export function isShortAgentUpdate(text: string): boolean {
+  if (text.includes("```")) return false;
+  const nonEmptyLines = text.split(/\r?\n/).filter((line) => line.trim());
+  if (nonEmptyLines.length > SHORT_UPDATE_MAX_SENTENCES) return false;
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean || clean.length > SHORT_UPDATE_MAX_CHARS) return false;
+  const sentences = clean
+    .split(/(?:[.!?]+["')\]]*)(?:\s+|$)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  return sentences.length <= SHORT_UPDATE_MAX_SENTENCES;
 }
 
 function hasUnclosedFence(prefix: string): boolean {
@@ -385,9 +403,9 @@ export function buildLiveSystemInstruction(
   recent: VoiceMessageSnippet[],
   allAgents?: readonly VoiceAgentSummary[],
 ): string {
-  const name = agent?.title || agent?.id || "the active agent";
+  const name = agent?.title || agent?.id || "this workspace";
   const metaParts = [
-    `Active agent: "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}`,
+    `Workspace: "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}`,
     `status: ${agent?.status ?? "idle"}`,
     ...(agent?.cwd ? [`cwd: ${agent.cwd}`] : []),
     ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
@@ -399,17 +417,19 @@ export function buildLiveSystemInstruction(
     LIVE_CONNECT_MESSAGES,
   );
   return [
-    `You are the direct live voice assistant for the Recurse coding agent "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}.`,
+    `You are the operator's main voice assistant for the Recurse workspace "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}.`,
     `${metaParts.join(", ")}.`,
     ...(busyLine ? [busyLine] : []),
     "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
-    "Keep spoken replies brief and conversational — avoid reading raw markdown, code blocks, or long file paths verbatim.",
-    "Delegate real coding, file inspection, edits, tests, and shell commands asynchronously using send_to_agent, and briefly confirm you handed it off.",
-    "Use read_agent_reply or list_agents when the operator asks what an agent did or which agents exist. Never claim you ran commands or edited files yourself.",
-    "When you receive a text message starting with [AGENT_UPDATE], announce the completed result to the operator naturally and concisely.",
+    'Speak strictly in first person ("I\'ll check that now", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person as a separate entity.',
+    "Treat send_to_agent as your own background worker hands for code edits, shell commands, log or file reads, tests, and heavy analysis. Briefly confirm in first person when you kick off background work.",
+    "Use read_agent_reply or list_agents when the operator asks for full prior details or which workspaces exist. Never claim you already ran commands or edited files before the result returns.",
+    "When you receive [AGENT_UPDATE_SHORT] (a short 1-2 sentence result, <=220 chars), read it directly and verbatim in first person.",
+    "When you receive [AGENT_UPDATE] (a longer or detailed result), give a crisp 1-2 sentence first-person spoken summary — the full details are folded in the thread — and offer to read the full breakdown if they want.",
+    "If the operator explicitly asks you to read a result verbatim or read the full details, call read_agent_reply and read the text faithfully word-for-word, skipping only raw markdown punctuation.",
     ...(contextLines.length
       ? [
-          `Recent active-agent context (${contextLines.length} messages):`,
+          `Recent workspace context (${contextLines.length} messages):`,
           ...contextLines,
         ]
       : []),

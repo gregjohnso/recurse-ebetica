@@ -226,6 +226,7 @@ export function projectionEntries(
         ...imported,
         ...base,
         type: "message",
+        ...(entry.kind === "recurse.note" ? { kind: "recurse.note" } : {}),
         thinkingKey: key,
         message:
           entry.kind === "pi.tool-result" && !imported

@@ -5,11 +5,13 @@ import { join } from "node:path";
 import { startServer } from "../../src/server";
 import { Router, jsonResponse } from "../../src/web/router";
 import {
+  VOICE_WORK_PREFIX,
   buildLiveContextSwitchNote,
   buildLiveSystemInstruction,
   describeVoiceActivity,
   extractCompleteSentences,
   formatLiveContextMessages,
+  isShortAgentUpdate,
   registerVoiceRoutes,
   transcriptFlushDelayMs,
   type VoiceBackendConnection,
@@ -1338,7 +1340,10 @@ test("relay mode smart punctuation pause timing and live mode native speech, too
     );
     await waitFor(() => upstreamReceived.some((m) => "toolResponse" in m));
     expect(delivered).toEqual([
-      { cid: "agent-1", content: "[voice] Run the full lint check" },
+      {
+        cid: "agent-1",
+        content: `${VOICE_WORK_PREFIX}Run the full lint check`,
+      },
     ]);
     const toolRes = upstreamReceived.find((m) => "toolResponse" in m)
       ?.toolResponse as {
@@ -1355,7 +1360,7 @@ test("relay mode smart punctuation pause timing and live mode native speech, too
     ]);
     expect(toolRes?.functionResponses?.[2]?.response?.ok).toBe(true);
 
-    // 3. When the async agent finishes, live mode announces via realtimeInput.text (never clientContent).
+    // 3. When the async agent finishes with a short reply, live mode announces via [AGENT_UPDATE_SHORT] (never clientContent).
     messages.push({
       role: "assistant",
       text: "Lint passed with zero warnings.",
@@ -1373,13 +1378,15 @@ test("relay mode smart punctuation pause timing and live mode native speech, too
     await waitFor(() =>
       upstreamReceived.some((m) => {
         const text = (m.realtimeInput as { text?: string } | undefined)?.text;
-        return typeof text === "string" && text.includes("[AGENT_UPDATE]");
+        return (
+          typeof text === "string" && text.includes("[AGENT_UPDATE_SHORT]")
+        );
       }),
     );
     expect(upstreamReceived.some((m) => "clientContent" in m)).toBe(false);
     const updateMsg = upstreamReceived.find((m) => {
       const text = (m.realtimeInput as { text?: string } | undefined)?.text;
-      return typeof text === "string" && text.includes("[AGENT_UPDATE]");
+      return typeof text === "string" && text.includes("[AGENT_UPDATE_SHORT]");
     });
     expect(
       (updateMsg?.realtimeInput as { text?: string } | undefined)?.text ?? "",
@@ -2007,7 +2014,8 @@ test("live mode persists chronological turns via recordVoiceTurn without trigger
       ),
     ).toBe(false);
 
-    // 2. When Live delegates via send_to_agent to the active agent, user text is NOT persisted twice!
+    // 2. When Live delegates via send_to_agent, it delivers [voice-work] AND
+    // still persists the operator's real spoken words as role: "user".
     upstreamSocket!.send(
       JSON.stringify({
         serverContent: {
@@ -2018,7 +2026,7 @@ test("live mode persists chronological turns via recordVoiceTurn without trigger
     upstreamSocket!.send(
       JSON.stringify({
         serverContent: {
-          outputTranscription: { text: "Sent that to the agent." },
+          outputTranscription: { text: "I'll run the tests now." },
         },
       }),
     );
@@ -2036,6 +2044,10 @@ test("live mode persists chronological turns via recordVoiceTurn without trigger
       }),
     );
     await waitFor(() => delivered.length === 1);
+    expect(delivered[0]).toEqual({
+      cid: "agent-1",
+      content: "[voice-work] Run the unit tests.",
+    });
     upstreamSocket!.send(
       JSON.stringify({
         serverContent: {
@@ -2044,18 +2056,23 @@ test("live mode persists chronological turns via recordVoiceTurn without trigger
         },
       }),
     );
-    await waitFor(() => recorded.length === 3);
+    await waitFor(() => recorded.length === 4);
     expect(recorded[2]).toEqual({
       cid: "agent-1",
+      role: "user",
+      text: "Run the unit tests.",
+    });
+    expect(recorded[3]).toEqual({
+      cid: "agent-1",
       role: "assistant",
-      text: "Sent that to the agent.",
+      text: "I'll run the tests now.",
     });
 
     // 3. Acoustic self-echo matching what Live just spoke is NOT persisted as a user turn.
     upstreamSocket!.send(
       JSON.stringify({
         serverContent: {
-          inputTranscription: { text: "Sent that to the agent" },
+          inputTranscription: { text: "I'll run the tests now" },
           turnComplete: true,
           interactionStatus: "IDLE",
         },
@@ -2066,7 +2083,7 @@ test("live mode persists chronological turns via recordVoiceTurn without trigger
         received.filter((m) => m.type === "turnComplete" && m.idle === true)
           .length >= 3,
     );
-    expect(recorded.length).toBe(3);
+    expect(recorded.length).toBe(4);
 
     ws.close(1000, "test complete");
   } finally {
@@ -2118,6 +2135,8 @@ test("recurse.note voice turns project chronologically as operator user and assi
   };
   const projected = projectionEntries([userEntry, assistantEntry], rowState());
   expect(projected.length).toBe(2);
+  expect(projected[0]!.kind).toBe("recurse.note");
+  expect(projected[1]!.kind).toBe("recurse.note");
   const userBlocks = entryRows(projected[0]!.id, projected[0]!).rows;
   const assistantBlocks = entryRows(projected[1]!.id, projected[1]!).rows;
   expect(userBlocks).toHaveLength(1);
@@ -2372,6 +2391,199 @@ test("live mode seeds 20 rich context messages on connect, 12 on switch, and pro
       ),
     ).toBe(true);
     s2.ws.close(1000, "done");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});
+
+test("option A: voice-as-main delivers [voice-work], keeps user utterance, never lets filler notes mask worker replies, and tags short vs detailed updates", async () => {
+  expect(isShortAgentUpdate("All 14 tests passed.")).toBe(true);
+  expect(isShortAgentUpdate("Fixed routes.ts. All tests pass.")).toBe(true);
+  expect(isShortAgentUpdate("One. Two. Three sentences here.")).toBe(false);
+  expect(isShortAgentUpdate("x".repeat(221))).toBe(false);
+  expect(isShortAgentUpdate("Patch:\n```ts\nconst x = 1;\n```")).toBe(false);
+
+  const agent = {
+    id: "agent-1",
+    title: "recurse",
+    status: "idle",
+    queued: 0,
+    replied_at: 1000,
+    cwd: "/repo/recurse",
+  };
+  const instruction = buildLiveSystemInstruction(agent, []);
+  expect(instruction).toContain("first person");
+  expect(instruction).toContain("[AGENT_UPDATE_SHORT]");
+  expect(instruction).toContain("[AGENT_UPDATE]");
+  expect(instruction).toContain("read_agent_reply");
+
+  const upstreamTexts: string[] = [];
+  let upstreamSocket: { send(data: string): void } | null = null;
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (req, server) =>
+      server.upgrade(req)
+        ? undefined
+        : new Response("upgrade required", { status: 426 }),
+    websocket: {
+      open: (ws) => {
+        upstreamSocket = ws;
+      },
+      message: (ws, raw) => {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        if (msg.setup) ws.send(JSON.stringify({ setupComplete: {} }));
+        const text = (msg.realtimeInput as { text?: string } | undefined)?.text;
+        if (typeof text === "string") upstreamTexts.push(text);
+      },
+    },
+  });
+
+  const subscribers = new Set<() => void>();
+  const notifyView = () => subscribers.forEach((fn) => fn());
+  const timeline: string[] = [];
+  const messages: VoiceMessageSnippet[] = [
+    { role: "assistant", text: "Prior coding reply." },
+  ];
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 5000,
+    livePollIntervalMs: 30,
+    listAgents: () => [agent],
+    getAgent: async () => agent,
+    subscribe: (_cid, listener) => (
+      subscribers.add(listener),
+      () => subscribers.delete(listener)
+    ),
+    recentMessages: async (_cid, limit) => messages.slice(-limit),
+    deliver: async (_cid, content) => {
+      timeline.push(`deliver:${content}`);
+      messages.push({ role: "user", text: content });
+      agent.status = "running";
+      notifyView();
+      return "deliv-opt-a";
+    },
+    recordVoiceTurn: async (_cid, role, text) => {
+      timeline.push(`record:${role}:${text}`);
+      messages.push({ role, text, fromVoice: true });
+      notifyView();
+      return true;
+    },
+  });
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      return await (
+        router as unknown as { dispatch(e: unknown): Promise<Response> }
+      ).dispatch(ex);
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1&mode=live`,
+    );
+    ws.onmessage = (ev) =>
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    const waitFor = (pred: () => boolean) =>
+      new Promise<void>((resolve, reject) => {
+        const start = Date.now();
+        const check = () =>
+          pred()
+            ? resolve()
+            : Date.now() - start > 2000
+              ? reject(
+                  new Error(
+                    `Timed out: ${JSON.stringify({ timeline, upstreamTexts })}`,
+                  ),
+                )
+              : setTimeout(check, 15);
+        check();
+      });
+
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "Check why the build is failing" },
+        },
+      }),
+    );
+    upstreamSocket!.send(
+      JSON.stringify({
+        toolCall: {
+          functionCalls: [
+            {
+              id: "call-opt-a",
+              name: "send_to_agent",
+              args: { message: "Inspect the failing build logs." },
+            },
+          ],
+        },
+      }),
+    );
+    await waitFor(() =>
+      timeline.includes("deliver:[voice-work] Inspect the failing build logs."),
+    );
+    expect(timeline[0]).toBe("record:user:Check why the build is failing");
+    expect(timeline[1]).toBe(
+      "deliver:[voice-work] Inspect the failing build logs.",
+    );
+
+    messages.push(
+      {
+        role: "assistant",
+        text: "The TypeScript build failed on a missing import in routes.ts.",
+      },
+      { role: "user", text: "Still checking?", fromVoice: true },
+      { role: "assistant", text: "Let me check...", fromVoice: true },
+      { role: "user", text: "Any luck?", fromVoice: true },
+      { role: "assistant", text: "Almost there, hang on.", fromVoice: true },
+    );
+    agent.status = "idle";
+    notifyView();
+
+    await waitFor(() =>
+      upstreamTexts.some((t) => t.startsWith("[AGENT_UPDATE_SHORT]")),
+    );
+    expect(
+      upstreamTexts.find((t) => t.startsWith("[AGENT_UPDATE_SHORT]")),
+    ).toContain("missing import in routes.ts.");
+
+    const longReply =
+      "I audited all six modules in src/web/voice and fixed three separate regressions. " +
+      "First, durable_rows.ts preserves recurse.note kind metadata for transcript queries. " +
+      "Second, routes.ts filters out fromVoice notes across an 8-message polling window. " +
+      "Third, thread-render.ts folds voice-work turns inside a collapsible disclosure.";
+    messages.push(
+      { role: "assistant", text: longReply },
+      {
+        role: "assistant",
+        text: "One second while I wrap up.",
+        fromVoice: true,
+      },
+    );
+    notifyView();
+
+    await waitFor(() =>
+      upstreamTexts.some((t) => t.startsWith("[AGENT_UPDATE] ")),
+    );
+    const detailed = upstreamTexts.find((t) =>
+      t.startsWith("[AGENT_UPDATE] "),
+    )!;
+    expect(detailed).toContain("I audited all six modules");
+    expect(detailed).not.toContain("[AGENT_UPDATE_SHORT]");
+    ws.close(1000, "test complete");
   } finally {
     await voice.close();
     await srv.close();

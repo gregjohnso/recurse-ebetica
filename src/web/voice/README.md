@@ -14,10 +14,12 @@ audio pipeline, agent watcher, sentence streamer, or tool bridge.
 - [relay_helpers.ts](relay_helpers.ts) holds pure session helpers: streaming
   sentence extraction, acoustic echo filtering, punctuation-aware flush timing,
   live activity classification, bounded Live Mode conversation context
-  formatting (20 messages on connect, 12 on switch), system instructions, and
+  formatting (20 messages on connect, 12 on switch), `[voice-work] ` delegation
+  helpers, short-vs-detailed update classification, system instructions, and
   tool declarations.
 - [routes.ts](routes.ts) registers the operator-only, same-origin HTTP and
-  WebSocket routes, bridges `VoiceProvider` events to the active coding agent,
+  WebSocket routes, bridges `VoiceProvider` events to the active coding agent
+  (filtering out voice notes so Live Mode replies never mask worker replies),
   and persists Live Mode spoken turns as passive chronological `recurse.note`
   entries via `recordVoiceTurn`. It never encodes or parses vendor wire frames.
 - Adapters such as [gemini_live.ts](gemini_live.ts) isolate each engine's

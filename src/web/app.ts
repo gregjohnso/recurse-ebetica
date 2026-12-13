@@ -772,14 +772,30 @@ export async function buildApp(options: AppOptions): Promise<App> {
     recentMessages: async (cid, limit) => {
       const page = await transcript(cid, { limit: Math.max(limit * 6, 30) });
       if (!page) return [];
-      const out: Array<{ role: string; text: string }> = [];
-      for (const [, entry] of page.rows) {
+      const rows =
+        (page.rows as Array<[number, Record<string, unknown>]>) ?? [];
+      const out: Array<{ role: string; text: string; fromVoice?: boolean }> =
+        [];
+      for (const [, entry] of rows) {
         const msg = entry.message as
-          | { role?: string; content?: unknown }
+          | {
+              role?: string;
+              content?: unknown;
+              provider?: string;
+              model?: string;
+            }
           | undefined;
         if (!msg || (msg.role !== "user" && msg.role !== "assistant")) continue;
         const text = extractAssistantText(msg.content);
-        if (text.trim()) out.push({ role: msg.role, text });
+        if (!text.trim()) continue;
+        const fromVoice =
+          entry.kind === "recurse.note" ||
+          (msg.provider === "google" && msg.model === "gemini-4-live");
+        out.push(
+          fromVoice
+            ? { role: msg.role, text, fromVoice: true }
+            : { role: msg.role, text },
+        );
       }
       return out.slice(-limit);
     },

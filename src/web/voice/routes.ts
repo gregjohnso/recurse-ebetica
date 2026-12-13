@@ -26,12 +26,15 @@ import {
   LIVE_CONNECT_MESSAGES,
   LIVE_SWITCH_MESSAGES,
   LIVE_TOOL_DECLARATIONS,
+  MAX_SNIPPET_CHARS,
   MAX_SPEAK_CHARS,
+  VOICE_WORK_PREFIX,
   buildLiveContextSwitchNote,
   buildLiveSystemInstruction,
   buildRelaySystemInstruction,
   extractCompleteSentences,
   isSelfEcho,
+  isShortAgentUpdate,
   transcriptFlushDelayMs,
   trimSnippet,
   type VoiceAgentSummary,
@@ -47,6 +50,7 @@ const SUBSCRIBE_COALESCE_MS = 50;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const VOICE_MESSAGE_PREFIX = "[voice] ";
+const POLL_RECENT_MESSAGES = 8;
 
 export interface VoiceSocketData {
   readonly kind: "voice";
@@ -96,7 +100,6 @@ interface VoiceSession {
   liveUserBuffer: string;
   liveAssistantBuffer: string;
   liveAssistantNeedsSpace: boolean;
-  liveTurnDelegatedToCid: string | null;
   lastLiveUserKey: string;
   lastLiveUserAt: number;
   seenAssistantTexts: Set<string>;
@@ -252,15 +255,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
   const persistLiveTurn = async (
     session: VoiceSession,
     targetCid = session.cid,
+    skipEcho = false,
   ): Promise<void> => {
     const rawUser = session.liveUserBuffer;
     const rawAssistant = session.liveAssistantBuffer;
-    const delegatedCid = session.liveTurnDelegatedToCid;
 
     session.liveUserBuffer = "";
     session.liveAssistantBuffer = "";
     session.liveAssistantNeedsSpace = false;
-    session.liveTurnDelegatedToCid = null;
 
     if (session.mode !== "live" || !targetCid || !deps.recordVoiceTurn) return;
 
@@ -268,10 +270,11 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     const assistantText = rawAssistant.replace(/\s+/g, " ").trim();
 
     let persistUser: string | null = null;
-    if (userText.length >= 2 && delegatedCid !== targetCid) {
-      // Only check echo when Live did NOT reply to this utterance; if Live
-      // generated a reply, always keep the user turn paired with it.
+    if (userText.length >= 2) {
+      // Only check echo when Live did NOT reply to this utterance and we are
+      // not explicitly flushing a spoken command ahead of send_to_agent.
       const isEcho =
+        !skipEcho &&
         !assistantText &&
         isSelfEcho(
           userText,
@@ -294,9 +297,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     if (!persistUser && !persistAssistant) return;
 
     if (persistAssistant) {
-      if (session.cid === targetCid) {
-        session.lastAssistantText = persistAssistant;
-      }
       rememberAssistantText(session, persistAssistant);
     }
 
@@ -515,9 +515,18 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.wasRunning = false;
     session.runningSince = null;
 
-    const msgs = await deps.recentMessages(cid, 3).catch(() => []);
+    const msgs = await deps
+      .recentMessages(cid, POLL_RECENT_MESSAGES)
+      .catch(() => []);
     if (session.closed || session.cid !== cid) return;
-    const last = [...msgs].reverse().find((m) => m.role === "assistant");
+    const last = [...msgs]
+      .reverse()
+      .find(
+        (m) =>
+          m.role === "assistant" &&
+          !m.fromVoice &&
+          !session.seenAssistantTexts.has(m.text.trim()),
+      );
     const nextText = last?.text ?? "";
     const trimmedNext = nextText.trim();
     const textChanged =
@@ -533,17 +542,20 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         resetStreamState(session);
         const summary = trimSnippet(nextText, MAX_SPEAK_CHARS);
         if (summary) {
+          const shortUpdate = isShortAgentUpdate(nextText);
           session.lastSpokenText = `${session.lastSpokenText} ${summary}`.slice(
             -1200,
           );
           session.lastSpokenAt = Date.now();
           recordEvent("voice_speak", {
             cid: session.cid,
-            kind: "agent_update",
+            kind: shortUpdate ? "agent_update_short" : "agent_update",
             chars: summary.length,
           });
           session.connection?.sendText(
-            `[AGENT_UPDATE] The active agent finished its turn and replied: ${summary}`,
+            shortUpdate
+              ? `[AGENT_UPDATE_SHORT] Your background work finished with a short result (speak it directly in first person): ${summary}`
+              : `[AGENT_UPDATE] Your background work finished with a detailed result (give a crisp 1-2 sentence first-person spoken summary; full details are folded in the thread): ${summary}`,
           );
         }
         return;
@@ -646,10 +658,14 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             });
             continue;
           }
-          await deps.deliver(targetCid, `${VOICE_MESSAGE_PREFIX}${message}`);
-          if (targetCid === session.cid) {
-            session.liveTurnDelegatedToCid = targetCid;
+          if (
+            targetCid === session.cid &&
+            (session.liveUserBuffer.trim() ||
+              session.liveAssistantBuffer.trim())
+          ) {
+            await persistLiveTurn(session, targetCid, true);
           }
+          await deps.deliver(targetCid, `${VOICE_WORK_PREFIX}${message}`);
           recordEvent("voice_sent", {
             cid: targetCid,
             chars: message.length,
@@ -691,7 +707,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
               agent: info,
               messages: msgs.map((m) => ({
                 role: m.role,
-                text: trimSnippet(m.text, 600),
+                text: trimSnippet(m.text, MAX_SNIPPET_CHARS),
               })),
             },
           });
@@ -1005,7 +1021,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     session.providerId = provider.capabilities.id;
 
     const isLive = session.mode === "live";
-    const recentLimit = isLive ? LIVE_CONNECT_MESSAGES : 4;
+    const recentLimit = isLive ? LIVE_CONNECT_MESSAGES : POLL_RECENT_MESSAGES;
     const [agent, recent] = session.cid
       ? await Promise.all([
           deps.getAgent(session.cid).catch(() => null),
@@ -1015,11 +1031,13 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     if (session.closed) return;
 
     session.lastRepliedAt = agent?.replied_at ?? null;
+    for (const m of recent) {
+      if (m.role === "assistant") rememberAssistantText(session, m.text);
+    }
     const latestAssistant = [...recent]
       .reverse()
-      .find((m) => m.role === "assistant");
+      .find((m) => m.role === "assistant" && !m.fromVoice);
     session.lastAssistantText = latestAssistant?.text ?? "";
-    rememberAssistantText(session, session.lastAssistantText);
 
     const systemInstruction = isLive
       ? buildLiveSystemInstruction(agent, recent, deps.listAgents())
@@ -1209,7 +1227,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         liveUserBuffer: "",
         liveAssistantBuffer: "",
         liveAssistantNeedsSpace: false,
-        liveTurnDelegatedToCid: null,
         lastLiveUserKey: "",
         lastLiveUserAt: 0,
         seenAssistantTexts: new Set(),
@@ -1317,7 +1334,8 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           sendClient(session.ws, { type: "switched", cid: "", title: "" });
           return;
         }
-        const switchLimit = session.mode === "live" ? LIVE_SWITCH_MESSAGES : 4;
+        const switchLimit =
+          session.mode === "live" ? LIVE_SWITCH_MESSAGES : POLL_RECENT_MESSAGES;
         void Promise.all([
           deps.getAgent(nextCid).catch(() => null),
           deps.recentMessages(nextCid, switchLimit).catch(() => []),
@@ -1325,9 +1343,13 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           if (session.closed || session.cid !== nextCid) return;
           const title = info?.title || nextCid;
           session.lastRepliedAt = info?.replied_at ?? null;
-          const last = [...msgs].reverse().find((m) => m.role === "assistant");
+          for (const m of msgs) {
+            if (m.role === "assistant") rememberAssistantText(session, m.text);
+          }
+          const last = [...msgs]
+            .reverse()
+            .find((m) => m.role === "assistant" && !m.fromVoice);
           session.lastAssistantText = last?.text ?? "";
-          rememberAssistantText(session, session.lastAssistantText);
           sendClient(session.ws, { type: "switched", cid: nextCid, title });
           if (session.mode === "live" && session.ready) {
             const note = buildLiveContextSwitchNote(

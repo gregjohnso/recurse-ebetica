@@ -39,7 +39,12 @@ async function messageRows(
     return [
       [
         Number(row._offset),
-        { type: "message", timestamp, message: maskedError(message!) as Rec },
+        {
+          type: "message",
+          ...(row.kind === "recurse.note" ? { kind: "recurse.note" } : {}),
+          timestamp,
+          message: maskedError(message!) as Rec,
+        },
       ],
     ];
   });

@@ -21,8 +21,11 @@ import {
 import {
   anchoredPaint,
   paint,
+  splitVoiceWorkBoundary,
   userBubble,
   userBubbleParts,
+  voiceWorkStatusLabel,
+  voiceWorkTaskPreview,
 } from "./thread-render/index.js";
 import {
   shouldToggleToolRow,
@@ -1262,19 +1265,24 @@ export function activityBoundaryT(
     inheritedFooter?: TemplateResult | typeof nothing;
   },
 ): TemplateResult {
-  const compactionPoint = boundary.items.find(
+  const voiceWorkTask =
+    !insideChunk && !replyOnly ? voiceWorkTaskPreview(boundary) : null;
+  const splitVoice =
+    voiceWorkTask !== null ? splitVoiceWorkBoundary(boundary) : null;
+  const activeBoundary = splitVoice ? splitVoice.workBoundary : boundary;
+  const compactionPoint = activeBoundary.items.find(
     (item) => item.kind === "marker" && item.turn.system?.marker === "compact",
   );
   const bodyId = disclosureId(
     "response-activity",
     conv.id,
-    `${renderedLogGeneration}-${boundary.key}`,
+    `${renderedLogGeneration}-${activeBoundary.key}`,
   );
-  const running = boundaryIsLive(boundary);
-  const usage = boundaryUsage(boundary);
+  const running = boundaryIsLive(activeBoundary);
+  const usage = boundaryUsage(activeBoundary);
   const usageLabel = activityUsageLabel(usage);
-  const reply = boundaryDisplayedReply(boundary);
-  const outcome = boundaryOutcomeLabel(boundary);
+  const reply = boundaryDisplayedReply(activeBoundary);
+  const outcome = boundaryOutcomeLabel(activeBoundary);
   const aggregateUsage = activityHasUsage(usage);
   const aggregateUsageLabel = usageLabel
     ? `View activity token usage: ${usageLabel}`
@@ -1284,25 +1292,25 @@ export function activityBoundaryT(
       ? [{ kind: "assistant" as const, entry: reply }]
       : []
     : expanded
-      ? expandedTurnGroups(boundary, conv.parent ?? null)
-      : turnGroups(boundary, conv.parent ?? null);
+      ? expandedTurnGroups(activeBoundary, conv.parent ?? null)
+      : turnGroups(activeBoundary, conv.parent ?? null);
   // Invariant: Controls follow the latest visible reply, above the status bar.
   // Usage and outcomes appear only when the block settles.
-  const sections = blockSections(boundary, conv.parent ?? null);
+  const sections = blockSections(activeBoundary, conv.parent ?? null);
   const minimized =
     projected.some((item) => item.kind === "group") ||
     sections.series.length + sections.messages.length > 0;
   const showFooter =
     !insideChunk && Boolean(running || outcome || aggregateUsage || minimized);
-  const allOpen = showFooter && syncBlockExpanded(conv.id, boundary);
+  const allOpen = showFooter && syncBlockExpanded(conv.id, activeBoundary);
   const expandLabel = allOpen ? "Collapse all" : "Expand all";
   const input = sections.inputs[0];
   const foldedAgentResponse =
-    !boundary.failOpen &&
-    !boundary.operatorAnchored &&
-    boundary.leadingAgentMessage &&
-    boundary.leadingAgentMessage.from !== conv.parent &&
-    !isPlatformInterruption(boundary.leadingAgentMessage);
+    !activeBoundary.failOpen &&
+    !activeBoundary.operatorAnchored &&
+    activeBoundary.leadingAgentMessage &&
+    activeBoundary.leadingAgentMessage.from !== conv.parent &&
+    !isPlatformInterruption(activeBoundary.leadingAgentMessage);
   const footer =
     inheritedFooter !== nothing
       ? inheritedFooter
@@ -1330,7 +1338,7 @@ export function activityBoundaryT(
                         input === undefined
                           ? undefined
                           : () => openTurnPromptModal(conv.id, input),
-                        boundary.slices.flatMap(
+                        activeBoundary.slices.flatMap(
                           (slice) =>
                             slice.segment.assistant?.model_responses ?? [],
                         ),
@@ -1350,7 +1358,7 @@ export function activityBoundaryT(
                     @click=${(event: Event) =>
                       toggleBlockExpandAll(
                         conv.id,
-                        boundary,
+                        activeBoundary,
                         event.currentTarget as HTMLElement,
                       )}
                   >
@@ -1365,12 +1373,71 @@ export function activityBoundaryT(
       (item.kind === "assistant" && !isNoticeOnlyAssistant(item.entry)) ||
       (item.kind === "turn" && item.previewOf),
   );
+  const bodyContent = html`
+    ${activeBoundary.slices.some((slice) => slice.turn.partial)
+      ? html`<div class="turn-note" role="note">
+          Earlier parts of this response are not loaded. Scroll up to load more.
+        </div>`
+      : nothing}
+    ${turnGroupItemsT(
+      conv,
+      activeBoundary,
+      insideChunk
+        ? projected.filter(
+            (item) => !(item.kind === "thought" && item.entry.live_thinking),
+          )
+        : projected,
+      expanded,
+      undefined,
+      footerReply?.kind === "assistant" ? footerReply.entry : null,
+      footer,
+    )}
+    ${!footerReply ? footer : nothing}
+  `;
+  if (voiceWorkTask !== null && splitVoice) {
+    const voiceWorkStatus = voiceWorkStatusLabel(
+      activeBoundary,
+      running,
+      outcome,
+    );
+    return html`<section
+      class="activity-boundary turn voice-work-turn${current
+        ? " current"
+        : ""}${!running &&
+      footerReply?.kind === "assistant" &&
+      footerReply.entry.refused_text !== undefined
+        ? " refused"
+        : ""}"
+    >
+      ${splitVoice.leadingVoiceReplies.map((entry) =>
+        assistantT(conv, entry, entry.attachments),
+      )}
+      <details class="voice-work-fold${running ? " running" : ""}">
+        <summary class="voice-work-summary">
+          <span class="voice-work-dot" aria-hidden="true"></span>
+          <span class="voice-work-label">Background work</span>
+          <span class="voice-work-preview" title=${voiceWorkTask}
+            >${voiceWorkTask}</span
+          >
+          <span class="voice-work-status">${voiceWorkStatus}</span>
+          ${disclosureCaret}
+        </summary>
+        <div class="voice-work-body activity-body" id=${bodyId}>
+          ${bodyContent}
+        </div>
+      </details>
+      ${splitVoice.trailingVoiceReplies.map((entry) =>
+        assistantT(conv, entry, entry.attachments),
+      )}
+      ${compactionPoint ? markerT(conv, compactionPoint.turn.system!) : nothing}
+    </section>`;
+  }
   return html`<section
     class="activity-boundary turn${current
       ? " current"
       : ""}${foldedAgentResponse
       ? " folded-agent-response"
-      : ""}${boundary.wakeTurns ? " wake-chunk" : ""}${insideChunk
+      : ""}${activeBoundary.wakeTurns ? " wake-chunk" : ""}${insideChunk
       ? " chunk-turn"
       : ""}${replyOnly ? " chunk-preview" : ""}${!running &&
     footerReply?.kind === "assistant" &&
@@ -1382,26 +1449,7 @@ export function activityBoundaryT(
       class="activity-body${expanded && insideChunk ? " activity-card" : ""}"
       id=${bodyId}
     >
-      ${boundary.slices.some((slice) => slice.turn.partial)
-        ? html`<div class="turn-note" role="note">
-            Earlier parts of this response are not loaded. Scroll up to load
-            more.
-          </div>`
-        : nothing}
-      ${turnGroupItemsT(
-        conv,
-        boundary,
-        insideChunk
-          ? projected.filter(
-              (item) => !(item.kind === "thought" && item.entry.live_thinking),
-            )
-          : projected,
-        expanded,
-        undefined,
-        footerReply?.kind === "assistant" ? footerReply.entry : null,
-        footer,
-      )}
-      ${!footerReply ? footer : nothing}
+      ${bodyContent}
     </div>
     ${compactionPoint ? markerT(conv, compactionPoint.turn.system!) : nothing}
   </section>`;
