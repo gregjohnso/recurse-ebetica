@@ -535,3 +535,165 @@ test("stray inputTranscription during pending [SPEAK] reply does not mute spoken
     mockUpstream.stop(true);
   }
 });
+
+test("flushing a real operator utterance mutes pending speakingAllowed and running agents emit working without canned spoken progress", async () => {
+  const upstreamReceived: Array<Record<string, unknown>> = [];
+  let upstreamSocket: { send(data: string): void } | null = null;
+  const mockUpstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response("upgrade required", { status: 426 });
+    },
+    websocket: {
+      open(ws) {
+        upstreamSocket = ws;
+      },
+      message(ws, raw) {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        upstreamReceived.push(msg);
+        if (msg.setup) {
+          ws.send(JSON.stringify({ setupComplete: {} }));
+        }
+      },
+    },
+  });
+
+  const delivered: string[] = [];
+  const loggedEvents: Array<{
+    event: string;
+    fields?: Record<string, unknown>;
+  }> = [];
+  let status = "idle";
+
+  const router = new Router();
+  const voice = registerVoiceRoutes(router, {
+    apiKey: async () => "test-gemini-key",
+    upstreamUrl: `ws://127.0.0.1:${mockUpstream.port}/live`,
+    watchIntervalMs: 30,
+    transcriptFlushMs: 40,
+    log: (event, fields) => loggedEvents.push({ event, fields }),
+    listAgents: () => [],
+    getAgent: async () => ({
+      id: "agent-1",
+      title: "recurse",
+      status,
+      queued: 0,
+      replied_at: 1000,
+      cwd: "/tmp",
+      activity: status === "running" ? "working through tools" : null,
+    }),
+    recentMessages: async () => [],
+    deliver: async (_cid, content) => {
+      delivered.push(content);
+      status = "running";
+      return "msg-1";
+    },
+  });
+
+  const srv = startServer({
+    websocket: voice.websocket,
+    logger: { log() {} } as never,
+    handler: async (ex) => {
+      ex.state.auth_method = "local";
+      try {
+        return await router.dispatch(ex);
+      } catch (e: unknown) {
+        return jsonResponse(
+          { detail: String(e) },
+          (e as { status?: number })?.status ?? 500,
+        );
+      }
+    },
+  });
+
+  try {
+    const received: Array<Record<string, unknown>> = [];
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${srv.port}/api/voice/ws?cid=agent-1`,
+    );
+    ws.onmessage = (ev) => {
+      received.push(JSON.parse(String(ev.data)) as Record<string, unknown>);
+    };
+    const waitFor = (pred: () => boolean, timeoutMs = 2000): Promise<void> =>
+      new Promise((resolve, reject) => {
+        const start = Date.now();
+        const check = () => {
+          if (pred()) return resolve();
+          if (Date.now() - start > timeoutMs)
+            return reject(
+              new Error(`Timed out; events=${JSON.stringify(received)}`),
+            );
+          setTimeout(check, 20);
+        };
+        check();
+      });
+
+    await waitFor(() =>
+      received.some((m) => m.type === "state" && m.state === "ready"),
+    );
+
+    // Put the session into speakingAllowed = true without completing that turn yet.
+    ws.send(JSON.stringify({ type: "speak", text: "Previous reply pending." }));
+    await waitFor(() =>
+      upstreamReceived.some(
+        (m) =>
+          typeof (m.realtimeInput as { text?: string } | undefined)?.text ===
+          "string",
+      ),
+    );
+
+    // Operator speaks a real utterance; flushUserTranscript delivers it and must clear speakingAllowed.
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          inputTranscription: { text: "run the build now" },
+        },
+      }),
+    );
+    await waitFor(() => received.some((m) => m.type === "sent"));
+    expect(delivered).toEqual(["[voice] run the build now"]);
+
+    // Gemini's own reaction arrives right after the operator spoke; it must stay muted.
+    upstreamSocket!.send(
+      JSON.stringify({
+        serverContent: {
+          outputTranscription: { text: "SURE I CAN HELP WITH THAT" },
+          modelTurn: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: "audio/pcm;rate=24000",
+                  data: Buffer.from([1, 2, 3, 4]).toString("base64"),
+                },
+              },
+            ],
+          },
+          turnComplete: true,
+        },
+      }),
+    );
+
+    // Agent stays running and emits live working events without any spoken progress check-in.
+    await waitFor(
+      () => received.filter((m) => m.type === "working").length >= 2,
+    );
+
+    expect(
+      received.filter((m) => m.type === "transcript" && m.role === "assistant"),
+    ).toEqual([]);
+    expect(received.filter((m) => m.type === "audio")).toEqual([]);
+    expect(
+      loggedEvents.some(
+        (e) => e.event === "voice_speak" && e.fields?.kind === "progress",
+      ),
+    ).toBe(false);
+
+    ws.close(1000, "test complete");
+  } finally {
+    await voice.close();
+    await srv.close();
+    mockUpstream.stop(true);
+  }
+});

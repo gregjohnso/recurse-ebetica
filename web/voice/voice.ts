@@ -282,8 +282,6 @@ export function installVoiceComms(): void {
   let audioCtx: AudioContext | null = null;
   let captureNode: AudioNode | null = null;
   let workletPort: MessagePort | null = null;
-  let playSink: AudioNode | null = null;
-  let playEl: HTMLAudioElement | null = null;
   let silentGain: GainNode | null = null;
   let workletUrl: string | null = null;
   let ambient: AmbientController | null = null;
@@ -410,7 +408,7 @@ export function installVoiceComms(): void {
     for (let i = 0; i < pcm.length; i++) chan[i] = pcm[i]! / 32768;
     const src = audioCtx.createBufferSource();
     src.buffer = buffer;
-    src.connect(playSink ?? audioCtx.destination);
+    src.connect(audioCtx.destination);
     // Feed exact reference samples (resampled to AudioContext rate) into the
     // NLMS AEC worklet so correlated speaker echo is cancelled while preserving
     // full-duplex barge-in.
@@ -466,20 +464,6 @@ export function installVoiceComms(): void {
       captureNode = null;
     }
     workletPort = null;
-    if (playEl) {
-      try {
-        playEl.pause();
-        playEl.srcObject = null;
-        playEl.remove();
-      } catch {}
-      playEl = null;
-    }
-    if (playSink) {
-      try {
-        playSink.disconnect();
-      } catch {}
-      playSink = null;
-    }
     if (silentGain) {
       try {
         silentGain.disconnect();
@@ -683,24 +667,7 @@ export function installVoiceComms(): void {
       silentGain.gain.value = 0;
       silentGain.connect(audioCtx.destination);
 
-      // Route playback through a MediaStreamDestination -> <audio> element so
-      // browser/OS hardware AEC receives the speaker reference signal.
-      try {
-        const dest = audioCtx.createMediaStreamDestination();
-        const el = document.createElement("audio");
-        el.autoplay = true;
-        el.setAttribute("playsinline", "");
-        el.srcObject = dest.stream;
-        el.hidden = true;
-        document.body.append(el);
-        await el.play();
-        playSink = dest;
-        playEl = el;
-      } catch {
-        playSink = audioCtx.destination;
-      }
-
-      ambient = createAmbientBed(audioCtx, playSink ?? audioCtx.destination);
+      ambient = createAmbientBed(audioCtx, audioCtx.destination);
 
       if (audioCtx.audioWorklet) {
         workletUrl = URL.createObjectURL(

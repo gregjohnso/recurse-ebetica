@@ -26,7 +26,6 @@ export const GEMINI_VOICES = [
 const ALLOWED_VOICES: ReadonlySet<string> = new Set(GEMINI_VOICES);
 const WATCH_INTERVAL_MS = 800;
 const TRANSCRIPT_FLUSH_MS = 1500;
-const PROGRESS_SPEAK_MS = 6000;
 const DEDUPE_WINDOW_MS = 10_000;
 const MAX_AUDIO_FRAME_BYTES = 256 * 1024;
 const MAX_SNIPPET_CHARS = 1600;
@@ -84,7 +83,6 @@ interface VoiceSession {
   lastRepliedAt: number | null;
   lastAssistantText: string;
   runningSince: number | null;
-  progressSpoken: boolean;
   watchTimer: ReturnType<typeof setInterval> | null;
   pendingAudio: string[];
 }
@@ -238,6 +236,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     }
     session.lastSentKey = norm;
     session.lastSentAt = now;
+    session.speakingAllowed = false;
     try {
       await deps.deliver(session.cid, `${VOICE_MESSAGE_PREFIX}${message}`);
       recordEvent("voice_sent", {
@@ -490,7 +489,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
           const now = Date.now();
           if (session.runningSince === null) {
             session.runningSince = now;
-            session.progressSpoken = false;
           }
           const elapsedSec = Math.floor((now - session.runningSince) / 1000);
           sendClient(session.ws, {
@@ -498,29 +496,9 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
             elapsedSec,
             activity: current.activity || null,
           });
-          if (
-            !session.progressSpoken &&
-            !session.speakingAllowed &&
-            now - session.runningSince >= PROGRESS_SPEAK_MS
-          ) {
-            session.progressSpoken = true;
-            session.speakingAllowed = true;
-            const detail = current.activity
-              ? `I'm on it — ${current.activity}.`
-              : "I'm working on that now, give me just a moment.";
-            recordEvent("voice_speak", {
-              cid: session.cid,
-              kind: "progress",
-              chars: detail.length,
-            });
-            sendUpstream(session, {
-              realtimeInput: { text: `[SPEAK] ${detail}` },
-            });
-          }
           return;
         }
         session.runningSince = null;
-        session.progressSpoken = false;
         const msgs = await deps.recentMessages(session.cid, 3);
         const last = [...msgs].reverse().find((m) => m.role === "assistant");
         const nextText = last?.text ?? "";
@@ -595,7 +573,6 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
         lastRepliedAt: null,
         lastAssistantText: "",
         runningSince: null,
-        progressSpoken: false,
         watchTimer: null,
         pendingAudio: [],
       };
