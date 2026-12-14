@@ -14,5 +14,6 @@ export {
   disarmComposerStop,
   setComposerSendState,
   setComposerStopAvailability,
+  setComposerVoiceStop,
 } from "./action.js";
 export { configureSendMenu } from "./send-menu.js";

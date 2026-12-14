@@ -1,13 +1,13 @@
-// Studio #voice-bar strip above #composer (keeping text entry open),
-// #voice-options-menu popup (Thinking Min|Low|Med|High, optional Provider
-// list, 8 Voices), and ephemeral #voice-thread streaming bubbles keyed by
-// server turnId.
+// Frameless #voice-bar status strip above #composer, in-composer #voice-btn
+// mic/meter/mute control, #send End-call handoff, #voice-options-menu popup
+// (Thinking Min|Low|Med|High, optional Provider list, 8 Voices), and
+// ephemeral #voice-thread streaming bubbles keyed by server turnId.
 
+import { setComposerVoiceStop } from "../composer/index.js";
 import { $ } from "../dom.js";
 import {
   CHECK_ICON,
   CHEVRON_DOWN_ICON,
-  STOP_ICON,
   VOICE_ICON,
   VOICE_MUTE_ICON,
 } from "../icons.js";
@@ -106,7 +106,20 @@ export function createVoiceBar(
   shell: HTMLElement,
   callbacks: VoiceBarCallbacks,
 ): VoiceBarController {
-  btn.innerHTML = VOICE_ICON;
+  const btnIcon = document.createElement("span");
+  btnIcon.className = "voice-btn-icon";
+  btnIcon.setAttribute("aria-hidden", "true");
+  btnIcon.innerHTML = VOICE_ICON;
+
+  const meter = document.createElement("span");
+  meter.className = "voice-meter";
+  meter.setAttribute("aria-hidden", "true");
+  for (let i = 0; i < 3; i++) {
+    const seg = document.createElement("span");
+    seg.className = "voice-meter-bar";
+    meter.append(seg);
+  }
+  btn.replaceChildren(btnIcon, meter);
 
   const bar = document.createElement("div");
   bar.id = "voice-bar";
@@ -114,21 +127,9 @@ export function createVoiceBar(
   bar.setAttribute("role", "region");
   bar.setAttribute("aria-label", "Live voice comms");
 
-  const indicator = document.createElement("span");
-  indicator.className = "voice-indicator";
-  indicator.setAttribute("aria-hidden", "true");
-
   const dot = document.createElement("span");
   dot.className = "voice-dot";
-
-  const meter = document.createElement("span");
-  meter.className = "voice-meter";
-  for (let i = 0; i < 3; i++) {
-    const seg = document.createElement("span");
-    seg.className = "voice-meter-bar";
-    meter.append(seg);
-  }
-  indicator.append(dot, meter);
+  dot.setAttribute("aria-hidden", "true");
 
   const copy = document.createElement("div");
   copy.className = "voice-copy";
@@ -168,13 +169,6 @@ export function createVoiceBar(
   let phase: VoicePhase = "idle";
   let captionRole: "user" | "assistant" | null = null;
   let captionText = "";
-
-  const muteBtn = document.createElement("button");
-  muteBtn.type = "button";
-  muteBtn.className = "voice-action-btn voice-mute-btn";
-  muteBtn.title = "Mute microphone";
-  muteBtn.setAttribute("aria-label", "Mute microphone");
-  muteBtn.innerHTML = VOICE_ICON;
 
   const actions = document.createElement("div");
   actions.className = "voice-actions";
@@ -385,15 +379,8 @@ export function createVoiceBar(
 
   renderOptionsMenu();
 
-  const endBtn = document.createElement("button");
-  endBtn.type = "button";
-  endBtn.className = "voice-action-btn end";
-  endBtn.title = "End voice call";
-  endBtn.setAttribute("aria-label", "End voice call");
-  endBtn.innerHTML = STOP_ICON;
-
-  actions.append(optionsBtn, endBtn);
-  bar.append(muteBtn, indicator, copy, actions);
+  actions.append(optionsBtn);
+  bar.append(dot, copy, actions);
   shell.prepend(optionsMenu, bar);
 
   // Ephemeral streaming bubbles mounted in #scroll beneath #messages.
@@ -500,28 +487,45 @@ export function createVoiceBar(
   const setMicLevel = (level: number) => {
     const active = phase === "listening" && !muted;
     const clamped = active ? Math.min(1, Math.max(0, level)) : 0;
-    bar.style.setProperty("--voice-level", clamped.toFixed(3));
-    bar.dataset.hearing = clamped > 0.12 ? "1" : "0";
+    btn.style.setProperty("--voice-level", clamped.toFixed(3));
+    btn.dataset.hearing = clamped > 0.12 ? "1" : "0";
+  };
+
+  const syncMicButton = () => {
+    const inCall = phase !== "idle" && phase !== "error";
+    btn.dataset.state = phase;
+    btn.dataset.muted = muted ? "true" : "false";
+    btn.classList.toggle("connecting", phase === "connecting");
+    btn.classList.toggle(
+      "active",
+      phase === "listening" || phase === "speaking" || phase === "tool",
+    );
+    btn.classList.toggle("muted", inCall && muted);
+    btnIcon.innerHTML = inCall && muted ? VOICE_MUTE_ICON : VOICE_ICON;
+    btn.setAttribute("aria-pressed", String(inCall && !muted));
+    btn.title = !inCall
+      ? "Start voice comms"
+      : muted
+        ? "Unmute microphone"
+        : "Mute microphone";
+    btn.setAttribute("aria-label", btn.title);
+  };
+
+  const endVoiceCall = () => {
+    closeOptionsMenu();
+    callbacks.onEndCall();
   };
 
   const setPhase = (next: VoicePhase, label?: string) => {
     phase = next;
     const active = next !== "idle";
+    const inCall = next !== "idle" && next !== "error";
     bar.dataset.state = next;
     bar.dataset.muted = muted ? "true" : "false";
     bar.hidden = !active;
     if (next !== "listening") setMicLevel(0);
-    btn.classList.toggle("connecting", next === "connecting");
-    btn.classList.toggle(
-      "active",
-      next === "listening" || next === "speaking" || next === "tool",
-    );
-    btn.setAttribute(
-      "aria-pressed",
-      String(next !== "idle" && next !== "error"),
-    );
-    btn.title = next === "idle" ? "Start voice comms" : "End voice comms";
-    btn.setAttribute("aria-label", btn.title);
+    syncMicButton();
+    setComposerVoiceStop(inCall ? endVoiceCall : null);
     const resolvedLabel =
       label ||
       (next === "connecting"
@@ -544,18 +548,18 @@ export function createVoiceBar(
   const setMuted = (next: boolean) => {
     muted = next;
     bar.dataset.muted = muted ? "true" : "false";
-    muteBtn.classList.toggle("muted", muted);
-    muteBtn.innerHTML = muted ? VOICE_MUTE_ICON : VOICE_ICON;
-    muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
-    muteBtn.setAttribute("aria-label", muteBtn.title);
+    syncMicButton();
     if (muted) setMicLevel(0);
     if (phase === "listening") setPhase("listening");
   };
 
-  btn.addEventListener("click", () => callbacks.onToggleCall());
-  muteBtn.addEventListener("click", () => {
-    setMuted(!muted);
-    callbacks.onToggleMute(muted);
+  btn.addEventListener("click", () => {
+    if (phase === "idle" || phase === "error") {
+      callbacks.onToggleCall();
+    } else {
+      setMuted(!muted);
+      callbacks.onToggleMute(muted);
+    }
   });
   optionsBtn.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -583,10 +587,6 @@ export function createVoiceBar(
     },
     true,
   );
-  endBtn.addEventListener("click", () => {
-    closeOptionsMenu();
-    callbacks.onEndCall();
-  });
 
   return {
     setPhase,

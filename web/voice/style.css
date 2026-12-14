@@ -1,4 +1,4 @@
-/* Live Gemini voice comms strip anchored cleanly above #composer so text entry stays open. */
+/* Frameless live voice status strip above #composer, matching #status-bar's quiet zone. */
 #voice-bar {
   display: flex;
   align-items: center;
@@ -7,32 +7,19 @@
   box-sizing: border-box;
   width: 100%;
   max-width: 100%;
-  height: 36px;
+  height: 24px;
   margin: 0 0 var(--space-2);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  corner-shape: var(--corner-shape);
-  background: var(--input-bg);
-  color: var(--text);
-  font-size: 0.8125rem;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 0.78125rem;
   line-height: 1.35;
-  transition: border-color var(--motion-fast);
 }
 #voice-bar[hidden] {
   display: none;
-}
-#voice-bar[data-state="listening"],
-#voice-bar[data-state="speaking"] {
-  border-color: var(--border-strong);
-}
-.voice-indicator {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 12px;
-  height: 12px;
 }
 .voice-dot {
   flex: none;
@@ -44,19 +31,28 @@
     background var(--motion-fast),
     transform var(--motion-fast);
 }
+.voice-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.voice-btn-icon svg {
+  width: 16px;
+  height: 16px;
+}
 .voice-meter {
   display: none;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  width: 11px;
-  height: 12px;
+  width: 12px;
+  height: 14px;
 }
 .voice-meter-bar {
   width: 2px;
-  height: 12px;
+  height: 14px;
   border-radius: 1px;
-  background: var(--running);
+  background: currentColor;
   transform-origin: center;
   transition: transform 70ms linear, opacity var(--motion-fast);
   will-change: transform;
@@ -70,16 +66,16 @@
 .voice-meter-bar:nth-child(3) {
   transform: scaleY(calc(0.22 + var(--voice-level, 0) * 0.52));
 }
-#voice-bar[data-state="listening"]:not([data-muted="true"]) .voice-dot {
+#voice-btn[data-state="listening"]:not([data-muted="true"]) .voice-btn-icon {
   display: none;
 }
-#voice-bar[data-state="listening"]:not([data-muted="true"]) .voice-meter {
+#voice-btn[data-state="listening"]:not([data-muted="true"]) .voice-meter {
   display: inline-flex;
 }
-#voice-bar[data-state="listening"][data-hearing="0"] .voice-meter-bar {
-  opacity: 0.72;
+#voice-btn[data-state="listening"][data-hearing="0"] .voice-meter-bar {
+  opacity: 0.75;
 }
-#voice-bar[data-state="listening"][data-hearing="1"] .voice-meter-bar {
+#voice-btn[data-state="listening"][data-hearing="1"] .voice-meter-bar {
   opacity: 1;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -87,7 +83,7 @@
     transition: none;
     transform: scaleY(0.45);
   }
-  #voice-bar[data-state="listening"][data-hearing="1"] .voice-meter-bar {
+  #voice-btn[data-state="listening"][data-hearing="1"] .voice-meter-bar {
     transform: scaleY(0.8);
   }
 }
@@ -174,7 +170,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  height: 28px;
+  height: 24px;
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
@@ -200,51 +196,13 @@
   height: 12px;
 }
 .voice-options-trigger:focus-visible,
-.voice-action-btn:focus-visible,
 .voice-mode-btn:focus-visible {
   outline: 2px solid var(--accent-dim);
 }
-.voice-action-btn {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  corner-shape: var(--corner-shape);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-.voice-action-btn svg {
-  width: 16px;
-  height: 16px;
-}
-.voice-mute-btn {
-  color: var(--text);
-}
-.voice-mute-btn.muted {
-  color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-}
-.voice-action-btn.end {
-  color: var(--danger);
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
 @media (hover: hover) {
-  .voice-options-trigger:hover,
-  .voice-mute-btn:hover {
+  .voice-options-trigger:hover {
     background: color-mix(in srgb, var(--text) 8%, transparent);
     color: var(--text);
-  }
-  .voice-action-btn.end:hover {
-    background: color-mix(in srgb, var(--danger) 20%, transparent);
-    border-color: color-mix(in srgb, var(--danger) 55%, transparent);
   }
 }
 
@@ -337,19 +295,15 @@
 
 @media (max-width: 700px) {
   #voice-bar {
-    height: 50px;
+    height: 28px;
     gap: var(--space-2);
-    padding: var(--space-3);
-  }
-  .voice-options-trigger {
-    height: 32px;
     padding: 0 var(--space-2);
   }
-  .voice-action-btn {
-    width: 32px;
-    height: 32px;
+  .voice-options-trigger {
+    height: 28px;
+    padding: 0 var(--space-2);
   }
-  .voice-action-btn svg {
+  .voice-btn-icon svg {
     width: 18px;
     height: 18px;
   }
@@ -361,20 +315,19 @@
   }
 }
 @media (pointer: coarse) {
-  .voice-action-btn::after,
   .voice-options-trigger::after {
     content: "";
     position: absolute;
-    inset: -6px -4px;
+    inset: -8px -4px;
   }
-}
-html[data-tui] #voice-bar {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  border-radius: var(--radius-lg);
 }
 #voice-btn.active {
   color: var(--running);
   background: color-mix(in srgb, var(--running) 14%, transparent);
+}
+#voice-btn.muted {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
 }
 #voice-btn.connecting {
   color: var(--warn);

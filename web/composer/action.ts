@@ -21,18 +21,16 @@ let controlMode: StopMode = "turn";
 let preparingStop = false;
 let preparationGeneration = 0;
 let disarmTimer = 0;
+let voiceStopAction: (() => void) | null = null;
 
 const stopHold = attachHoldTip(sendEl, document, {
   text: () => {
     // Invariant: Null mirrors unactionable exactly (availability, payload, and
     // the disabled window around a stop preparation), so sync() can drop a
     // stale tip on any repaint.
-    if (
-      !controlState.stopAvailable ||
-      controlState.hasPayload ||
-      sendEl.disabled
-    )
-      return null;
+    if (controlState.hasPayload || sendEl.disabled) return null;
+    if (voiceStopAction) return "Tap to end voice call";
+    if (!controlState.stopAvailable) return null;
     const armed =
       controlState.stopTargetId !== null &&
       controlState.armedTargetId === controlState.stopTargetId;
@@ -41,7 +39,9 @@ const stopHold = attachHoldTip(sendEl, document, {
     return armed ? "Tap again to stop" : "Tap to stop";
   },
   enabled: () =>
-    controlState.stopAvailable && !controlState.hasPayload && !sendEl.disabled,
+    (voiceStopAction !== null || controlState.stopAvailable) &&
+    !controlState.hasPayload &&
+    !sendEl.disabled,
 });
 
 sendEl.addEventListener("mousedown", (event) => {
@@ -62,23 +62,35 @@ function cancelStopPreparation(): void {
 }
 
 function paintComposerControl(): void {
-  const stopMode = !controlState.hasPayload && controlState.stopAvailable;
+  const voiceStopMode = !controlState.hasPayload && voiceStopAction !== null;
+  const stopMode =
+    voiceStopMode || (!controlState.hasPayload && controlState.stopAvailable);
   const armed =
+    !voiceStopMode &&
     stopMode &&
     controlState.stopTargetId !== null &&
     controlState.armedTargetId === controlState.stopTargetId;
-  const label = stopMode
-    ? stopControlLabel(
-        controlMode,
-        armed,
-        preparingStop,
-        stopStatus === "error",
-      )
-    : "Send message";
+  const label = voiceStopMode
+    ? "End voice call"
+    : stopMode
+      ? stopControlLabel(
+          controlMode,
+          armed,
+          preparingStop,
+          stopStatus === "error",
+        )
+      : "Send message";
   sendEl.classList.toggle("stop", stopMode);
+  sendEl.classList.toggle("voice-end", voiceStopMode);
   sendEl.classList.toggle("armed", armed);
-  sendEl.classList.toggle("stopping", stopMode && stopStatus === "stopping");
-  sendEl.classList.toggle("error", stopMode && stopStatus === "error");
+  sendEl.classList.toggle(
+    "stopping",
+    !voiceStopMode && stopMode && stopStatus === "stopping",
+  );
+  sendEl.classList.toggle(
+    "error",
+    !voiceStopMode && stopMode && stopStatus === "error",
+  );
   const disabled =
     preparingStop ||
     (controlState.hasPayload ? !controlState.sendable : !stopMode);
@@ -165,8 +177,37 @@ export function disarmComposerStop(): void {
   paintComposerControl();
 }
 
+export function setComposerVoiceStop(action: (() => void) | null): void {
+  if (voiceStopAction === action) return;
+  voiceStopAction = action;
+  paintComposerControl();
+}
+
 export function activateComposerControl(): ComposerControlIntent {
   if (preparingStop) return "none";
+  if (!controlState.hasPayload && voiceStopAction !== null) {
+    const endVoice = voiceStopAction;
+    voiceStopAction = null;
+    endVoice();
+    // If an agent run is active, arm its stop target immediately so the very
+    // next click stops the agent directly (1st click ends voice, 2nd stops agent).
+    if (controlState.stopAvailable && controlState.stopTargetId !== null) {
+      controlState = {
+        ...controlState,
+        armedTargetId: controlState.stopTargetId,
+      };
+      clearTimeout(disarmTimer);
+      disarmTimer = setTimeout(
+        disarmComposerStop,
+        ARM_TIMEOUT_MS,
+      ) as unknown as number;
+      paintComposerControl();
+      stopHold.pin();
+    } else {
+      paintComposerControl();
+    }
+    return "none";
+  }
   const result = activateComposerControlState(controlState);
   controlState = result.state;
   clearTimeout(disarmTimer);
