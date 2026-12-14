@@ -1397,6 +1397,31 @@ export function activityBoundaryT(
     ${!footerReply ? footer : nothing}
   `;
   if (voiceWorkTask !== null && splitVoice) {
+    const voiceBar = document.getElementById("voice-bar");
+    const voiceCallActive = Boolean(voiceBar && !voiceBar.hidden);
+    const revealedReply =
+      !running &&
+      !voiceCallActive &&
+      splitVoice.trailingVoiceReplies.length === 0 &&
+      footerReply?.kind === "assistant"
+        ? footerReply
+        : null;
+    const foldBody = revealedReply
+      ? html`
+          ${activeBoundary.slices.some((slice) => slice.turn.partial)
+            ? html`<div class="turn-note" role="note">
+                Earlier parts of this response are not loaded. Scroll up to load
+                more.
+              </div>`
+            : nothing}
+          ${turnGroupItemsT(
+            conv,
+            activeBoundary,
+            projected.filter((item) => item !== revealedReply),
+            expanded,
+          )}
+        `
+      : bodyContent;
     const voiceWorkStatus = voiceWorkStatusLabel(
       activeBoundary,
       running,
@@ -1439,7 +1464,7 @@ export function activityBoundaryT(
       <div class="activity-group${open ? " open" : ""}" data-group="voice-work">
         ${open
           ? html`<div class="activity-group-body activity-card" id=${bodyId}>
-              ${hide}${bodyContent}
+              ${hide}${foldBody}
             </div>`
           : nothing}
         <div class="activity-group-summary">
@@ -1459,6 +1484,15 @@ export function activityBoundaryT(
           </button>
         </div>
       </div>
+      ${revealedReply
+        ? assistantT(
+            conv,
+            revealedReply.entry,
+            revealedReply.entry.attachments,
+            expanded,
+            footer,
+          )
+        : nothing}
       ${splitVoice.trailingVoiceReplies.map((entry) =>
         assistantT(conv, entry, entry.attachments),
       )}

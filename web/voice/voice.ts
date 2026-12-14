@@ -157,6 +157,7 @@ export function installVoiceComms(): void {
     if (!keepError) {
       bar.clearCaption();
       setPhase("idle");
+      void refreshConv({ forceRows: true }).catch(() => {});
     }
   };
 
