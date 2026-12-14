@@ -21,6 +21,19 @@ const MIC_LEVEL_RANGE = 0.11;
 const MIC_ATTACK = 0.55;
 const MIC_RELEASE = 0.22;
 
+// iOS / iPadOS WebKit handles AirPods A2DP <-> HFP route switches and hardware
+// VPIO AEC natively on AudioContext.destination, whereas a local loopback
+// RTCPeerConnection from MediaStreamAudioDestinationNode frequently goes silent
+// across Bluetooth HFP sample-rate switches on iOS.
+function isIOSWebKit(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return isIOS;
+}
+
 const WORKLET_CODE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -328,6 +341,16 @@ export function createVoiceAudio(
     muted = false;
   };
 
+  const ensureOutputRunning = () => {
+    if (!audioCtx || closed) return;
+    if (audioCtx.state !== "running") {
+      void audioCtx.resume().catch(() => {});
+    }
+    if (audioEl && audioEl.paused) {
+      void audioEl.play().catch(() => {});
+    }
+  };
+
   const start = async () => {
     closed = false;
     const AudioCtor =
@@ -335,42 +358,29 @@ export function createVoiceAudio(
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
     audioCtx = new AudioCtor();
-    if (audioCtx.state === "suspended") void audioCtx.resume();
+    audioCtx.onstatechange = () => {
+      if (!closed && activeSources.size > 0 && audioCtx?.state !== "running") {
+        void audioCtx?.resume().catch(() => {});
+      }
+    };
+    if (audioCtx.state !== "running") void audioCtx.resume().catch(() => {});
+    // Synchronously unlock iOS WebKit audio inside the tap gesture before
+    // awaiting getUserMedia() so AirPods HFP route switches stay audible.
+    try {
+      const unlock = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
+      const src = audioCtx.createBufferSource();
+      src.buffer = unlock;
+      src.connect(audioCtx.destination);
+      src.start(0);
+    } catch {}
 
     playBus = audioCtx.createGain();
     ambient = createAmbientBed(audioCtx, playBus);
 
-    // Establish loopback RTCPeerConnection AEC sink and await playback before
-    // opening mic capture so Chromium AEC3 / WebKit VPIO receive the exact
-    // playback + ambient reference with no startup srcObject swap race.
-    if (typeof audioCtx.createMediaStreamDestination === "function") {
-      mediaDest = audioCtx.createMediaStreamDestination();
-      playBus.connect(mediaDest);
-      const el = document.createElement("audio");
-      el.className = "voice-audio-sink";
-      el.autoplay = true;
-      el.setAttribute("playsinline", "");
-      el.setAttribute("webkit-playsinline", "");
-      el.setAttribute("autoplay", "");
-      document.body.append(el);
-      audioEl = el;
-      const loopbackReady = await attachLoopbackSink(el, mediaDest.stream);
-      if (closed || !audioCtx || !playBus) return;
-      if (!loopbackReady) {
-        try {
-          el.srcObject = mediaDest.stream;
-          await el.play();
-        } catch {
-          if (audioEl === el && playBus && audioCtx) {
-            try {
-              playBus.disconnect();
-              playBus.connect(audioCtx.destination);
-            } catch {}
-            releaseSink();
-          }
-        }
-      }
-    } else {
+    const ios = isIOSWebKit();
+    if (ios) {
+      // On iOS Safari / WebKit, direct AudioContext.destination uses CoreAudio
+      // VoiceProcessingIO and survives AirPods A2DP -> HFP route switching.
       playBus.connect(audioCtx.destination);
     }
 
@@ -382,12 +392,56 @@ export function createVoiceAudio(
         channelCount: 1,
       },
     });
-    if (closed || !audioCtx) {
+    if (closed || !audioCtx || !playBus) {
       for (const t of captured.getTracks()) t.stop();
       return;
     }
     stream = captured;
-    if (audioCtx.state === "suspended") await audioCtx.resume();
+
+    // On non-iOS browsers (Chromium crbug.com/687574), route playback through
+    // a local loopback RTCPeerConnection into an offscreen <audio> sink after
+    // getUserMedia has settled the audio route so WebRTC AEC3 tracks playback.
+    if (!ios) {
+      if (typeof audioCtx.createMediaStreamDestination === "function") {
+        mediaDest = audioCtx.createMediaStreamDestination();
+        playBus.connect(mediaDest);
+        const el = document.createElement("audio");
+        el.className = "voice-audio-sink";
+        el.autoplay = true;
+        el.setAttribute("playsinline", "");
+        el.setAttribute("webkit-playsinline", "");
+        el.setAttribute("autoplay", "");
+        document.body.append(el);
+        audioEl = el;
+        const loopbackReady = await attachLoopbackSink(el, mediaDest.stream);
+        if (closed || !audioCtx || !playBus) return;
+        if (!loopbackReady) {
+          try {
+            el.srcObject = mediaDest.stream;
+            await el.play();
+          } catch {
+            if (audioEl === el && playBus && audioCtx) {
+              try {
+                playBus.disconnect();
+                playBus.connect(audioCtx.destination);
+              } catch {}
+              releaseSink();
+            }
+          }
+        }
+      } else {
+        playBus.connect(audioCtx.destination);
+      }
+    }
+
+    // Re-resume after getUserMedia so Bluetooth HFP route switches (e.g.
+    // AirPods on iOS) never leave AudioContext suspended or interrupted.
+    if (audioCtx.state !== "running") {
+      await audioCtx.resume().catch(() => {});
+    }
+    if (audioEl && audioEl.paused) {
+      await audioEl.play().catch(() => {});
+    }
 
     const source = audioCtx.createMediaStreamSource(stream);
     silentGain = audioCtx.createGain();
@@ -420,7 +474,7 @@ export function createVoiceAudio(
 
   const playPcm = (b64: string, sampleRate?: number) => {
     if (!audioCtx || !playBus || closed) return;
-    if (audioCtx.state === "suspended") void audioCtx.resume();
+    ensureOutputRunning();
     const pcm = base64ToInt16(b64);
     if (!pcm.length) return;
     const rate =
@@ -455,7 +509,7 @@ export function createVoiceAudio(
   const playChime = () => {
     if (!audioCtx || !playBus || closed) return;
     try {
-      if (audioCtx.state === "suspended") void audioCtx.resume();
+      ensureOutputRunning();
       const now = audioCtx.currentTime;
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
