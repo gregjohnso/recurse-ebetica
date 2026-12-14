@@ -596,16 +596,26 @@ function preview(view: Viewer): TemplateResult {
       >
         ${unsafeHTML(BACK_ICON)}
       </button>
-      <button
+      <div
         class="explorer-filename ${view.editing
           ? "editing"
           : ""} ${view.pathExpanded ? "expanded" : ""}"
+        role="button"
+        tabindex="0"
         title=${destination}
         aria-label=${`${view.editing && aliased ? "Saves to " : ""}${destination}`}
         aria-expanded=${String(view.pathExpanded)}
         @click=${() => {
+          if (window.getSelection()?.toString()) return;
           view.pathExpanded = !view.pathExpanded;
           view.repaint();
+        }}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            view.pathExpanded = !view.pathExpanded;
+            view.repaint();
+          }
         }}
       >
         ${view.editing && aliased
@@ -622,7 +632,7 @@ function preview(view: Viewer): TemplateResult {
                 ><bdi dir="ltr">${destination}</bdi></span
               >`}</bdi
         >
-      </button>
+      </div>
       ${modes
         ? fileViewModes(
             `${format} view`,
