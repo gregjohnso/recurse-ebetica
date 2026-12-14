@@ -13,10 +13,18 @@ const themeColor = document.querySelector<HTMLMetaElement>(
 );
 function syncThemeColor(): void {
   const style = getComputedStyle(document.documentElement);
+  const resolvedBodyBg = document.body
+    ? getComputedStyle(document.body).backgroundColor.trim()
+    : "";
   const bg =
+    (resolvedBodyBg &&
+    resolvedBodyBg !== "transparent" &&
+    resolvedBodyBg !== "rgba(0, 0, 0, 0)"
+      ? resolvedBodyBg
+      : "") ||
     style.getPropertyValue("--frame-bg").trim() ||
     style.getPropertyValue("--bg").trim();
-  if (themeColor) themeColor.content = bg;
+  if (themeColor && bg) themeColor.content = bg;
   const sans = style.getPropertyValue("--font-sans").trim();
   document.documentElement.toggleAttribute(
     "data-tui",

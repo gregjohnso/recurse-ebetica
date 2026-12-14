@@ -485,8 +485,8 @@ export function createVoiceBar(
   };
 
   const setMicLevel = (level: number) => {
-    const active = phase === "listening" && !muted;
-    const clamped = active ? Math.min(1, Math.max(0, level)) : 0;
+    const micLive = (phase === "listening" || phase === "tool") && !muted;
+    const clamped = micLive ? Math.min(1, Math.max(0, level)) : 0;
     btn.style.setProperty("--voice-level", clamped.toFixed(3));
     btn.dataset.hearing = clamped > 0.12 ? "1" : "0";
   };
@@ -523,7 +523,7 @@ export function createVoiceBar(
     bar.dataset.state = next;
     bar.dataset.muted = muted ? "true" : "false";
     bar.hidden = !active;
-    if (next !== "listening") setMicLevel(0);
+    if (next !== "listening" && next !== "tool") setMicLevel(0);
     syncMicButton();
     setComposerVoiceStop(inCall ? endVoiceCall : null);
     const resolvedLabel =
