@@ -1,6 +1,7 @@
-// Studio #voice-bar in-place composer swap, #voice-options-menu popup
-// (Thinking Min|Low|Med|High, optional Provider list, 8 Voices), and
-// ephemeral #voice-thread streaming bubbles keyed by server turnId.
+// Studio #voice-bar strip above #composer (keeping text entry open),
+// #voice-options-menu popup (Thinking Min|Low|Med|High, optional Provider
+// list, 8 Voices), and ephemeral #voice-thread streaming bubbles keyed by
+// server turnId.
 
 import { $ } from "../dom.js";
 import {
@@ -74,6 +75,7 @@ interface StreamingBubble {
 
 export interface VoiceBarController {
   setPhase(next: VoicePhase, label?: string): void;
+  setMicLevel(level: number): void;
   setCaption(text: string): void;
   appendCaption(role: "user" | "assistant", chunk: string): void;
   clearCaption(): void;
@@ -102,7 +104,6 @@ export interface VoiceBarController {
 export function createVoiceBar(
   btn: HTMLButtonElement,
   shell: HTMLElement,
-  composer: HTMLElement | null,
   callbacks: VoiceBarCallbacks,
 ): VoiceBarController {
   btn.innerHTML = VOICE_ICON;
@@ -113,9 +114,21 @@ export function createVoiceBar(
   bar.setAttribute("role", "region");
   bar.setAttribute("aria-label", "Live voice comms");
 
+  const indicator = document.createElement("span");
+  indicator.className = "voice-indicator";
+  indicator.setAttribute("aria-hidden", "true");
+
   const dot = document.createElement("span");
   dot.className = "voice-dot";
-  dot.setAttribute("aria-hidden", "true");
+
+  const meter = document.createElement("span");
+  meter.className = "voice-meter";
+  for (let i = 0; i < 3; i++) {
+    const seg = document.createElement("span");
+    seg.className = "voice-meter-bar";
+    meter.append(seg);
+  }
+  indicator.append(dot, meter);
 
   const copy = document.createElement("div");
   copy.className = "voice-copy";
@@ -380,7 +393,7 @@ export function createVoiceBar(
   endBtn.innerHTML = STOP_ICON;
 
   actions.append(optionsBtn, endBtn);
-  bar.append(muteBtn, dot, copy, actions);
+  bar.append(muteBtn, indicator, copy, actions);
   shell.prepend(optionsMenu, bar);
 
   // Ephemeral streaming bubbles mounted in #scroll beneath #messages.
@@ -484,21 +497,20 @@ export function createVoiceBar(
     return { text: initial, row, textEl };
   };
 
+  const setMicLevel = (level: number) => {
+    const active = phase === "listening" && !muted;
+    const clamped = active ? Math.min(1, Math.max(0, level)) : 0;
+    bar.style.setProperty("--voice-level", clamped.toFixed(3));
+    bar.dataset.hearing = clamped > 0.12 ? "1" : "0";
+  };
+
   const setPhase = (next: VoicePhase, label?: string) => {
     phase = next;
     const active = next !== "idle";
     bar.dataset.state = next;
+    bar.dataset.muted = muted ? "true" : "false";
     bar.hidden = !active;
-    if (composer) {
-      composer.hidden = active;
-      if (!active) {
-        const input = $<HTMLTextAreaElement>("#input");
-        if (input) {
-          input.style.height = "";
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      }
-    }
+    if (next !== "listening") setMicLevel(0);
     btn.classList.toggle("connecting", next === "connecting");
     btn.classList.toggle(
       "active",
@@ -531,10 +543,12 @@ export function createVoiceBar(
 
   const setMuted = (next: boolean) => {
     muted = next;
+    bar.dataset.muted = muted ? "true" : "false";
     muteBtn.classList.toggle("muted", muted);
     muteBtn.innerHTML = muted ? VOICE_MUTE_ICON : VOICE_ICON;
     muteBtn.title = muted ? "Unmute microphone" : "Mute microphone";
     muteBtn.setAttribute("aria-label", muteBtn.title);
+    if (muted) setMicLevel(0);
     if (phase === "listening") setPhase("listening");
   };
 
@@ -576,6 +590,7 @@ export function createVoiceBar(
 
   return {
     setPhase,
+    setMicLevel,
     setCaption(text: string) {
       captionRole = null;
       captionText = "";

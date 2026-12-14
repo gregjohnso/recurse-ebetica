@@ -23,7 +23,6 @@ export function installVoiceComms(): void {
   if (embedded) return;
   const btn = $<HTMLButtonElement>("#voice-btn");
   const shell = $("#composer-shell");
-  const composer = $("#composer");
   if (!btn || !shell) return;
 
   let phase: VoicePhase = "idle";
@@ -42,7 +41,7 @@ export function installVoiceComms(): void {
   const activeAgentId = (): string =>
     state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
 
-  const bar = createVoiceBar(btn, shell, composer, {
+  const bar = createVoiceBar(btn, shell, {
     onToggleCall() {
       if (phase === "idle" || phase === "error") void start();
       else teardown(false);
@@ -65,6 +64,9 @@ export function installVoiceComms(): void {
     inputSampleRate: () => bar.inputSampleRate(),
     onPcmFrame(pcm) {
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(pcm);
+    },
+    onMicLevel(level) {
+      bar.setMicLevel(level);
     },
     onPlaybackStart() {
       if (phase !== "speaking") setPhase("speaking");
@@ -150,6 +152,7 @@ export function installVoiceComms(): void {
       } catch {}
     }
     audio.destroy();
+    bar.setMicLevel(0);
     bar.setMuted(false);
     if (!keepError) {
       bar.clearCaption();

@@ -16,6 +16,10 @@ const LOOPBACK_TIMEOUT_MS = 1500;
 const ECHO_TAIL_SEC = 0.55;
 const BARGE_IN_RMS = 0.09;
 const BARGE_IN_FRAMES = 2;
+const MIC_NOISE_FLOOR = 0.004;
+const MIC_LEVEL_RANGE = 0.11;
+const MIC_ATTACK = 0.55;
+const MIC_RELEASE = 0.22;
 
 const WORKLET_CODE = `
 class PcmCaptureProcessor extends AudioWorkletProcessor {
@@ -90,6 +94,7 @@ function base64ToInt16(b64: string): Int16Array {
 export interface VoiceAudioOptions {
   inputSampleRate(): number;
   onPcmFrame(pcm: ArrayBuffer): void;
+  onMicLevel?(level: number): void;
   onPlaybackStart(): void;
   onPlaybackIdle(): void;
 }
@@ -123,6 +128,7 @@ export function createVoiceAudio(
   let nextPlayTime = 0;
   let speakerBusyUntilSec = 0;
   let bargeInStreak = 0;
+  let smoothedMicLevel = 0;
   let muted = false;
   let closed = false;
   const activeSources = new Set<AudioBufferSourceNode>();
@@ -225,20 +231,28 @@ export function createVoiceAudio(
     }
   };
 
+  const emitMicLevel = (target: number) => {
+    const alpha = target > smoothedMicLevel ? MIC_ATTACK : MIC_RELEASE;
+    smoothedMicLevel += (target - smoothedMicLevel) * alpha;
+    if (smoothedMicLevel < 0.005) smoothedMicLevel = 0;
+    options.onMicLevel?.(smoothedMicLevel);
+  };
+
   const handleSamples = (samples: Float32Array) => {
     if (muted || closed || !audioCtx) return;
     const rate = options.inputSampleRate() || DEFAULT_INPUT_SAMPLE_RATE;
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i]!;
+      sumSq += v * v;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
     const now = audioCtx.currentTime;
     const speakerBusy = activeSources.size > 0 || now < speakerBusyUntilSec;
     if (speakerBusy) {
-      let sumSq = 0;
-      for (let i = 0; i < samples.length; i++) {
-        const v = samples[i]!;
-        sumSq += v * v;
-      }
-      const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
       bargeInStreak = rms >= BARGE_IN_RMS ? bargeInStreak + 1 : 0;
       if (bargeInStreak < BARGE_IN_FRAMES) {
+        emitMicLevel(0);
         const outLen = Math.max(
           1,
           Math.round((samples.length * rate) / audioCtx.sampleRate),
@@ -249,6 +263,11 @@ export function createVoiceAudio(
     } else {
       bargeInStreak = 0;
     }
+    const normalized = Math.min(
+      1,
+      Math.max(0, (rms - MIC_NOISE_FLOOR) / MIC_LEVEL_RANGE),
+    );
+    emitMicLevel(normalized > 0 ? Math.pow(normalized, 0.72) : 0);
     const pcm = downsampleToInt16(samples, audioCtx.sampleRate, rate);
     options.onPcmFrame(pcm.buffer as ArrayBuffer);
   };
@@ -268,6 +287,8 @@ export function createVoiceAudio(
 
   const destroy = () => {
     closed = true;
+    smoothedMicLevel = 0;
+    options.onMicLevel?.(0);
     stopPlayback();
     if (ambient) {
       ambient.destroy();
@@ -461,6 +482,10 @@ export function createVoiceAudio(
     },
     setMuted(next: boolean) {
       muted = next;
+      if (muted) {
+        smoothedMicLevel = 0;
+        options.onMicLevel?.(0);
+      }
     },
     isActive() {
       return Boolean(stream && audioCtx && !closed);

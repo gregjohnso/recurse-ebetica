@@ -1,7 +1,4 @@
-/* Live Gemini voice comms bar replacing #composer in-place while active. */
-#composer-shell > #composer[hidden] {
-  display: none;
-}
+/* Live Gemini voice comms strip anchored cleanly above #composer so text entry stays open. */
 #voice-bar {
   display: flex;
   align-items: center;
@@ -10,11 +7,11 @@
   box-sizing: border-box;
   width: 100%;
   max-width: 100%;
-  height: 46px;
-  margin: 0;
-  padding: var(--space-3);
+  height: 36px;
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-3);
   border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   corner-shape: var(--corner-shape);
   background: var(--input-bg);
   color: var(--text);
@@ -29,6 +26,14 @@
 #voice-bar[data-state="speaking"] {
   border-color: var(--border-strong);
 }
+.voice-indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+}
 .voice-dot {
   flex: none;
   width: 7px;
@@ -38,6 +43,53 @@
   transition:
     background var(--motion-fast),
     transform var(--motion-fast);
+}
+.voice-meter {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 11px;
+  height: 12px;
+}
+.voice-meter-bar {
+  width: 2px;
+  height: 12px;
+  border-radius: 1px;
+  background: var(--running);
+  transform-origin: center;
+  transition: transform 70ms linear, opacity var(--motion-fast);
+  will-change: transform;
+}
+.voice-meter-bar:nth-child(1) {
+  transform: scaleY(calc(0.24 + var(--voice-level, 0) * 0.56));
+}
+.voice-meter-bar:nth-child(2) {
+  transform: scaleY(calc(0.32 + var(--voice-level, 0) * 0.68));
+}
+.voice-meter-bar:nth-child(3) {
+  transform: scaleY(calc(0.22 + var(--voice-level, 0) * 0.52));
+}
+#voice-bar[data-state="listening"]:not([data-muted="true"]) .voice-dot {
+  display: none;
+}
+#voice-bar[data-state="listening"]:not([data-muted="true"]) .voice-meter {
+  display: inline-flex;
+}
+#voice-bar[data-state="listening"][data-hearing="0"] .voice-meter-bar {
+  opacity: 0.72;
+}
+#voice-bar[data-state="listening"][data-hearing="1"] .voice-meter-bar {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-meter-bar {
+    transition: none;
+    transform: scaleY(0.45);
+  }
+  #voice-bar[data-state="listening"][data-hearing="1"] .voice-meter-bar {
+    transform: scaleY(0.8);
+  }
 }
 #voice-bar[data-state="connecting"] .voice-dot,
 #voice-bar[data-state="tool"] .voice-dot {
