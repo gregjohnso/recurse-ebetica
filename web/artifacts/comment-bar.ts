@@ -39,6 +39,7 @@ import {
   dropComments,
   editPendingComment,
   editingPendingComment,
+  hasSendableSelectionDraft,
   notifyCommentChange,
   orderedComments,
   pendingFor,
@@ -300,7 +301,8 @@ export function renderBar(pane: CommentPane): void {
     total = pendingFor(currentCommentKey(pane)),
     target = commentTarget();
   const editing = editingPendingComment(pane);
-  const ready = !editing && !!composeMessage(pane);
+  const ready =
+    !editing && (!!composeMessage(pane) || hasSendableSelectionDraft(pane));
   const sidebar = pane.querySelector(".image-comment-sidebar");
   if (!total) sidebar?.classList.remove("comments-open");
   const countLabel = total === 1 ? "1 comment" : `${total} comments`;

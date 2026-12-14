@@ -2,6 +2,11 @@
 import { html, render } from "lit";
 import { DRAFT } from "../state.js";
 import { syncPanes } from "../panes.js";
+import {
+  currentCommentKey,
+  pendingFor,
+  type CommentPane,
+} from "../artifacts/index.js";
 import { decodeFileTabKey, registerFileTabSource } from "../panes/index.js";
 import { ATTACHMENT_FILE_ICON } from "../icons.js";
 import type { PaneContext, PaneNavigation } from "../types.js";
@@ -170,14 +175,20 @@ registerFileTabSource("explorer", (key, id) => {
     render: paintTab,
     refresh(element, ctx) {
       // Keep a retained viewer's source, comments and preview mode on reopen,
-      // but refresh when re-opened with a newer version from disk.
+      // holding the reviewed version while comments are staged so their version
+      // stays submittable, and refreshing when idle with a newer disk version.
       const currentVersion = viewerAt(element)?.preview?.version;
       const nextVersion =
         prepared?.cid === ctx.agentId ? prepared.preview?.version : undefined;
+      const commentPane = element as CommentPane;
+      const holdingComments =
+        !!commentPane._rs && pendingFor(currentCommentKey(commentPane)) > 0;
       if (
         showingStatus.has(element) ||
         (prepared?.cid === ctx.agentId && prepared.exists === false) ||
-        (nextVersion !== undefined && nextVersion !== currentVersion)
+        (!holdingComments &&
+          nextVersion !== undefined &&
+          nextVersion !== currentVersion)
       )
         paintTab(element, ctx);
     },

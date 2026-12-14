@@ -247,6 +247,8 @@ popoverInput.addEventListener("input", () => {
   if (popover.classList.contains("composer-box")) positionPopover();
   if (selectionDraft?.edit)
     popoverComment.disabled = !popoverInput.value.trim();
+  else if (selectionDraft)
+    commentPanes.get(selectionDraft.pane)?.renderBar(selectionDraft.pane);
 });
 popoverInput.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && closeSelectionCommentFromKeyboard()) {
@@ -301,6 +303,15 @@ export function stageSelectionForSend(pane: CommentPane): boolean {
 /** Whether this viewer needs to finish an edit before submitting. */
 export function editingPendingComment(pane: CommentPane): boolean {
   return selectionDraft?.pane === pane && !!selectionDraft.edit;
+}
+/** Whether this viewer has a typed unstaged popover draft ready to submit. */
+export function hasSendableSelectionDraft(pane: CommentPane): boolean {
+  return (
+    selectionDraft?.pane === pane &&
+    !selectionDraft.edit &&
+    selectionDraft.key === currentCommentKey(pane) &&
+    !!popoverInput.value.trim()
+  );
 }
 // Never stage a draft whose text/box left the page after a file/version swap.
 const draftDetached = (draft: SelectionDraft): boolean =>
@@ -590,6 +601,7 @@ export function offerBoxComment(
     mark,
   });
   positionPopover();
+  commentPanes.get(pane)?.renderBar(pane);
   popoverInput.focus({ preventScroll: true });
 }
 /** Artifact text comments use the floating editor for their pending entries. */

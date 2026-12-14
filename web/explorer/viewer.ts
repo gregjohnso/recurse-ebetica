@@ -205,11 +205,18 @@ export async function openFile(
 
 async function refreshFile(view: Viewer): Promise<void> {
   if (!view.file || view.previewLoading) return;
+  const path = view.file;
+  if (!closeEditor(view, () => void refreshFile(view))) return;
+  if (
+    view.element._rs &&
+    !discardCurrent(view.element as CommentPane, () => void refreshFile(view))
+  )
+    return;
   const keepPreview = view.formattedPreview;
   view.refreshNonce += 1;
   view.markdownRender?.abort();
-  await loadFile(view, view.file);
-  if (!view.disposed && previewFormat(view.file) && !view.editing) {
+  await loadFile(view, path);
+  if (!view.disposed && previewFormat(path) && !view.editing) {
     view.formattedPreview = keepPreview;
     view.repaint();
   }
@@ -811,7 +818,8 @@ function preview(view: Viewer): TemplateResult {
     ${item?.kind === "text" &&
     !view.editing &&
     !view.formattedLoading &&
-    !showingHtml
+    !showingHtml &&
+    (!canEditSource(view) || (view.formattedPreview && format === "Markdown"))
       ? html`<div class="report-comments"></div>
           <div class="report-bar"></div>`
       : nothing}`;
@@ -844,6 +852,7 @@ function syncComments(view: Viewer): void {
   });
   const pane = view.element as CommentPane;
   if (!id) {
+    renderComments(pane);
     if (commentMount.current === pane) commentMount.current = null;
     return;
   }

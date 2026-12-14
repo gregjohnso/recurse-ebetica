@@ -1,6 +1,21 @@
 // A modal two-button question whose safe answer is the focused default;
 // centred because pane closes and phone Back have no anchor for a popover.
 
+/** Whether an askToConfirm modal is currently open. */
+export function confirmDialogOpen(): boolean {
+  return !!document.querySelector("dialog.confirm-dialog[open]");
+}
+
+/** Close an open askToConfirm modal with its safe `keep` answer. */
+export function closeConfirmDialog(): boolean {
+  const dialog = document.querySelector<HTMLDialogElement>(
+    "dialog.confirm-dialog[open]",
+  );
+  if (!dialog) return false;
+  dialog.close("keep");
+  return true;
+}
+
 /** Resolves true only when the person picks `confirm`; Escape keeps `keep`. */
 export function askToConfirm(options: {
   title: string;

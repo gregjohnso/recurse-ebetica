@@ -3,6 +3,7 @@
 // Auth/generation reload defers while browser-only work cannot survive.
 // Capture dispatch precedes local input handlers; unclaimed keys stay native.
 import { startMainThreadTiming } from "./main-thread-timing.js";
+import { closeConfirmDialog, confirmDialogOpen } from "./confirm-dialog.js";
 import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
 import "./phone-controls.js";
 import * as threadState from "./row-thread-state.js";
@@ -385,6 +386,7 @@ function flashCancelled(): void {
 
 function localLayerOpen(): boolean {
   return (
+    confirmDialogOpen() ||
     isRenaming() ||
     safetyConfirmationOpen() ||
     settingsOpen() ||
@@ -403,6 +405,7 @@ function localLayerOpen(): boolean {
 function closeLocalLayer(): void {
   const activeBefore = document.activeElement;
   let closed =
+    closeConfirmDialog() ||
     closeSafetyConfirmation() ||
     closeDrawingFromKeyboard() ||
     files.closeImageFromKeyboard() ||
