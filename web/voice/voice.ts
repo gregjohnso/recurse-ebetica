@@ -2,6 +2,7 @@
 // and agent switching, wiring audio.ts (full-duplex loopback AEC + ambient
 // hold music) and bar.ts (Studio #voice-bar + #voice-thread).
 
+import { ensureActiveConversation } from "../composer.js";
 import { $ } from "../dom.js";
 import { refreshConv } from "../conversation/index.js";
 import { DRAFT, embedded, state } from "../state.js";
@@ -237,10 +238,12 @@ export function installVoiceComms(): void {
           setPhase(
             "tool",
             msg.detail === "thinking"
-              ? "Thinking…"
+              ? "Thinking"
               : msg.detail === "send_to_agent"
-                ? "Starting background work…"
-                : "Checking agents…",
+                ? "Working"
+                : msg.detail === "read_agent_reply"
+                  ? "Reading workspace"
+                  : "Checking workspaces",
           );
         } else if (s === "error") {
           if (msg.recoverable === true) return;
@@ -257,7 +260,7 @@ export function installVoiceComms(): void {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
         lastUserSpeechAt = 0;
         audio.playChime();
-        setPhase("tool", "Working…");
+        setPhase("tool", "Working");
         bar.setCaption(`Sent to ${agent}: ${msg.message}`);
       } else if (msg.type === "working") {
         const sec =
@@ -268,9 +271,11 @@ export function installVoiceComms(): void {
           typeof msg.activity === "string" && msg.activity
             ? msg.activity
             : null;
-        const act = activity ? ` · ${activity}` : "";
+        const label = activity
+          ? `${activity[0]!.toUpperCase()}${activity.slice(1)}${sec}`
+          : `Working${sec}`;
         if (phase !== "speaking") {
-          setPhase("tool", `Working${act}${sec}`);
+          setPhase("tool", label);
           requestAmbient(
             activity && BUILDING_ACTIVITY_RE.test(activity)
               ? "building"
@@ -290,7 +295,7 @@ export function installVoiceComms(): void {
         clearThinkingHint();
         if (msg.idle === false) {
           bar.markAssistantSpace();
-          if (phase !== "speaking") setPhase("tool", "Thinking…");
+          if (phase !== "speaking") setPhase("tool", "Thinking");
         } else {
           bar.finishStreaming(turnId, refreshVoiceRows);
         }
@@ -313,14 +318,18 @@ export function installVoiceComms(): void {
           thinkingHintTimer = setTimeout(() => {
             thinkingHintTimer = null;
             if (phase === "listening" && !audio.isPlaying()) {
-              setPhase("tool", "Thinking…");
+              setPhase("tool", "Thinking");
             }
           }, VOICE_THINKING_HINT_DELAY_MS);
+          if (!boundCid && state.selectedId === DRAFT) {
+            void ensureActiveConversation().then((created) => {
+              if (created) syncActiveAgent();
+            });
+          }
         } else {
           clearThinkingHint();
         }
-        const cid = boundCid || activeAgentId();
-        if (cid && cid === activeAgentId()) {
+        if (boundCid === activeAgentId()) {
           bar.appendStreaming(msg.role, msg.text, turnId);
         }
         bar.appendCaption(msg.role, msg.text);
@@ -355,6 +364,10 @@ export function installVoiceComms(): void {
     try {
       await audio.start();
       if (userClosing) return;
+      if (state.selectedId === DRAFT) {
+        await ensureActiveConversation();
+        if (userClosing) return;
+      }
     } catch (error) {
       const msg =
         error instanceof Error ? error.message : "Microphone access denied.";

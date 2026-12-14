@@ -412,51 +412,13 @@ export function createVoiceBar(
     }
   };
 
-  const voiceWorkingRow = document.createElement("div");
-  voiceWorkingRow.className = "voice-working-row";
-  voiceWorkingRow.setAttribute("role", "status");
-  voiceWorkingRow.hidden = true;
-  const voiceWorkingSpinner = document.createElement("span");
-  voiceWorkingSpinner.className = "voice-working-spinner";
-  voiceWorkingSpinner.setAttribute("aria-hidden", "true");
-  const voiceWorkingLabel = document.createElement("span");
-  voiceWorkingLabel.className = "voice-working-label";
-  voiceWorkingRow.append(voiceWorkingSpinner, voiceWorkingLabel);
-
-  const syncVoiceThreadVisibility = () => {
-    const hasContent = Boolean(
-      streamingUser || streamingAssistant || !voiceWorkingRow.hidden,
-    );
-    voiceThread.hidden = !hasContent;
-  };
-
-  const updateVoiceWorking = (active: boolean, text: string) => {
-    const statusBar = $<HTMLElement>("#status-bar");
-    const statusBarVisible = Boolean(
-      statusBar && !statusBar.hidden && !statusBar.classList.contains("stale"),
-    );
-    const show = active && !statusBarVisible;
-    voiceWorkingRow.hidden = !show;
-    if (show) {
-      voiceWorkingLabel.textContent = text || "Working…";
-      if (!voiceWorkingRow.isConnected) voiceThread.append(voiceWorkingRow);
-      else if (voiceThread.lastElementChild !== voiceWorkingRow) {
-        voiceThread.append(voiceWorkingRow);
-      }
-    }
-    syncVoiceThreadVisibility();
-    if (show) scrollVoiceIntoView();
-  };
-
   const clearStreaming = () => {
     streamingUser = null;
     streamingAssistant = null;
     assistantNeedsSpace = false;
     activeTurnId = null;
-    const keepWorking = !voiceWorkingRow.hidden;
+    voiceThread.hidden = true;
     voiceThread.replaceChildren();
-    if (keepWorking) voiceThread.append(voiceWorkingRow);
-    syncVoiceThreadVisibility();
   };
 
   const makeStreamingBubble = (
@@ -529,7 +491,7 @@ export function createVoiceBar(
     const resolvedLabel =
       label ||
       (next === "connecting"
-        ? "Connecting voice…"
+        ? "Connecting…"
         : next === "listening"
           ? muted
             ? "Muted"
@@ -537,12 +499,11 @@ export function createVoiceBar(
           : next === "speaking"
             ? "Speaking"
             : next === "tool"
-              ? "Working…"
+              ? "Working"
               : next === "error"
                 ? "Voice disconnected"
                 : "");
     statusEl.textContent = resolvedLabel;
-    updateVoiceWorking(next === "tool", resolvedLabel);
   };
 
   const setMuted = (next: boolean) => {

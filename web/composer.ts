@@ -1274,6 +1274,75 @@ function startDraft(spec: DraftSpec): void {
 export function startNewAgent(backendLabel = "", tags?: string[]): void {
   startDraft({ parent: null, backendLabel, tags });
 }
+
+let draftMaterializeInFlight: Promise<string | null> | null = null;
+
+/**
+ * Return the active conversation id, materializing the on-screen DRAFT agent
+ * into a real conversation first if needed (e.g. when starting voice on a new
+ * agent). Returns null if no agent/draft is active or creation fails.
+ */
+export async function ensureActiveConversation(): Promise<string | null> {
+  if (state.selectedId && state.selectedId !== DRAFT) return state.selectedId;
+  if (state.selectedId !== DRAFT || !state.draft) return null;
+  if (draftMaterializeInFlight) return draftMaterializeInFlight;
+  const draft = state.draft;
+  const run = (async (): Promise<string | null> => {
+    const backend = backendFor(
+      draft.backendLabel
+        ? conversationId(draft.backendLabel, DRAFT)
+        : draft.parent || "",
+    );
+    let level = draft.level;
+    if (
+      level == null &&
+      !draft.model &&
+      draft.parent === null &&
+      draft.tags?.length
+    ) {
+      const settings = await newAgentSettings();
+      level = draft.tags
+        .map((tag) => settings?.defaults?.[tag]?.effort)
+        .find((value) => value !== undefined);
+    }
+    const body = conversationCreationBody({
+      parent: draft.parent
+        ? parseConversationId(draft.parent).cid
+        : draft.parent,
+      model: draft.model,
+      effort: draft.effort,
+      level,
+      tags: draft.tags,
+      muted: draft.muted,
+      attachmentDraft: draft.attachmentDraft
+        ? parseConversationId(draft.attachmentDraft).cid
+        : draft.attachmentDraft,
+    });
+    const cr = await backend.jpost("/api/conversations", body, {
+      availability: "core",
+      timeoutMs: 0,
+    });
+    if (!cr.ok) return null;
+    const convId = conversationId(
+      backend.label,
+      ((await cr.json()) as { id: string }).id,
+    );
+    treeOf(backend).noteCreation(parseConversationId(convId).cid);
+    if (state.selectedId === DRAFT && state.draft === draft) {
+      adoptDraftSkills(convId);
+      selectAgent(convId, true, true);
+    }
+    state.openConvHash = "";
+    poll();
+    return convId;
+  })();
+  draftMaterializeInFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (draftMaterializeInFlight === run) draftMaterializeInFlight = null;
+  }
+}
 const newTop = $<HTMLButtonElement>("#new-top")!;
 newTop.hidden = sharedTrees !== null;
 newTop.onclick = () => startNewAgent();
