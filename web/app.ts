@@ -818,6 +818,13 @@ document.addEventListener(
         relaySideKey(event);
       return;
     }
+    // Invariant: A top-most confirmation modal always owns Escape before any
+    // popover or viewer underneath it.
+    if (event.key === "Escape" && closeConfirmDialog()) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     // Invariant: The drawing editor owns its keys; idle Escape still closes.
     if (drawingEditorOwnsKey(event)) return;
     if (
