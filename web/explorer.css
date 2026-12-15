@@ -171,6 +171,7 @@
 .explorer-filebar {
   position: sticky;
   top: 0;
+  z-index: var(--z-chrome);
   display: flex;
   align-items: center;
   gap: var(--space-2);
