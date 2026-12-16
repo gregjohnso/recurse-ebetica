@@ -78,4 +78,100 @@ describe("terminal websocket route", () => {
       await running.close();
     }
   });
+
+  test("isolated tmuxSocket keeps shell state alive across server restarts and leaves $TMUX unset", async () => {
+    const tmuxBin = Bun.which("tmux");
+    if (!tmuxBin) return;
+    const sock = `recurse-test-${process.pid}-${Date.now()}`;
+    const startInstance = () => {
+      const router = new Router();
+      const terminal = registerTerminalRoutes(router, {
+        cwd: async () => tmpdir(),
+        tmuxSocket: sock,
+      });
+      const running = startServer({
+        websocket: terminal.websocket,
+        logger: { log() {} } as never,
+        handler: async (ex) => {
+          ex.state.auth_method = "local";
+          return router.dispatch(ex);
+        },
+      });
+      return { terminal, running };
+    };
+    const sendAndWait = (port: number, cmd: string, marker: string) =>
+      new Promise<string>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${port}/api/terminal/ws`);
+        const chunks: string[] = [];
+        const timer = setTimeout(() => {
+          ws.close();
+          reject(
+            new Error(
+              `timeout waiting for ${marker}; got: ${chunks.join("").slice(-300)}`,
+            ),
+          );
+        }, 10_000);
+        ws.addEventListener("open", () => {
+          ws.send(JSON.stringify({ type: "resize", cols: 100, rows: 30 }));
+          setTimeout(() => {
+            ws.send(JSON.stringify({ type: "input", data: `${cmd}\r` }));
+          }, 250);
+        });
+        ws.addEventListener("message", (event) => {
+          const msg = JSON.parse(String(event.data));
+          if (msg.type === "output") {
+            chunks.push(msg.data);
+            const joined = chunks.join("");
+            if (joined.includes(marker)) {
+              clearTimeout(timer);
+              ws.close();
+              resolve(joined);
+            }
+          }
+        });
+        ws.addEventListener("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+
+    let first: ReturnType<typeof startInstance> | null = null;
+    let second: ReturnType<typeof startInstance> | null = null;
+    try {
+      // Boot #1: set an env var in the shell, then shut the server down.
+      first = startInstance();
+      await sendAndWait(
+        first.running.port,
+        "export RECURSE_PERSIST_OK=SURVIVED_RESTART && echo SET_DONE_1",
+        "SET_DONE_1",
+      );
+      await first.terminal.close();
+      await first.running.close();
+      first = null;
+
+      // Boot #2: fresh server instance attaches to the surviving tmux session
+      // and observes the same env var + empty $TMUX (so nested tmux works).
+      second = startInstance();
+      const out = await sendAndWait(
+        second.running.port,
+        'echo "VAR=$RECURSE_PERSIST_OK INNER_TMUX=[$TMUX]"',
+        "VAR=SURVIVED_RESTART INNER_TMUX=[]",
+      );
+      expect(out).toContain("VAR=SURVIVED_RESTART INNER_TMUX=[]");
+    } finally {
+      if (first) {
+        await first.terminal.close();
+        await first.running.close();
+      }
+      if (second) {
+        await second.terminal.close();
+        await second.running.close();
+      }
+      await Bun.spawn([tmuxBin, "-L", sock, "kill-server"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }).exited.catch(() => {});
+    }
+  });
 });

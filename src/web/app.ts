@@ -676,6 +676,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
   const terminal = registerTerminalRoutes(router, {
     cwd: filesDeps.imageCwd,
     signal: instance.shutdownController.signal,
+    tmuxSocket: "recurse-web",
   });
   const voice = registerVoiceRoutes(router, {
     providers: [

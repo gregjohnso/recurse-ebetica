@@ -8,6 +8,7 @@ import { agentMarked, isOperator } from "./request_auth";
 import { HttpError, type Router } from "./router";
 
 const SCROLLBACK_LIMIT_BYTES = 128 * 1024;
+const TMUX_SESSION = "main";
 const DEFAULT_COLS = 100;
 const DEFAULT_ROWS = 30;
 const MIN_COLS = 20;
@@ -23,6 +24,13 @@ export interface TerminalSocketData {
 interface TerminalRoutesDeps {
   cwd(cid: string): Promise<string | null>;
   signal?: AbortSignal;
+  /**
+   * Optional isolated tmux socket name (e.g. `"recurse-web"`). When set and
+   * `tmux` is available, backs the terminal with a transparent, status-less,
+   * prefix-less tmux session so the shell survives Recurse server restarts
+   * without conflicting with the operator's own tmux sessions.
+   */
+  tmuxSocket?: string | null;
 }
 
 type ClientMessage =
@@ -76,8 +84,12 @@ export function registerTerminalRoutes(
 } {
   const clients = new Set<ServerWebSocket<unknown>>();
   const decoder = new TextDecoder();
+  const tmuxBin = deps.tmuxSocket ? Bun.which("tmux") : null;
+  const tmuxSocket = tmuxBin && deps.tmuxSocket ? deps.tmuxSocket : null;
   let proc: Bun.Subprocess | null = null;
   let term: Bun.Terminal | null = null;
+  let starting: Promise<void> | null = null;
+  const pendingInput: string[] = [];
   let currentCwd = homedir();
   let lastCols = DEFAULT_COLS;
   let lastRows = DEFAULT_ROWS;
@@ -134,7 +146,35 @@ export function registerTerminalRoutes(
     }
   };
 
-  const startProc = (cwd: string) => {
+  const runTmux = async (
+    args: string[],
+    env: Record<string, string>,
+  ): Promise<number> => {
+    if (!tmuxBin || !tmuxSocket) return 1;
+    const child = Bun.spawn([tmuxBin, "-L", tmuxSocket, ...args], {
+      cwd: currentCwd,
+      env,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    return child.exited.catch(() => 1);
+  };
+
+  const buildShellEnv = (): Record<string, string> => {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (v !== undefined) env[k] = v;
+    }
+    delete env.TMUX;
+    delete env.TMUX_PANE;
+    env.TERM = "xterm-256color";
+    env.COLORTERM = "truecolor";
+    env.CLICOLOR = "1";
+    return env;
+  };
+
+  const startProc = async (cwd: string, fresh = false): Promise<void> => {
     if (closed) return;
     stopProc();
     history.length = 0;
@@ -142,15 +182,106 @@ export function registerTerminalRoutes(
     currentCwd = existingDir(cwd);
     exitCode = null;
     const shell = process.env.SHELL || "/bin/bash";
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) {
-      if (v !== undefined) env[k] = v;
-    }
-    env.TERM = "xterm-256color";
-    env.COLORTERM = "truecolor";
-    env.CLICOLOR = "1";
+    const env = buildShellEnv();
 
-    const spawned = Bun.spawn([shell, "-l"], {
+    let cmd: string[] = [shell, "-l"];
+    if (tmuxBin && tmuxSocket) {
+      if (fresh) {
+        await runTmux(["kill-session", "-t", TMUX_SESSION], env);
+      }
+      if (closed) return;
+      const hasSession =
+        (await runTmux(["has-session", "-t", TMUX_SESSION], env)) === 0;
+      if (closed) return;
+      if (!hasSession) {
+        const created =
+          (await runTmux(
+            [
+              "-f",
+              "/dev/null",
+              "new-session",
+              "-d",
+              "-s",
+              TMUX_SESSION,
+              "-x",
+              String(lastCols),
+              "-y",
+              String(lastRows),
+              "-c",
+              currentCwd,
+              "--",
+              "env",
+              "-u",
+              "TMUX",
+              "-u",
+              "TMUX_PANE",
+              shell,
+              "-l",
+              ";",
+              "set-option",
+              "-g",
+              "status",
+              "off",
+              ";",
+              "set-option",
+              "-g",
+              "prefix",
+              "None",
+              ";",
+              "set-option",
+              "-g",
+              "prefix2",
+              "None",
+              ";",
+              "set-option",
+              "-g",
+              "mouse",
+              "off",
+              ";",
+              "set-option",
+              "-g",
+              "history-limit",
+              "50000",
+              ";",
+              "set-option",
+              "-g",
+              "default-terminal",
+              "xterm-256color",
+              ";",
+              "set-option",
+              "-ga",
+              "terminal-overrides",
+              ",xterm-256color:Tc",
+            ],
+            env,
+          )) === 0;
+        if (closed) return;
+        if (created) {
+          cmd = [
+            tmuxBin,
+            "-L",
+            tmuxSocket,
+            "attach-session",
+            "-d",
+            "-t",
+            TMUX_SESSION,
+          ];
+        }
+      } else {
+        cmd = [
+          tmuxBin,
+          "-L",
+          tmuxSocket,
+          "attach-session",
+          "-d",
+          "-t",
+          TMUX_SESSION,
+        ];
+      }
+    }
+
+    if (closed) return;
+    const spawned = Bun.spawn(cmd, {
       cwd: currentCwd,
       env,
       terminal: {
@@ -166,6 +297,13 @@ export function registerTerminalRoutes(
     });
     proc = spawned;
     term = spawned.terminal ?? null;
+    if (term && pendingInput.length) {
+      for (const chunk of pendingInput.splice(0)) {
+        try {
+          term.write(chunk);
+        } catch {}
+      }
+    }
     broadcast(metaPayload());
     void spawned.exited.then((code) => {
       if (proc !== spawned) return;
@@ -177,8 +315,14 @@ export function registerTerminalRoutes(
     });
   };
 
-  const ensureRunning = (cwd: string) => {
-    if (!proc) startProc(cwd);
+  const ensureRunning = (cwd: string): Promise<void> => {
+    if (proc) return Promise.resolve();
+    if (!starting) {
+      starting = startProc(cwd, false).finally(() => {
+        starting = null;
+      });
+    }
+    return starting;
   };
 
   router.get("/api/terminal/ws", async (ex) => {
@@ -220,13 +364,24 @@ export function registerTerminalRoutes(
         return;
       }
       clients.add(ws);
-      ensureRunning(data.initialCwd || homedir());
-      try {
-        ws.send(JSON.stringify(metaPayload()));
-        if (history.length)
-          ws.send(JSON.stringify({ type: "output", data: history.join("") }));
-      } catch {
-        clients.delete(ws);
+      const alreadyRunning = proc !== null;
+      if (alreadyRunning) {
+        try {
+          ws.send(JSON.stringify(metaPayload()));
+          if (history.length)
+            ws.send(JSON.stringify({ type: "output", data: history.join("") }));
+        } catch {
+          clients.delete(ws);
+        }
+      } else {
+        void ensureRunning(data.initialCwd || homedir()).then(() => {
+          if (closed || !clients.has(ws)) return;
+          try {
+            ws.send(JSON.stringify(metaPayload()));
+          } catch {
+            clients.delete(ws);
+          }
+        });
       }
     },
     message(_ws, raw) {
@@ -240,7 +395,10 @@ export function registerTerminalRoutes(
       }
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "input" && typeof msg.data === "string") {
-        if (!term) return;
+        if (!term) {
+          if (starting && pendingInput.length < 64) pendingInput.push(msg.data);
+          return;
+        }
         try {
           term.write(msg.data);
         } catch {}
@@ -253,7 +411,11 @@ export function registerTerminalRoutes(
           } catch {}
         }
       } else if (msg.type === "restart") {
-        startProc(typeof msg.cwd === "string" ? msg.cwd : currentCwd);
+        const nextCwd = typeof msg.cwd === "string" ? msg.cwd : currentCwd;
+        const job = startProc(nextCwd, true).finally(() => {
+          if (starting === job) starting = null;
+        });
+        starting = job;
       }
     },
     close(ws) {
