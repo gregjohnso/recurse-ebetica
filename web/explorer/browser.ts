@@ -3,7 +3,7 @@ import { html, nothing, type TemplateResult } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { paneItem } from "../panes/index.js";
-import { comments } from "../artifacts/index.js";
+import { DRAFT } from "../state.js";
 import { DISCLOSURE_ICON, REFRESH_ICON } from "../icons.js";
 import type { PaneCacheDef, PaneContext, PaneNavigation } from "../types.js";
 import type {
@@ -576,9 +576,7 @@ function stopBrowser(view: Browser): void {
 export const browserCache: PaneCacheDef = {
   ...viewerCache,
   key({ agentId }) {
-    for (const [key, notes] of comments)
-      if (key.startsWith(`${agentId}\nexplorer:`) && notes.size) return agentId;
-    return null;
+    return agentId && agentId !== DRAFT ? agentId : null;
   },
 };
 
@@ -713,6 +711,13 @@ export function refreshBrowser(
   if (!view || view.cid !== cid || view.viewer.disposed) return;
   const latest = knownRoots.get(cid) || node?.cwd || "";
   if (latest && view.root && latest !== view.root) reloadForRoot(view, latest);
+  else if (!folder(view, "").loaded && !folder(view, "").loading)
+    void loadFolder(view, folder(view, ""));
+  if (pendingReveal?.cid === cid) {
+    const target = pendingReveal.path;
+    pendingReveal = null;
+    void revealFolder(view, target);
+  }
 }
 
 export function leaveBrowser(element: HTMLElement): void {
