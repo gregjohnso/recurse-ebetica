@@ -327,10 +327,21 @@ width: min(300px, calc(100vw - 16px)); }
 .attach-chip .preview:focus-visible { outline: 2px solid var(--accent);
   outline-offset: 2px; }
 .attach-chip.file { width: auto; max-width: 200px; display: flex; align-items: center;
-  padding: 0 var(--space-6) 0 var(--space-4); color: var(--text); }
+  gap: var(--space-2); padding: 0 var(--space-6) 0 var(--space-4); color: var(--text); }
 .attach-chip.file .name { font-size: 0.71875rem; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
-.attach-chip.uploading { opacity: .55; }
+.attach-chip.uploading { opacity: .82; }
+.attach-chip.uploading > img { opacity: .65; }
+.attach-chip .attach-spinner { flex: none; box-sizing: border-box; width: 12px; height: 12px;
+  border-radius: 50%; border: 1.5px solid var(--accent); border-top-color: transparent;
+  animation: state-spin 1.14s linear infinite; will-change: transform; }
+.attach-chip:not(.file) .attach-spinner { position: absolute; left: 50%; top: 50%;
+  width: 22px; height: 22px; margin: -11px 0 0 -11px; padding: 3px;
+  background: color-mix(in srgb, var(--shadow) 60%, transparent);
+  border: 2px solid var(--on-media); border-top-color: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  .attach-chip .attach-spinner { animation: none; }
+}
 .attach-chip.failed { border-color: var(--danger); }
 .attach-chip .retry { position: absolute; left: 4px; bottom: 4px; border: 0;
   border-radius: 6px; padding: var(--space-1) var(--space-2); background: color-mix(in srgb, var(--shadow) 72%, transparent); color: var(--on-media);

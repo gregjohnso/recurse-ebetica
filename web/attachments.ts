@@ -222,6 +222,15 @@ function renderAttachments(): void {
       name.textContent = entry.filename || "file";
       chip.appendChild(name);
     }
+    if (entry.status === "uploading") {
+      chip.setAttribute("aria-busy", "true");
+      chip.title = "Uploading…";
+      const spinner = document.createElement("span");
+      spinner.className = "attach-spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      if (entry.isImage) chip.appendChild(spinner);
+      else chip.prepend(spinner);
+    }
     if (entry.status === "failed") {
       const retry = document.createElement("button");
       retry.type = "button";
