@@ -1002,13 +1002,13 @@ test("an upload body past the cap is refused 413 before parsing", async () => {
       method: "POST",
       path: "/api/attachments",
       headers: [["Content-Type", "multipart/form-data; boundary=b"]],
-      body: { text: "x", repeat: 26 * 1024 * 1024 + 1 },
+      body: { text: "x", repeat: 101 * 1024 * 1024 + 1 },
     }),
   );
   const got = normalise(raw, "POST");
   expect([got.status, got.body]).toEqual([
     413,
-    { json: { detail: "file too large (max 25 MB)" } },
+    { json: { detail: "file too large (max 100 MB)" } },
   ]);
 });
 

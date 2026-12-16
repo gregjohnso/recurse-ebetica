@@ -16,8 +16,8 @@ import { HttpError, type Handler } from "./web/router";
 
 import "./observability";
 
-export const DEFAULT_MAX_ENCODED_BYTES = 32 * 1024 * 1024;
-const DEFAULT_MAX_DECODED_BYTES = 32 * 1024 * 1024;
+export const DEFAULT_MAX_ENCODED_BYTES = 104 * 1024 * 1024;
+const DEFAULT_MAX_DECODED_BYTES = 104 * 1024 * 1024;
 const DEFAULT_PROBE_BYTES = 1024 * 1024;
 const DEFAULT_MIN_SIZE = 1024;
 const DEFAULT_MIN_SAVINGS = 256;
