@@ -64,6 +64,7 @@ const cachedPaneScroll = new WeakMap<
   HTMLElement,
   { outer: number; inner: number }
 >();
+const livePaneScroll = new WeakMap<HTMLElement, number>();
 let mobileActive: string | null = null;
 let railHash = "";
 let fullId: string | null = null;
@@ -500,7 +501,9 @@ function forgetPaneState(id: string): void {
     ".image-zoom-viewport, .explorer-editor",
   );
   cachedPaneScroll.set(body, {
-    outer: isMobile() ? (body.parentElement?.scrollTop ?? 0) : body.scrollTop,
+    outer: isMobile()
+      ? (body.parentElement?.scrollTop ?? 0)
+      : body.scrollTop || livePaneScroll.get(body) || 0,
     inner: innerScroller?.scrollTop ?? 0,
   });
   const context = buildCtxFor(agentId);
@@ -987,6 +990,13 @@ function ensureColumn(
   if (!cached) {
     body.className = "pane-body";
     body.tabIndex = -1;
+    body.addEventListener(
+      "scroll",
+      () => {
+        if (body.isConnected) livePaneScroll.set(body, body.scrollTop);
+      },
+      { passive: true },
+    );
   }
   body.dataset.pane = id;
   col.append(retainPanePowerbar(body, head));
@@ -1099,13 +1109,18 @@ function layout(explicitPane?: string): void {
   for (const body of bodies.values()) {
     const saved = cachedPaneScroll.get(body);
     if (saved === undefined) continue;
-    (mobile ? body.parentElement! : body).scrollTop = saved.outer;
-    if (saved.inner) {
-      const innerScroller = body.querySelector<HTMLElement>(
-        ".image-zoom-viewport, .explorer-editor",
-      );
-      if (innerScroller) innerScroller.scrollTop = saved.inner;
-    }
+    const applyScroll = () => {
+      const target = mobile ? body.parentElement : body;
+      if (target && saved.outer) target.scrollTop = saved.outer;
+      if (saved.inner) {
+        const innerScroller = body.querySelector<HTMLElement>(
+          ".image-zoom-viewport, .explorer-editor",
+        );
+        if (innerScroller) innerScroller.scrollTop = saved.inner;
+      }
+    };
+    applyScroll();
+    requestAnimationFrame(applyScroll);
     cachedPaneScroll.delete(body);
   }
 }
