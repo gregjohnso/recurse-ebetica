@@ -184,24 +184,27 @@ sidebarOpenGrip.id = "sidebar-open-grip";
 sidebarOpenGrip.title = "Drag right to open agent list · double-click to open";
 draggable(
   sidebarOpenGrip,
-  () => {
-    const prevStored = localStorage.getItem(SIDEBAR_KEY);
-    const prevInline = sidebarEl.style.width;
-    sidebarEl.classList.remove("sidebar-snapping", "desktop-hidden");
-    sidebarEl.classList.add("sidebar-dragging", "collapsing");
-    sidebarEl.style.width = "0px";
-    return { prevStored, prevInline, raw: 0, moved: false };
-  },
+  () => ({
+    prevStored: localStorage.getItem(SIDEBAR_KEY),
+    prevInline: sidebarEl.style.width,
+    raw: 0,
+    moved: false,
+  }),
   (e, ctx) => {
-    ctx.moved = true;
+    if (!ctx.moved) {
+      ctx.moved = true;
+      sidebarEl.classList.remove("sidebar-snapping", "desktop-hidden");
+      sidebarEl.classList.add("sidebar-dragging", "collapsing");
+    }
     const raw = Math.max(0, Math.min(maxSidebar(), e.clientX));
     ctx.raw = raw;
     sidebarEl.classList.toggle("collapsing", raw < SIDEBAR_COLLAPSE_THRESHOLD);
     sidebarEl.style.width = Math.round(raw) + "px";
   },
   (_e, ctx) => {
+    if (!ctx.moved) return;
     sidebarEl.classList.remove("sidebar-dragging", "collapsing");
-    if (!ctx.moved || ctx.raw < SIDEBAR_COLLAPSE_THRESHOLD) {
+    if (ctx.raw < SIDEBAR_COLLAPSE_THRESHOLD) {
       snapSidebarWidth(0, () => {
         sidebarEl.style.width = ctx.prevInline;
         if (ctx.prevStored === null) localStorage.removeItem(SIDEBAR_KEY);
