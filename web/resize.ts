@@ -18,6 +18,7 @@ function readWidth(key: string): number | null {
 
 // Leave the chat column at least this wide when clamping either region.
 const CHAT_MIN = 420;
+const SIDEBAR_COLLAPSE_THRESHOLD = 120;
 
 function clampSidebar(w: number): number {
   return Math.round(
@@ -65,6 +66,7 @@ function draggable<C>(
   grip: HTMLElement,
   onStart: (e: PointerEvent) => C,
   onMove: (e: PointerEvent, ctx: C) => void,
+  onEnd?: (e: PointerEvent, ctx: C) => void,
 ): void {
   grip.addEventListener("pointerdown", (e: PointerEvent) => {
     if (isMobile() || e.button !== 0) return;
@@ -73,26 +75,51 @@ function draggable<C>(
     grip.setPointerCapture(e.pointerId);
     document.body.classList.add("resizing");
     const move = (ev: PointerEvent) => onMove(ev, ctx);
-    const up = () => {
-      grip.releasePointerCapture(e.pointerId);
+    const up = (ev: PointerEvent) => {
+      grip.releasePointerCapture(ev.pointerId);
       grip.removeEventListener("pointermove", move);
       grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
       document.body.classList.remove("resizing");
+      onEnd?.(ev, ctx);
     };
     grip.addEventListener("pointermove", move);
     grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
   });
 }
 
 // ---- wire up the two grips ------------------------------------------------
 const sidebarGrip = makeGrip("sb", sidebarEl);
+sidebarGrip.title = "Drag to resize or collapse · double-click to reset";
 draggable(
   sidebarGrip,
-  () => ({ left: sidebarEl.getBoundingClientRect().left }),
+  () => ({
+    left: sidebarEl.getBoundingClientRect().left,
+    collapsing: false,
+  }),
   (e, ctx) => {
-    const w = clampSidebar(e.clientX - ctx.left);
+    const raw = e.clientX - ctx.left;
+    if (raw < SIDEBAR_COLLAPSE_THRESHOLD) {
+      ctx.collapsing = true;
+      sidebarEl.classList.add("collapsing");
+      return;
+    }
+    ctx.collapsing = false;
+    sidebarEl.classList.remove("collapsing");
+    const w = clampSidebar(raw);
     sidebarEl.style.width = w + "px";
     localStorage.setItem(SIDEBAR_KEY, String(w));
+  },
+  (_e, ctx) => {
+    sidebarEl.classList.remove("collapsing");
+    if (ctx.collapsing) {
+      window.dispatchEvent(
+        new CustomEvent("recurse:sidebar-set-hidden", {
+          detail: { hidden: true },
+        }),
+      );
+    }
   },
 );
 sidebarGrip.addEventListener("dblclick", () => {

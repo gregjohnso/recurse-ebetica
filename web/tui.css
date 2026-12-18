@@ -237,6 +237,7 @@ html[data-tui] #settings-btn .settings-label {
   display: none;
 }
 html[data-tui] #new-side,
+html[data-tui] #sidebar-collapse-btn,
 html[data-tui] #settings-btn {
   width: 28px;
   height: 28px;
@@ -248,6 +249,7 @@ html[data-tui] #settings-btn {
   color: var(--muted);
 }
 html[data-tui] #new-side:hover,
+html[data-tui] #sidebar-collapse-btn:hover,
 html[data-tui] #settings-btn:hover {
   background: var(--panel);
   color: var(--accent);
