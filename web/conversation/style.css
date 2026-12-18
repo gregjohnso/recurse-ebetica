@@ -29,11 +29,6 @@
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @media (min-width: 701px) and (pointer: fine) {
   #topbar { height: 30px; }
-  #menu-btn { width: 28px; height: 28px; min-width: 0; min-height: 0; padding: 0;
-    margin-left: calc(-1 * var(--space-2)); border-radius: var(--radius-md);
-    corner-shape: var(--corner-shape); color: var(--muted); }
-  #menu-btn svg { width: 16px; height: 16px; }
-  @media (hover: hover) { #menu-btn:hover { background: var(--row-hover); color: var(--text); } }
   #up-top { width: 28px; height: 28px; }
   #conv-title { min-height: 28px; line-height: 28px; }
 }

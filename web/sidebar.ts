@@ -1421,7 +1421,6 @@ const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
 const collapseBtn = $<HTMLButtonElement>("#sidebar-collapse-btn");
 const expandBtn = $<HTMLButtonElement>("#sidebar-expand-btn");
-let menuBtnVisible = true;
 
 function syncSidebarToggleChrome(): void {
   const hidden = sidebar.classList.contains("desktop-hidden");
@@ -1429,7 +1428,6 @@ function syncSidebarToggleChrome(): void {
   menuBtn.setAttribute("aria-expanded", expanded);
   collapseBtn?.setAttribute("aria-expanded", expanded);
   expandBtn?.setAttribute("aria-expanded", expanded);
-  expandBtn?.classList.toggle("visible", hidden && !menuBtnVisible);
 }
 
 function setDesktopSidebarHidden(hidden: boolean): void {
@@ -1456,17 +1454,6 @@ if (!embedded) {
   } catch {}
 }
 syncSidebarToggleChrome();
-
-if (typeof IntersectionObserver !== "undefined" && expandBtn) {
-  const observer = new IntersectionObserver(
-    (entries) => {
-      menuBtnVisible = entries.some((entry) => entry.isIntersecting);
-      syncSidebarToggleChrome();
-    },
-    { threshold: 0.01 },
-  );
-  observer.observe(menuBtn);
-}
 
 addEventListener("recurse:sidebar-set-hidden", (event) => {
   const detail = (event as CustomEvent<{ hidden?: boolean }>).detail;

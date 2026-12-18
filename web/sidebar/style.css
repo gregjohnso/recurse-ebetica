@@ -295,7 +295,7 @@
     background: var(--row-hover); color: var(--text); }
 }
 @media (min-width: 701px) {
-  html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn.visible {
+  html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn {
     flex: none; align-self: flex-start;
     margin: var(--content-inset) 0 0 var(--content-inset);
     box-sizing: border-box; width: 34px; height: 34px; padding: 0;
@@ -304,11 +304,11 @@
     background: none; color: var(--muted); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn.visible:focus-visible {
+  html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; color: var(--text);
   }
   @media (hover: hover) {
-    html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn.visible:hover {
+    html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn:hover {
       background: var(--row-hover); color: var(--text);
     }
   }
