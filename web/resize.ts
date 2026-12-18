@@ -96,6 +96,8 @@ draggable(
   sidebarGrip,
   () => ({
     left: sidebarEl.getBoundingClientRect().left,
+    prevStored: localStorage.getItem(SIDEBAR_KEY),
+    prevInline: sidebarEl.style.width,
     collapsing: false,
   }),
   (e, ctx) => {
@@ -114,6 +116,9 @@ draggable(
   (_e, ctx) => {
     sidebarEl.classList.remove("collapsing");
     if (ctx.collapsing) {
+      sidebarEl.style.width = ctx.prevInline;
+      if (ctx.prevStored === null) localStorage.removeItem(SIDEBAR_KEY);
+      else localStorage.setItem(SIDEBAR_KEY, ctx.prevStored);
       window.dispatchEvent(
         new CustomEvent("recurse:sidebar-set-hidden", {
           detail: { hidden: true },

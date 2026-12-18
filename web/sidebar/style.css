@@ -295,13 +295,12 @@
 }
 @media (min-width: 701px) {
   html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn.visible {
-    position: fixed; top: var(--content-inset); left: var(--content-inset);
-    z-index: calc(var(--z-chrome) + 2);
-    box-sizing: border-box; width: 32px; height: 32px; padding: 0;
-    border: 1px solid var(--border); border-radius: var(--radius-md);
+    flex: none; align-self: flex-start;
+    margin: var(--content-inset) 0 0 var(--content-inset);
+    box-sizing: border-box; width: 34px; height: 34px; padding: 0;
+    border: 1px solid transparent; border-radius: var(--icon-radius, var(--radius-lg));
     corner-shape: var(--corner-shape);
-    background: var(--panel); color: var(--muted); cursor: pointer;
-    box-shadow: var(--menu-shadow);
+    background: none; color: var(--muted); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
   html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn.visible:focus-visible {
@@ -309,7 +308,7 @@
   }
   @media (hover: hover) {
     html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-expand-btn.visible:hover {
-      background: var(--panel-2); color: var(--text);
+      background: var(--row-hover); color: var(--text);
     }
   }
 }
