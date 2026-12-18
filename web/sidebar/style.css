@@ -304,9 +304,7 @@
     width: calc(var(--content-inset) + 4px);
     height: auto; z-index: calc(var(--z-chrome) + 2);
   }
-  html:not([data-embed]) body:has(#sidebar.desktop-hidden) #sidebar-open-grip::after {
-    display: block; left: calc(var(--content-inset) - 1px); width: 2px;
-  }
+  #sidebar-open-grip::after { display: none; }
 }
 #agent-list-foot .settings-label { display: none; }
 @media (max-width: 700px) {
