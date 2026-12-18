@@ -7,6 +7,7 @@ import { requestUiStatus } from "../ui-events.js";
 import type { ExplorerPreview } from "../../src/web/explorer_io.js";
 import {
   browserCache,
+  browserViewState,
   leaveBrowser,
   navigateBrowser,
   refreshBrowser,
@@ -25,6 +26,7 @@ registerPane({
   available: (ctx) => ctx.agentId !== DRAFT && !!ctx.node,
   navigate: navigateBrowser,
   cache: browserCache,
+  viewState: browserViewState,
   leave: leaveBrowser,
   guardClose(element, preserveComments, retry) {
     return guardViewerClose(element, preserveComments, retry, () =>

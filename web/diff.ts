@@ -33,7 +33,9 @@ import {
   acknowledgeComments,
   baseName,
   buildFileRows,
+  captureOpenFiles,
   changesFilter,
+  clearCommentEditors,
   clearPatches,
   collapseAllViews,
   commentMap,
@@ -96,6 +98,85 @@ interface DiffEl extends HTMLElement {
 }
 
 ensureStylesheet("diff-pane-css", "diff.css");
+
+interface ChangesPaneViewState {
+  openFiles: Record<string, boolean>;
+  filter: string;
+  scrollTop: number;
+  prUrl: string | null;
+  prExpanded: boolean;
+}
+
+const MAX_SAVED_OPEN_FILES = 60;
+const restoredStates = new Map<string, ChangesPaneViewState>();
+const liveListScroll = new WeakMap<HTMLElement, number>();
+const observedListScroll = new WeakSet<HTMLElement>();
+
+function defaultChangesViewState(): ChangesPaneViewState {
+  return {
+    openFiles: {},
+    filter: "",
+    scrollTop: 0,
+    prUrl: null,
+    prExpanded: false,
+  };
+}
+
+function parseChangesViewState(value: unknown): ChangesPaneViewState {
+  const rec =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const openFiles: Record<string, boolean> = {};
+  if (rec.openFiles && typeof rec.openFiles === "object") {
+    let count = 0;
+    for (const [k, v] of Object.entries(
+      rec.openFiles as Record<string, unknown>,
+    )) {
+      if (count >= MAX_SAVED_OPEN_FILES) break;
+      if (typeof k === "string" && k.length <= 240 && typeof v === "boolean") {
+        openFiles[k] = v;
+        count++;
+      }
+    }
+  }
+  const filter = typeof rec.filter === "string" ? rec.filter.slice(0, 128) : "";
+  const scrollTop =
+    typeof rec.scrollTop === "number" &&
+    Number.isFinite(rec.scrollTop) &&
+    rec.scrollTop > 0
+      ? Math.round(rec.scrollTop)
+      : 0;
+  const prUrl =
+    typeof rec.prUrl === "string" && rec.prUrl.length <= 512 ? rec.prUrl : null;
+  const prExpanded = rec.prExpanded === true;
+  return { openFiles, filter, scrollTop, prUrl, prExpanded };
+}
+
+function savedOpenOverride(agentId: string, path: string): boolean | undefined {
+  const owner = ownerOf(agentId);
+  const st = restoredStates.get(owner);
+  if (!st) return undefined;
+  const key = isLocal(agentId) ? `${LOCAL}:${path}` : path;
+  return Object.prototype.hasOwnProperty.call(st.openFiles, key)
+    ? st.openFiles[key]
+    : undefined;
+}
+
+function recordOpenOverride(
+  agentId: string,
+  path: string,
+  open: boolean,
+): void {
+  const owner = ownerOf(agentId);
+  let st = restoredStates.get(owner);
+  if (!st) {
+    st = defaultChangesViewState();
+    restoredStates.set(owner, st);
+  }
+  const key = isLocal(agentId) ? `${LOCAL}:${path}` : path;
+  st.openFiles[key] = open;
+}
 
 // Mutation-invalidated per-agent summaries; ordinary polls reuse cache.
 const cache = new Map<string, CacheEntry>();
@@ -335,6 +416,18 @@ export function openPullRequestFinder(): void {
 // never while a base is being applied.
 function followNewestPr(id: string): void {
   const e = entry(id);
+  const restored = restoredStates.get(id);
+  if (restored?.prUrl && !e.chosen) {
+    const matched = e.prs.find((pr) => pr.url === restored.prUrl) ?? null;
+    if (matched) {
+      e.chosen = true;
+      if (matched.url !== e.selectedPr?.url && !reviewing(id)) {
+        switchDiffTarget(id, matched, true, true);
+        e.prExpanded = restored.prExpanded;
+      }
+      return;
+    }
+  }
   const newest = e.prs.reduce<CurrentPr | null>(
     (a, pr) => (!a || (pr.detected_at ?? 0) > (a.detected_at ?? 0) ? pr : a),
     null,
@@ -565,17 +658,21 @@ function fileRowTemplate(
   version: string | null,
   openByDefault: boolean,
 ): TemplateResult {
+  const openInitial =
+    savedOpenOverride(agentId, file.path) ?? (expandAll() || openByDefault);
   const v = fileViewFor(agentId, file, {
     owner: ownerOf(agentId),
     query: fileQuery(agentId),
     target,
     version,
-    openByDefault,
+    openByDefault: openInitial,
     onChange: repaintShell,
   });
   const m = fileMark(agentId, file, version);
   const toggle = () => {
-    v.setOpen(!v.open);
+    const next = !v.open;
+    v.setOpen(next);
+    recordOpenOverride(agentId, file.path, next);
     repaintShell();
   };
   const counts =
@@ -615,7 +712,7 @@ function submitBarTemplate(agentId: string): TemplateResult {
 
   const drop = () => {
     comments.delete(agentId);
-    dropViews(agentId);
+    clearCommentEditors(agentId);
     submitFailed = false;
     repaintShell();
   };
@@ -651,7 +748,7 @@ function submitBarTemplate(agentId: string): TemplateResult {
       if (live) acknowledgeComments(live, submitted);
       if (!live?.size) {
         comments.delete(agentId);
-        dropViews(agentId);
+        clearCommentEditors(agentId);
       }
       submitFailed = false;
     } else submitFailed = true;
@@ -875,7 +972,33 @@ function renderShell(el0: DiffEl, agentId: string): void {
       </details>`,
   );
   render(shellTemplate(agentId, s, e.error), el0);
+  const restored = restoredStates.get(agentId);
+  const filterInput = el0.querySelector<HTMLInputElement>(".diff-filter");
+  if (restored && restored.filter && filterInput && !filterInput.value) {
+    filterInput.value = restored.filter;
+    restored.filter = "";
+  }
   filterChanges(el0);
+  const list = el0.querySelector<HTMLElement>(".diff-list");
+  if (list && !observedListScroll.has(list)) {
+    observedListScroll.add(list);
+    list.addEventListener(
+      "scroll",
+      () => {
+        if (list.isConnected) liveListScroll.set(el0, list.scrollTop);
+      },
+      { passive: true },
+    );
+  }
+  if (restored && restored.scrollTop > 0 && list) {
+    const targetScroll = restored.scrollTop;
+    restored.scrollTop = 0;
+    const applyScroll = () => {
+      if (list.isConnected) list.scrollTop = targetScroll;
+    };
+    applyScroll();
+    requestAnimationFrame(applyScroll);
+  }
   if (document.activeElement === el0) focusDiffList(el0);
   targetChooser.sync(agentId, s);
 }
@@ -905,7 +1028,8 @@ registerCommentSource({
   discard: () => {
     const id = state.selectedId;
     comments.delete(id);
-    dropViews(id);
+    clearCommentEditors(id);
+    repaintShell();
   },
 });
 
@@ -945,6 +1069,58 @@ registerPane({
     key: (ctx) => ctx.agentId,
     dispose: (element) => {
       if (paneEl === element) paneEl = null;
+    },
+  },
+  viewState: {
+    key: "changes.state",
+    storageSlot: 1,
+    version: 1,
+    retention: "local",
+    defaultValue: defaultChangesViewState,
+    parse: parseChangesViewState,
+    serialize: parseChangesViewState,
+    capture(element: HTMLElement, ctx: PaneContext): ChangesPaneViewState {
+      const id = ctx.agentId;
+      const e = cache.get(id);
+      const list = element.querySelector<HTMLElement>(".diff-list");
+      const filterInput =
+        element.querySelector<HTMLInputElement>(".diff-filter");
+      const openFiles = {
+        ...restoredStates.get(id)?.openFiles,
+        ...captureOpenFiles(id, MAX_SAVED_OPEN_FILES),
+      };
+      const prUrl = e?.selectedPr?.url ?? (e?.chosen ? "" : null);
+      return {
+        openFiles,
+        filter: filterInput?.value ?? "",
+        scrollTop: list?.scrollTop || liveListScroll.get(element) || 0,
+        prUrl,
+        prExpanded: !!e?.prExpanded,
+      };
+    },
+    restore(element: HTMLElement, ctx: PaneContext, value: unknown): void {
+      const id = ctx.agentId;
+      const parsed = parseChangesViewState(value);
+      restoredStates.set(id, parsed);
+      const e = entry(id);
+      if (parsed.prUrl === "") {
+        e.chosen = true;
+      } else if (parsed.prUrl && e.prs.length) {
+        const matched = e.prs.find((pr) => pr.url === parsed.prUrl) ?? null;
+        if (matched && matched.url !== e.selectedPr?.url) {
+          e.chosen = true;
+          switchDiffTarget(id, matched, true, true);
+        }
+      }
+      if (parsed.prExpanded) e.prExpanded = true;
+      const filterInput =
+        element.querySelector<HTMLInputElement>(".diff-filter");
+      if (filterInput && parsed.filter) {
+        filterInput.value = parsed.filter;
+        parsed.filter = "";
+        filterChanges(element);
+      }
+      if (e.summary) renderShell(element as DiffEl, id);
     },
   },
   render(el0: HTMLElement, ctx: PaneContext) {

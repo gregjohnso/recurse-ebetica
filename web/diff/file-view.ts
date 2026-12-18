@@ -36,10 +36,31 @@ import type { DiffFile as DiffFileType } from "@git-diff-view/core";
 // Key suffix for views and patches of uncommitted changes, diffed against HEAD.
 export const LOCAL = "\nlocal";
 
-// Unified by default; the toggle re-renders whatever is open.
-let viewMode: "unified" | "split" = "unified";
+const DIFF_LAYOUT_KEY = "recurse.diffLayout";
+const DIFF_EXPAND_ALL_KEY = "recurse.diffExpandAll";
+
+function readStoredLayout(): "unified" | "split" {
+  try {
+    return localStorage.getItem(DIFF_LAYOUT_KEY) === "split"
+      ? "split"
+      : "unified";
+  } catch {
+    return "unified";
+  }
+}
+
+function readStoredExpandAll(): boolean {
+  try {
+    return localStorage.getItem(DIFF_EXPAND_ALL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+// Unified by default; persisted across reloads so layout choice sticks.
+let viewMode: "unified" | "split" = readStoredLayout();
 // Pane-wide expansion applies to open/new files when full contents arrive.
-let expandAllOn = false;
+let expandAllOn = readStoredExpandAll();
 
 export function layout(): "unified" | "split" {
   return viewMode;
@@ -47,6 +68,9 @@ export function layout(): "unified" | "split" {
 
 export function setLayout(mode: "unified" | "split"): void {
   viewMode = mode;
+  try {
+    localStorage.setItem(DIFF_LAYOUT_KEY, mode);
+  } catch {}
 }
 
 export function expandAll(): boolean {
@@ -55,6 +79,9 @@ export function expandAll(): boolean {
 
 export function setExpandAll(on: boolean): void {
   expandAllOn = on;
+  try {
+    localStorage.setItem(DIFF_EXPAND_ALL_KEY, on ? "1" : "0");
+  } catch {}
 }
 
 interface PatchState {
@@ -309,6 +336,7 @@ interface FileView {
     force?: boolean,
   ): void;
   redraw(): void;
+  clearComments(): void;
   resetExpansion(): void;
   showContentsUnavailable(): void;
 }
@@ -435,6 +463,11 @@ export function fileViewFor(
 
   async function draw(): Promise<void> {
     const gen = ++drawGen;
+    const prevHeight = body.offsetHeight;
+    if (prevHeight > 0) body.style.minHeight = `${prevHeight}px`;
+    const releaseHeight = () => {
+      if (gen === drawGen) body.style.minHeight = "";
+    };
     body.textContent = "";
     const st = patchFor(agentId, file.path, currentVersion);
     if (!st || st.status === "loading") {
@@ -453,10 +486,12 @@ export function fileViewFor(
       };
       note.append(retry);
       body.append(note);
+      releaseHeight();
       return;
     }
     if (st.binary) {
       body.append(el("div", "diff-empty", "Binary file — not shown."));
+      releaseHeight();
       return;
     }
     const host = el(
@@ -477,6 +512,7 @@ export function fileViewFor(
       host.replaceChildren(
         el("div", "diff-error", "Couldn’t load the diff renderer."),
       );
+      releaseHeight();
       return;
     }
     if (gen !== drawGen) return;
@@ -583,6 +619,7 @@ export function fileViewFor(
     // Invariant: Every redraw rebuilds rows (and drops boxes); re-anchor an
     // open range editor from its saved text, unfocused like the singles.
     ctx.selection.restore();
+    releaseHeight();
   }
 
   const v: FileView = {
@@ -594,7 +631,10 @@ export function fileViewFor(
       v.open = open;
       body.style.display = open ? "block" : "none";
       if (open) void draw();
-      else drawGen++;
+      else {
+        body.style.minHeight = "";
+        drawGen++;
+      }
     },
     resetExpansion(): void {
       v.allExpandedMode = null;
@@ -615,6 +655,14 @@ export function fileViewFor(
     },
     redraw(): void {
       if (v.open) void draw();
+    },
+    clearComments(): void {
+      selection.clear();
+      if (v.open) void draw();
+      else {
+        for (const box of body.querySelectorAll(".diff-line-comment"))
+          box.remove();
+      }
     },
     showContentsUnavailable(): void {
       const st = patchFor(agentId, file.path, currentVersion);
@@ -670,6 +718,31 @@ export function collapseAllViews(agentId: string | null): void {
     view.resetExpansion();
     view.redraw();
   }
+}
+
+// Clears open line-comment editors without dropping open/collapsed file state,
+// loaded patches, expanded hunks, or scroll position.
+export function clearCommentEditors(agentId: string | null): void {
+  for (const view of viewsOf(agentId)) view.clearComments();
+}
+
+// Snapshot of each listed file's open/collapsed state for view-state persistence.
+export function captureOpenFiles(
+  agentId: string,
+  limit = 60,
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  let count = 0;
+  for (const key of [agentId, agentId + LOCAL]) {
+    const views = fileViews.get(key);
+    if (!views) continue;
+    for (const [path, view] of views) {
+      if (count >= limit) return out;
+      out[key === agentId ? path : `${LOCAL}:${path}`] = view.open;
+      count++;
+    }
+  }
+  return out;
 }
 
 // Forgets the file views and patches of the target and uncommitted changes.

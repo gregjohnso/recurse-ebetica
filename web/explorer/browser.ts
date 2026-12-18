@@ -5,7 +5,12 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { paneItem } from "../panes/index.js";
 import { DRAFT } from "../state.js";
 import { DISCLOSURE_ICON, REFRESH_ICON } from "../icons.js";
-import type { PaneCacheDef, PaneContext, PaneNavigation } from "../types.js";
+import type {
+  PaneCacheDef,
+  PaneContext,
+  PaneNavigation,
+  PaneViewStateDef,
+} from "../types.js";
 import type {
   ExplorerEntry,
   ExplorerListing,
@@ -573,6 +578,106 @@ function stopBrowser(view: Browser): void {
     item.loading = false;
   }
 }
+interface ExplorerTreeViewState {
+  expanded: string[];
+  query: string;
+  scrollTop: number;
+}
+
+const MAX_SAVED_FOLDERS = 60;
+const liveBrowserScroll = new WeakMap<HTMLElement, number>();
+const observedBrowserScroll = new WeakSet<HTMLElement>();
+
+function defaultExplorerViewState(): ExplorerTreeViewState {
+  return { expanded: [], query: "", scrollTop: 0 };
+}
+
+function parseExplorerViewState(value: unknown): ExplorerTreeViewState {
+  const rec =
+    value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const expanded: string[] = [];
+  if (Array.isArray(rec.expanded)) {
+    for (const item of rec.expanded) {
+      if (expanded.length >= MAX_SAVED_FOLDERS) break;
+      if (typeof item === "string" && item.length > 0 && item.length <= 240)
+        expanded.push(item);
+    }
+  }
+  const query = typeof rec.query === "string" ? rec.query.slice(0, 128) : "";
+  const scrollTop =
+    typeof rec.scrollTop === "number" &&
+    Number.isFinite(rec.scrollTop) &&
+    rec.scrollTop > 0
+      ? Math.round(rec.scrollTop)
+      : 0;
+  return { expanded, query, scrollTop };
+}
+
+async function restoreExpandedTree(
+  view: Browser,
+  state: ExplorerTreeViewState,
+): Promise<void> {
+  if (view.viewer.disposed) return;
+  const rootItem = folder(view, "");
+  if (!rootItem.loaded && !rootItem.loading) await loadFolder(view, rootItem);
+  // Wait briefly if root is already loading from renderBrowser.
+  while (rootItem.loading && !view.viewer.disposed)
+    await new Promise((r) => setTimeout(r, 20));
+  if (view.viewer.disposed) return;
+  // Sort shallower folders first so parents load before children.
+  const ordered = [...new Set(state.expanded)].sort(
+    (a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b),
+  );
+  for (const rel of ordered) {
+    if (view.viewer.disposed) return;
+    const item = folder(view, rel);
+    if (!item.loaded) await loadFolder(view, item);
+  }
+  if (view.viewer.disposed) return;
+  if (state.query.trim()) setQuery(view, state.query);
+  if (state.scrollTop > 0) {
+    const apply = () => {
+      if (!view.viewer.disposed && view.element.isConnected)
+        view.element.scrollTop = state.scrollTop;
+    };
+    apply();
+    requestAnimationFrame(apply);
+  }
+}
+
+export const browserViewState: PaneViewStateDef = {
+  key: "explorer.tree",
+  storageSlot: 2,
+  version: 1,
+  retention: "local",
+  defaultValue: defaultExplorerViewState,
+  parse: parseExplorerViewState,
+  serialize: parseExplorerViewState,
+  capture(element: HTMLElement): ExplorerTreeViewState {
+    const view = browsers.get(element);
+    if (!view) return defaultExplorerViewState();
+    const expanded: string[] = [];
+    for (const [path, item] of view.folders) {
+      if (expanded.length >= MAX_SAVED_FOLDERS) break;
+      if (path && (item.loaded || item.entries.length > 0)) expanded.push(path);
+    }
+    return {
+      expanded,
+      query: view.query.slice(0, 128),
+      scrollTop: element.scrollTop || liveBrowserScroll.get(element) || 0,
+    };
+  },
+  restore(element: HTMLElement, _ctx: PaneContext, value: unknown): void {
+    const view = browsers.get(element);
+    if (!view || view.viewer.disposed) return;
+    const parsed = parseExplorerViewState(value);
+    if (!parsed.expanded.length && !parsed.query && !parsed.scrollTop) return;
+    void restoreExpandedTree(view, parsed);
+  },
+};
+
 export const browserCache: PaneCacheDef = {
   ...viewerCache,
   key({ agentId }) {
@@ -695,6 +800,17 @@ export function renderBrowser(
     }),
   };
   browsers.set(element, view);
+  if (!observedBrowserScroll.has(element)) {
+    observedBrowserScroll.add(element);
+    element.addEventListener(
+      "scroll",
+      () => {
+        if (element.isConnected)
+          liveBrowserScroll.set(element, element.scrollTop);
+      },
+      { passive: true },
+    );
+  }
   const load = loadFolder(view, folder(view, ""));
   if (pendingReveal?.cid === cid) {
     const target = pendingReveal.path;

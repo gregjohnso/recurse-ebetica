@@ -7,6 +7,8 @@ export {
 } from "./comments.js";
 export {
   LOCAL,
+  captureOpenFiles,
+  clearCommentEditors,
   clearPatches,
   collapseAllViews,
   dropViews,

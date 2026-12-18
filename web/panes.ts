@@ -1468,10 +1468,14 @@ export function syncPanes(): void {
   }
 }
 
-addEventListener("pagehide", () => {
+const flushOpenPaneStates = () => {
   desktopDock.saveLayout();
   for (const id of open) capturePaneState(id);
   conversationUiState.flush();
+};
+addEventListener("pagehide", flushOpenPaneStates);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushOpenPaneStates();
 });
 
 beginPaneVisit(state.selectedId);
