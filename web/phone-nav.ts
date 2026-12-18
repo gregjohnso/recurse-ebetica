@@ -2,7 +2,7 @@
 // entry above it. Seed that root for direct links, but never trap Back there.
 // Settings and full-screen panes keep their own steps above the conversation.
 import { $ } from "./dom.js";
-import { BACK_ICON, NEW_ICON, SIDEBAR_TOGGLE_ICON } from "./icons.js";
+import { BACK_ICON, MENU_ICON, NEW_ICON } from "./icons.js";
 import { embedded } from "./state.js";
 import type { FileTabDescriptor } from "./panes/file-tabs.js";
 import { sharedTrees } from "./shared-trees.js";
@@ -100,12 +100,12 @@ function sync(): void {
   );
   if (list && !$("#settings-overlay")!.classList.contains("on"))
     sidebar.querySelector<HTMLElement>(".agent[tabindex='0']")?.focus();
-  menu.innerHTML = active ? BACK_ICON : SIDEBAR_TOGGLE_ICON;
+  menu.innerHTML = active ? BACK_ICON : MENU_ICON;
   menu.setAttribute(
     "aria-label",
-    active ? "Back to agents" : "Show agent list",
+    active ? "Back to agents" : "Open agent list",
   );
-  menu.title = active ? "Back to agents" : "Show agent list (H)";
+  menu.title = active ? "Back to agents" : "Open agent list";
   if (leavingList) menu.focus({ preventScroll: true });
   settings.classList.toggle("icon-btn", active);
   settings.classList.toggle("lg", active);
