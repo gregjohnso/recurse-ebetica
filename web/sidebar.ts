@@ -1419,14 +1419,12 @@ const SIDEBAR_HIDDEN_KEY = "recurse.sidebarHidden";
 const SIDEBAR_SCROLL_KEY = "recurse.sidebarScrollTop";
 const sidebar = $("#sidebar")!;
 const menuBtn = $<HTMLButtonElement>("#menu-btn")!;
-const collapseBtn = $<HTMLButtonElement>("#sidebar-collapse-btn");
 const expandBtn = $<HTMLButtonElement>("#sidebar-expand-btn");
 
 function syncSidebarToggleChrome(): void {
   const hidden = sidebar.classList.contains("desktop-hidden");
   const expanded = String(!hidden);
   menuBtn.setAttribute("aria-expanded", expanded);
-  collapseBtn?.setAttribute("aria-expanded", expanded);
   expandBtn?.setAttribute("aria-expanded", expanded);
 }
 
@@ -1510,9 +1508,6 @@ menuBtn.onclick = () => {
   }
   setDesktopSidebarHidden(!sidebar.classList.contains("desktop-hidden"));
 };
-if (collapseBtn) {
-  collapseBtn.onclick = () => setDesktopSidebarHidden(true);
-}
 if (expandBtn) {
   expandBtn.onclick = () => setDesktopSidebarHidden(false);
 }

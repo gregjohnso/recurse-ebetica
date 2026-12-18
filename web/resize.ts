@@ -18,12 +18,44 @@ function readWidth(key: string): number | null {
 
 // Leave the chat column at least this wide when clamping either region.
 const CHAT_MIN = 420;
+const SIDEBAR_MIN = 220;
 const SIDEBAR_COLLAPSE_THRESHOLD = 120;
+const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)");
+
+function maxSidebar(): number {
+  return Math.max(SIDEBAR_MIN, Math.min(640, innerWidth - CHAT_MIN));
+}
 
 function clampSidebar(w: number): number {
-  return Math.round(
-    Math.max(220, Math.min(w, Math.min(640, innerWidth - CHAT_MIN))),
-  );
+  return Math.round(Math.max(SIDEBAR_MIN, Math.min(w, maxSidebar())));
+}
+
+function snapSidebarWidth(targetPx: number, onDone: () => void): void {
+  const current = sidebarEl.getBoundingClientRect().width;
+  if (REDUCED_MOTION.matches || Math.abs(current - targetPx) < 2) {
+    sidebarEl.style.width = targetPx + "px";
+    onDone();
+    return;
+  }
+  sidebarEl.classList.add("sidebar-snapping");
+  let finished = false;
+  let timer = 0;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    sidebarEl.removeEventListener("transitionend", onEnd);
+    sidebarEl.classList.remove("sidebar-snapping");
+    onDone();
+  };
+  const onEnd = (ev: TransitionEvent) => {
+    if (ev.target === sidebarEl && ev.propertyName === "width") finish();
+  };
+  sidebarEl.addEventListener("transitionend", onEnd);
+  timer = window.setTimeout(finish, 260);
+  // Force style flush so the transition runs from the dragged width to targetPx.
+  void sidebarEl.offsetWidth;
+  sidebarEl.style.width = targetPx + "px";
 }
 // Clamp against the LIVE sidebar width so a wide sidebar + wide panes can never
 // together squeeze the chat below CHAT_MIN.
@@ -89,47 +121,118 @@ function draggable<C>(
   });
 }
 
-// ---- wire up the two grips ------------------------------------------------
+// ---- wire up the grips ----------------------------------------------------
 const sidebarGrip = makeGrip("sb", sidebarEl);
 sidebarGrip.title = "Drag to resize or collapse · double-click to reset";
 draggable(
   sidebarGrip,
-  () => ({
-    left: sidebarEl.getBoundingClientRect().left,
-    prevStored: localStorage.getItem(SIDEBAR_KEY),
-    prevInline: sidebarEl.style.width,
-    collapsing: false,
-  }),
+  () => {
+    sidebarEl.classList.remove("sidebar-snapping");
+    sidebarEl.classList.add("sidebar-dragging");
+    return {
+      left: sidebarEl.getBoundingClientRect().left,
+      prevStored: localStorage.getItem(SIDEBAR_KEY),
+      prevInline: sidebarEl.style.width,
+      raw: sidebarEl.getBoundingClientRect().width,
+      moved: false,
+    };
+  },
   (e, ctx) => {
-    const raw = e.clientX - ctx.left;
-    if (raw < SIDEBAR_COLLAPSE_THRESHOLD) {
-      ctx.collapsing = true;
-      sidebarEl.classList.add("collapsing");
-      return;
+    ctx.moved = true;
+    const raw = Math.max(0, Math.min(maxSidebar(), e.clientX - ctx.left));
+    ctx.raw = raw;
+    sidebarEl.classList.toggle("collapsing", raw < SIDEBAR_COLLAPSE_THRESHOLD);
+    sidebarEl.style.width = Math.round(raw) + "px";
+    if (raw >= SIDEBAR_MIN) {
+      localStorage.setItem(SIDEBAR_KEY, String(Math.round(raw)));
     }
-    ctx.collapsing = false;
-    sidebarEl.classList.remove("collapsing");
-    const w = clampSidebar(raw);
-    sidebarEl.style.width = w + "px";
-    localStorage.setItem(SIDEBAR_KEY, String(w));
   },
   (_e, ctx) => {
-    sidebarEl.classList.remove("collapsing");
-    if (ctx.collapsing) {
-      sidebarEl.style.width = ctx.prevInline;
-      if (ctx.prevStored === null) localStorage.removeItem(SIDEBAR_KEY);
-      else localStorage.setItem(SIDEBAR_KEY, ctx.prevStored);
-      window.dispatchEvent(
-        new CustomEvent("recurse:sidebar-set-hidden", {
-          detail: { hidden: true },
-        }),
-      );
+    sidebarEl.classList.remove("sidebar-dragging", "collapsing");
+    if (!ctx.moved) return;
+    if (ctx.raw < SIDEBAR_COLLAPSE_THRESHOLD) {
+      snapSidebarWidth(0, () => {
+        sidebarEl.style.width = ctx.prevInline;
+        if (ctx.prevStored === null) localStorage.removeItem(SIDEBAR_KEY);
+        else localStorage.setItem(SIDEBAR_KEY, ctx.prevStored);
+        window.dispatchEvent(
+          new CustomEvent("recurse:sidebar-set-hidden", {
+            detail: { hidden: true },
+          }),
+        );
+      });
+    } else if (ctx.raw < SIDEBAR_MIN) {
+      snapSidebarWidth(SIDEBAR_MIN, () => {
+        sidebarEl.style.width = SIDEBAR_MIN + "px";
+        localStorage.setItem(SIDEBAR_KEY, String(SIDEBAR_MIN));
+        window.dispatchEvent(new Event("resize"));
+      });
+    } else {
+      window.dispatchEvent(new Event("resize"));
     }
   },
 );
 sidebarGrip.addEventListener("dblclick", () => {
   localStorage.removeItem(SIDEBAR_KEY);
   applySidebar();
+});
+
+// Left-edge drag handle shown while collapsed so the operator can drag the
+// sidebar smoothly back open from the edge (or double-click it to pop open).
+const sidebarOpenGrip = makeGrip("sb-open", document.body);
+sidebarOpenGrip.id = "sidebar-open-grip";
+sidebarOpenGrip.title = "Drag right to open agent list · double-click to open";
+draggable(
+  sidebarOpenGrip,
+  () => {
+    const prevStored = localStorage.getItem(SIDEBAR_KEY);
+    const prevInline = sidebarEl.style.width;
+    sidebarEl.classList.remove("sidebar-snapping", "desktop-hidden");
+    sidebarEl.classList.add("sidebar-dragging", "collapsing");
+    sidebarEl.style.width = "0px";
+    return { prevStored, prevInline, raw: 0, moved: false };
+  },
+  (e, ctx) => {
+    ctx.moved = true;
+    const raw = Math.max(0, Math.min(maxSidebar(), e.clientX));
+    ctx.raw = raw;
+    sidebarEl.classList.toggle("collapsing", raw < SIDEBAR_COLLAPSE_THRESHOLD);
+    sidebarEl.style.width = Math.round(raw) + "px";
+  },
+  (_e, ctx) => {
+    sidebarEl.classList.remove("sidebar-dragging", "collapsing");
+    if (!ctx.moved || ctx.raw < SIDEBAR_COLLAPSE_THRESHOLD) {
+      snapSidebarWidth(0, () => {
+        sidebarEl.style.width = ctx.prevInline;
+        if (ctx.prevStored === null) localStorage.removeItem(SIDEBAR_KEY);
+        else localStorage.setItem(SIDEBAR_KEY, ctx.prevStored);
+        window.dispatchEvent(
+          new CustomEvent("recurse:sidebar-set-hidden", {
+            detail: { hidden: true },
+          }),
+        );
+      });
+      return;
+    }
+    const target = clampSidebar(ctx.raw);
+    snapSidebarWidth(target, () => {
+      sidebarEl.style.width = target + "px";
+      localStorage.setItem(SIDEBAR_KEY, String(target));
+      window.dispatchEvent(
+        new CustomEvent("recurse:sidebar-set-hidden", {
+          detail: { hidden: false },
+        }),
+      );
+    });
+  },
+);
+sidebarOpenGrip.addEventListener("dblclick", () => {
+  applySidebar();
+  window.dispatchEvent(
+    new CustomEvent("recurse:sidebar-set-hidden", {
+      detail: { hidden: false },
+    }),
+  );
 });
 
 const panesGrip = makeGrip("pn", panesEl);
