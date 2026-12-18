@@ -18,8 +18,8 @@ function readWidth(key: string): number | null {
 
 // Leave the chat column at least this wide when clamping either region.
 const CHAT_MIN = 420;
-const SIDEBAR_MIN = 220;
-const SIDEBAR_COLLAPSE_THRESHOLD = 120;
+const SIDEBAR_MIN = 130;
+const SIDEBAR_COLLAPSE_THRESHOLD = 72;
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)");
 
 function maxSidebar(): number {
