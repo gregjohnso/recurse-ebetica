@@ -647,6 +647,8 @@ addEventListener("recurse:tree-authoritative", () => {
   );
   if (sides === seenSides) return;
   seenSides = sides;
+  if (state.selectedId && shownSide(state.selectedId))
+    fetchPaneData(PANE_ID, state.selectedId, () => warmFrame(state.selectedId));
   syncPanes();
 });
 
