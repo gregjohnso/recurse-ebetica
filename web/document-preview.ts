@@ -11,6 +11,7 @@ import {
   PREVIEW_TOO_LARGE,
   isHtmlFile,
   MAX_HTML_PREVIEW_BYTES,
+  MAX_HTML_SOURCE_BYTES,
 } from "./html-file-view.js";
 import { highlightSource } from "./source-preview.js";
 
@@ -242,7 +243,12 @@ export async function htmlFileFrame(
   if (!("sandbox" in frame)) throw Error(HTML_PREVIEW_FAILED);
   frame.classList.add("html-file-frame");
   frame.setAttribute("sandbox", "allow-scripts");
-  frame.src = await documentWork<string>({ markup }, signal);
+  const target = await documentWork<{ url?: string; srcdoc?: string }>(
+    { markup },
+    signal,
+  );
+  if (target.url) frame.src = target.url;
+  else frame.srcdoc = target.srcdoc ?? "";
   return frame;
 }
 
@@ -263,17 +269,23 @@ async function displayHtml(
     }
   }
   if (signal.aborted) return;
+  const sourceClipped = markup.length > MAX_HTML_SOURCE_BYTES;
+  const sourceMarkup = sourceClipped
+    ? markup.slice(0, MAX_HTML_SOURCE_BYTES)
+    : markup;
   const root = document.createElement("div");
   container.replaceChildren(root);
   const select = (preview: boolean) => {
     render(
       html`${fileViewModes("HTML view", preview, !!reason, select)}
-      ${preview || reason
+      ${preview || reason || sourceClipped
         ? html`<p class="html-file-note">
             ${preview
               ? HTML_OFFLINE_NOTE
-              : reason +
-                (truncated ? " Download the file to read the rest." : "")}
+              : reason
+                ? reason +
+                  (truncated ? " Download the file to read the rest." : "")
+                : `Showing first ${MAX_HTML_SOURCE_BYTES.toLocaleString()} characters. Download the file to read the rest.`}
           </p>`
         : nothing}
       ${preview
@@ -281,7 +293,7 @@ async function displayHtml(
         : html`<pre
             class="report-doc files-source"
             tabindex="0"
-          ><code>${markup}</code></pre>`}`,
+          ><code>${sourceMarkup}</code></pre>`}`,
       root,
     );
     if (!preview) highlightSource(root.querySelector("code")!, title);

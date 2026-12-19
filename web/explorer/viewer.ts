@@ -14,6 +14,7 @@ import {
   HTML_OFFLINE_NOTE,
   HTML_PREVIEW_FAILED,
   isHtmlFile,
+  MAX_HTML_PREVIEW_BYTES,
   PREVIEW_TOO_LARGE,
 } from "../html-file-view.js";
 import { renderDocumentMarkdown } from "../document-markdown.js";
@@ -69,6 +70,7 @@ export interface Viewer {
   notice: string;
   preview?: ExplorerPreview;
   previewText: string;
+  htmlPreviewText?: string;
   formattedPreview: boolean;
   formattedLoading?: "open" | "switch";
   htmlFrameFailed?: boolean;
@@ -99,6 +101,8 @@ const previewFormat = (path: string) =>
     : /\.(?:md|markdown)$/i.test(path)
       ? "Markdown"
       : null;
+const previewMaxBytes = (format: "HTML" | "Markdown" | null): number =>
+  format === "HTML" ? MAX_HTML_PREVIEW_BYTES : MAX_PREVIEW;
 export const phone = matchMedia("(max-width: 700px)");
 
 const filePath = (view: Viewer, path = view.file!): string =>
@@ -244,6 +248,7 @@ async function loadFile(
     view.file = path;
     view.preview = undefined;
     view.previewText = "";
+    view.htmlPreviewText = undefined;
     view.formattedPreview = false;
     view.htmlFrameFailed = false;
   }
@@ -314,9 +319,27 @@ async function completeFormattedPreview(
   path: string,
   signal: AbortSignal,
 ) {
+  const format = previewFormat(path);
+  const limit = previewMaxBytes(format);
+  const initial = view.preview;
+  if (initial?.kind !== "text" || initial.size > limit) return;
+  // Large HTML files (256 KB..25 MB) fetch once from /raw instead of chunking
+  // through /tree/file JSON so Source stays capped and fast.
+  if (format === "HTML" && initial.size > MAX_PREVIEW) {
+    const response = await backendFor(view.cid).api(
+      endpoint(view.cid, "/raw", { path }),
+      { signal },
+    );
+    if (!response.ok) throw new Error("Couldn’t load the HTML preview.");
+    const text = await response.text();
+    if (signal.aborted || view.disposed) return;
+    view.htmlPreviewText = text;
+    view.formattedPreview = true;
+    return;
+  }
   while (!signal.aborted && !view.disposed) {
     const item = view.preview;
-    if (item?.kind !== "text" || item.size > MAX_PREVIEW) return;
+    if (item?.kind !== "text" || item.size > limit) return;
     if (item.next === null) {
       view.formattedPreview = true;
       return;
@@ -328,9 +351,11 @@ async function completeFormattedPreview(
 function continueFormattedPreview(view: Viewer, path: string) {
   view.formattedLoading = undefined;
   const item = view.preview;
-  if (!previewFormat(path) || item?.kind !== "text" || item.size > MAX_PREVIEW)
+  const format = previewFormat(path);
+  if (!format || item?.kind !== "text" || item.size > previewMaxBytes(format))
     return;
-  if (item.next === null) view.formattedPreview = true;
+  if (item.next === null && (format !== "HTML" || item.size <= MAX_PREVIEW))
+    view.formattedPreview = true;
   else void loadPreview(view, path, "remaining");
 }
 
@@ -644,7 +669,7 @@ function preview(view: Viewer): TemplateResult {
         ? fileViewModes(
             `${format} view`,
             view.formattedPreview || switching,
-            item.size > MAX_PREVIEW ||
+            item.size > previewMaxBytes(format) ||
               !!view.previewError ||
               !!view.htmlFrameFailed,
             (preview) => {
@@ -658,7 +683,16 @@ function preview(view: Viewer): TemplateResult {
                 return;
               }
               if (preview === view.formattedPreview) return;
-              if (preview && item.next !== null) {
+              if (
+                preview &&
+                ((format === "HTML" &&
+                  item.size > MAX_PREVIEW &&
+                  !view.htmlPreviewText) ||
+                  (format !== "HTML" && item.next !== null) ||
+                  (format === "HTML" &&
+                    item.size <= MAX_PREVIEW &&
+                    item.next !== null))
+              ) {
                 void loadPreview(view, view.file!, "switch");
                 return;
               }
@@ -718,9 +752,11 @@ function preview(view: Viewer): TemplateResult {
               >${unsafeHTML(FILE_DOWNLOAD_ICON)}</a
             >`}
     </div>
-    ${modes && (item.size > MAX_PREVIEW || view.htmlFrameFailed)
+    ${modes && (item.size > previewMaxBytes(format) || view.htmlFrameFailed)
       ? html`<p class="html-file-note" role="status">
-          ${item.size > MAX_PREVIEW ? PREVIEW_TOO_LARGE : HTML_PREVIEW_FAILED}
+          ${item.size > previewMaxBytes(format)
+            ? PREVIEW_TOO_LARGE
+            : HTML_PREVIEW_FAILED}
         </p>`
       : nothing}
     ${view.formattedLoading
@@ -875,7 +911,7 @@ function syncHtmlPreview(view: Viewer): void {
     ".explorer-html-preview",
   );
   if (!container || container.dataset.loading) return;
-  const text = view.previewText;
+  const text = view.htmlPreviewText ?? view.previewText;
   const name = view.file!;
   container.dataset.loading = "true";
   container.setAttribute("role", "status");
@@ -884,7 +920,7 @@ function syncHtmlPreview(view: Viewer): void {
     !view.disposed &&
     view.element.contains(container) &&
     view.file === name &&
-    view.previewText === text;
+    (view.htmlPreviewText ?? view.previewText) === text;
   void import("../document-preview.js")
     .then(async ({ htmlFileFrame }) => {
       if (!ownsView()) return;
@@ -1077,7 +1113,10 @@ function stopViewer(view: Viewer, releaseMedia = true): void {
   view.previewRequest?.abort();
   view.markdownRender?.abort();
   view.previewLoading = false;
-  if (releaseMedia) releaseViewers(view.element);
+  if (releaseMedia) {
+    view.htmlPreviewText = undefined;
+    releaseViewers(view.element);
+  }
 }
 
 export const viewerCache: Pick<
@@ -1189,6 +1228,7 @@ export function seedTab(
     view.tabSeed = preview;
     view.preview = pdfAsFile(preview);
     view.previewText = view.preview.text ?? "";
+    view.htmlPreviewText = undefined;
     view.previewError = "";
     view.formattedPreview = false;
     view.htmlFrameFailed = false;

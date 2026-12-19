@@ -253,9 +253,10 @@ self.onmessage = async (
 ) => {
   try {
     if ("markup" in event.data) {
-      const { htmlAppPreviewUrl } = await import("./html-preview-document.js");
+      const { htmlAppPreviewTarget } =
+        await import("./html-preview-document.js");
       self.postMessage({ started: true });
-      self.postMessage({ result: htmlAppPreviewUrl(event.data.markup) });
+      self.postMessage({ result: htmlAppPreviewTarget(event.data.markup) });
       return;
     }
     if (typeof event.data.text === "string") {

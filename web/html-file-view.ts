@@ -2,7 +2,8 @@
 import { html } from "lit";
 
 export const isHtmlFile = (name: string): boolean => /\.html?$/i.test(name);
-export const MAX_HTML_PREVIEW_BYTES = 256 * 1024;
+export const MAX_HTML_SOURCE_BYTES = 256 * 1024;
+export const MAX_HTML_PREVIEW_BYTES = 25 * 1024 * 1024;
 export const PREVIEW_TOO_LARGE =
   "This file is too large to preview. Showing source.";
 export const HTML_PREVIEW_FAILED = "Couldn’t show the preview. Showing source.";

@@ -58,8 +58,9 @@ class HintFilter extends Parser<DefaultTreeAdapterMap> {
   }
 }
 
-/** Embed an ordinary HTML file in a frame sandboxed with only allow-scripts. */
-export function htmlAppPreviewUrl(source: string): string {
+const MAX_DATA_URL_CHARS = 256 * 1024;
+
+function htmlAppPreviewDocument(source: string): string {
   const markup =
     `<!doctype html><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_APP_FRAME_CSP}">` +
     `<meta name="referrer" content="no-referrer">` +
@@ -77,5 +78,23 @@ export function htmlAppPreviewUrl(source: string): string {
     )
   )
     throw new Error("HTML preview contains a remaining resource hint");
-  return `data:text/html;charset=utf-8,${encodeURIComponent(filtered)}`;
+  return filtered;
+}
+
+/** Embed an ordinary HTML file in a frame sandboxed with only allow-scripts. */
+export function htmlAppPreviewUrl(source: string): string {
+  return `data:text/html;charset=utf-8,${encodeURIComponent(htmlAppPreviewDocument(source))}`;
+}
+
+/** Use a data: URL for small HTML files and srcdoc above 256 KB to avoid browser data-URL caps. */
+export function htmlAppPreviewTarget(source: string): {
+  url?: string;
+  srcdoc?: string;
+} {
+  const filtered = htmlAppPreviewDocument(source);
+  if (filtered.length <= MAX_DATA_URL_CHARS)
+    return {
+      url: `data:text/html;charset=utf-8,${encodeURIComponent(filtered)}`,
+    };
+  return { srcdoc: filtered };
 }
