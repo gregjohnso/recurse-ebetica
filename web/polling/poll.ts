@@ -23,6 +23,7 @@ import {
   closeFocusedEvents,
   completeChromeFromTree,
   configureFocusedPoll,
+  focusedEventsLive,
   noteWakePaint,
   pollGeneration,
   prefetchInFlight,
@@ -54,6 +55,7 @@ import {
   selectAgent,
   visibleRows,
 } from "../sidebar.js";
+import { phoneListEntry } from "../phone-nav.js";
 import { preloadSkills } from "../skills.js";
 import {
   DRAFT,
@@ -666,16 +668,18 @@ window.addEventListener("recurse:backends-change", () => {
   }
 });
 window.addEventListener("recurse:embedded-visibility", () => {
-  if (embeddedFrameHidden()) closeFocusedEvents();
-  else wake();
+  if (embeddedFrameHidden()) return;
+  if (!focusedEventsLive(state.selectedId)) wake();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) closeFocusedEvents();
   else wake();
 });
 window.addEventListener("focus", wake);
-window.addEventListener("recurse:phone-view", () =>
-  retargetFocusedEvents(state.selectedId),
-);
+window.addEventListener("recurse:phone-view", () => {
+  retargetFocusedEvents(state.selectedId);
+  if (phoneListEntry() && performance.now() - pollStartedAt > POLL_MS)
+    void readTrees(false);
+});
 window.addEventListener("online", wake);
 window.addEventListener("pageshow", wake);

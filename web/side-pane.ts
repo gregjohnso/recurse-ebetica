@@ -49,8 +49,59 @@ coarsePointer.addEventListener("change", () => {
   syncPanes();
 });
 
-// Without moveBefore, moving reloads frames: never park/warm; boot on open.
+// Without moveBefore (e.g. iOS Safari/WebKit), reparenting reloads iframes.
+// Keep the iframe mounted permanently inside #side-frame-parking and position
+// that host over the open Side pane slot so Safari never cold-reloads it.
 const canPark = "moveBefore" in Element.prototype;
+let overlaySlot: HTMLElement | null = null;
+let overlayObserver: ResizeObserver | null = null;
+let overlayFrame = 0;
+
+function syncOverlayRect(): void {
+  if (canPark) return;
+  const lot = document.getElementById("side-frame-parking");
+  if (!lot) return;
+  const active =
+    !!overlaySlot &&
+    overlaySlot.isConnected &&
+    !browsing &&
+    !!frame &&
+    overlaySlot.clientWidth > 0 &&
+    overlaySlot.clientHeight > 0;
+  lot.classList.toggle("side-overlay-active", active);
+  lot.hidden = !active;
+  lot.inert = !active;
+  if (!active || !overlaySlot) {
+    lot.style.removeProperty("left");
+    lot.style.removeProperty("top");
+    lot.style.removeProperty("width");
+    lot.style.removeProperty("height");
+    return;
+  }
+  const rect = overlaySlot.getBoundingClientRect();
+  lot.style.left = `${Math.round(rect.left)}px`;
+  lot.style.top = `${Math.round(rect.top)}px`;
+  lot.style.width = `${Math.round(rect.width)}px`;
+  lot.style.height = `${Math.round(rect.height)}px`;
+}
+
+function scheduleOverlaySync(): void {
+  if (canPark || overlayFrame) return;
+  overlayFrame = requestAnimationFrame(() => {
+    overlayFrame = 0;
+    syncOverlayRect();
+  });
+}
+
+if (!canPark && !embedded) {
+  window.addEventListener("resize", scheduleOverlaySync, { passive: true });
+  window.visualViewport?.addEventListener("resize", scheduleOverlaySync, {
+    passive: true,
+  });
+  window.visualViewport?.addEventListener("scroll", scheduleOverlaySync, {
+    passive: true,
+  });
+}
 
 const frameUrl = (id: string) =>
   `/?embed=1${new URLSearchParams(location.search).get("customCss") === "off" ? "&customCss=off" : ""}#agent=${encodeURIComponent(id)}`;
@@ -107,10 +158,9 @@ function placeFrame(target: HTMLElement, id: string, title?: string): void {
   const move = (
     target as { moveBefore?: (node: Node, child: Node | null) => void }
   ).moveBefore;
-  if (frame && frame.parentElement !== target && !move) {
-    frame.remove();
-    frame = null;
-  }
+  const lot = parking();
+  const useOverlay = !canPark && target !== lot;
+  const host = useOverlay ? lot : target;
   if (!frame) {
     frame = document.createElement("iframe");
     frame.className = "side-frame";
@@ -122,25 +172,52 @@ function placeFrame(target: HTMLElement, id: string, title?: string): void {
     frame.contentWindow?.location.replace(frameUrl(id));
   frame.dataset.side = id;
   if (title !== undefined) frame.title = `Side conversation: ${title}`;
-  if (frame.parentElement === target) return;
-  if (frame.isConnected && move) move.call(target, frame, null);
-  else target.append(frame);
+  if (frame.parentElement !== host) {
+    if (frame.isConnected && move && canPark) move.call(host, frame, null);
+    else host.append(frame);
+  }
+  if (!canPark) {
+    overlayObserver?.disconnect();
+    if (useOverlay) {
+      overlaySlot = target;
+      overlayObserver = new ResizeObserver(scheduleOverlaySync);
+      overlayObserver.observe(target);
+    } else {
+      overlaySlot = null;
+    }
+    syncOverlayRect();
+  }
   frame.contentWindow?.dispatchEvent(new Event("recurse:embedded-visibility"));
 }
 
-/** Park a closing frame, or drop it if parking would reload. */
+/** Park a closing frame without reloading it (uses overlay hide when !canPark). */
 function parkFrame(el: HTMLElement): void {
-  if (!frame || !el.contains(frame)) return;
-  if (canPark) return placeFrame(parking(), frame.dataset.side!);
-  frame.remove();
-  frame = null;
+  if (!frame) return;
+  if (canPark) {
+    if (!el.contains(frame)) return;
+    placeFrame(parking(), frame.dataset.side!);
+    return;
+  }
+  if (overlaySlot !== el && !el.contains(frame)) return;
+  overlaySlot = null;
+  overlayObserver?.disconnect();
+  overlayObserver = null;
+  syncOverlayRect();
+  frame.contentWindow?.dispatchEvent(new Event("recurse:embedded-visibility"));
 }
 
-/** Preboot the parent's shown side conversation frame. */
+/** Preboot (or retarget while parked) the parent's shown side conversation frame. */
 function warmFrame(parent: string): Promise<void> | void {
   const id = shownSide(parent);
-  if (embedded || !canPark || !id || frame) return;
-  placeFrame(parking(), id);
+  if (embedded || !id) return;
+  const lot = parking();
+  if (frame) {
+    // Only retarget while parked so warming never hijacks an open Side pane.
+    const parked = canPark ? lot.contains(frame) : overlaySlot === null;
+    if (parked && frame.dataset.side !== id) placeFrame(lot, id);
+    return;
+  }
+  placeFrame(lot, id);
   const booting = frame!;
   return new Promise((resolve) =>
     booting.addEventListener("load", () => resolve(), { once: true }),
@@ -540,13 +617,19 @@ function paint(el: HTMLElement, ctx: PaneContext): void {
     list,
   );
   if (id) placeFrame(el, id, title(id));
-  if (wasListing !== listing)
+  if (wasListing !== listing) {
+    syncOverlayRect();
     frame?.contentWindow?.dispatchEvent(
       new Event("recurse:embedded-visibility"),
     );
+  }
   if (!id) {
+    overlaySlot = null;
+    overlayObserver?.disconnect();
+    overlayObserver = null;
     frame?.remove();
     frame = null;
+    syncOverlayRect();
   }
 }
 

@@ -10,6 +10,7 @@ export {
   advancePollGeneration,
   closeFocusedEvents,
   configureFocusedPoll,
+  focusedEventsLive,
   noteWakePaint,
   pollGeneration,
   prefetchInFlight,

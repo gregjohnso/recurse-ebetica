@@ -36,7 +36,6 @@ import {
 } from "../focused-events.js";
 import { recordUiTiming } from "../interaction-timing.js";
 import { markMainThreadEvent } from "../main-thread-timing.js";
-import { phoneListEntry } from "../phone-nav.js";
 import {
   applyFocusedEventPage,
   catchUpRowThread,
@@ -49,7 +48,7 @@ import {
   coldStage,
   conversationRequestDispatched,
 } from "../show-timing.js";
-import { DRAFT, embedded, embeddedFrameHidden, state } from "../state.js";
+import { DRAFT, embedded, state } from "../state.js";
 import { convHash, renderThread } from "./thread.js";
 import { keepRepliedSafety } from "../safety-view.js";
 import { type Conversation } from "../types.js";
@@ -106,7 +105,7 @@ function finishWakePaint(id: string, requestedAt: number): void {
 // The stream replaces the focused row poll while subscribed: tail deltas
 // arrive as snapshot/rows frames (resyncing with Last-Event-ID on
 // reconnect), so the poll loop skips its own /view tail read for this id.
-function focusedEventsLive(id: string): boolean {
+export function focusedEventsLive(id: string): boolean {
   const running =
     state.currentConv?.id === id && state.currentConv.status === "running";
   const now = performance.now();
@@ -151,13 +150,7 @@ export function closeFocusedEvents(): void {
 export function retargetFocusedEvents(id: string | null): void {
   if (focusedEventsGone !== null && focusedEventsGone !== id)
     focusedEventsGone = null;
-  if (
-    !id ||
-    id === DRAFT ||
-    document.hidden ||
-    embeddedFrameHidden() ||
-    phoneListEntry()
-  ) {
+  if (!id || id === DRAFT || document.hidden) {
     if (focusedEventsSub) closeFocusedEvents();
     return;
   }
@@ -450,7 +443,6 @@ export async function refreshConv(
         (current.status === "running" || current.status === "interrupting") &&
         rowsFromEvents &&
         !directRowRead &&
-        !embeddedFrameHidden() &&
         next?.status === "idle" &&
         !next.active_run &&
         id === state.selectedId &&
