@@ -46,7 +46,7 @@ const ATTACH_TYPES: Readonly<Record<string, string>> = {
 const PREVIEW_CSP = "default-src 'none'; sandbox";
 const SVG_PREVIEW_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox";
-const ATTACH_MAX_BYTES = 100 * 1024 * 1024;
+const ATTACH_MAX_BYTES = 250 * 1024 * 1024;
 const PATH_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
 // Owner-bound, attacker-influenced bytes: never shared-cached or re-sniffed.
 const ARTIFACT_SAFE_HEADERS: Readonly<Record<string, string>> = {
@@ -317,7 +317,7 @@ async function readCapped(request: Request, max: number): Promise<Uint8Array> {
     size += value.byteLength;
     if (size > max) {
       await reader.cancel().catch(() => {});
-      throw new HttpError(413, "file too large (max 100 MB)");
+      throw new HttpError(413, "file too large (max 250 MB)");
     }
     chunks.push(value);
   }
@@ -596,7 +596,7 @@ export function registerFileRoutes(
       }
       const data = file.data;
       if (data.length > ATTACH_MAX_BYTES)
-        throw new HttpError(413, "file too large (max 100 MB)");
+        throw new HttpError(413, "file too large (max 250 MB)");
       if (!data.length) throw new HttpError(400, "empty file");
       if (Boolean(owner) === Boolean(draft))
         throw new HttpError(422, "exactly one attachment owner is required");

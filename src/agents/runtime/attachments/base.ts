@@ -8,7 +8,7 @@ export type Manifest = Record<string, string | number | boolean | null>;
 
 export const VERSION = 1;
 /** Largest stored file: the publication cap. */
-export const MAX_FILE_BYTES = 100 * 1024 * 1024;
+export const MAX_FILE_BYTES = 250 * 1024 * 1024;
 /** Match the publication cap so large archives and datasets can be uploaded. */
 export const MAX_UPLOAD_BYTES = MAX_FILE_BYTES;
 const MAX_NAME_CHARS = 180;

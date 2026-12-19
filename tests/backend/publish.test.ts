@@ -123,7 +123,7 @@ test("a publication records its path without copying; uploads stay at 25 MB", ()
         new Uint8Array(MAX_UPLOAD_BYTES + 1),
         "big.bin",
       ),
-    ).rejects.toThrow("file is too large (max 100 MB)");
+    ).rejects.toThrow("file is too large (max 250 MB)");
     expect(await removeFile(collection, "owner", String(other.id))).toBe(true);
     expect(await publishedFiles(collection, "owner")).toHaveLength(1);
   }));
