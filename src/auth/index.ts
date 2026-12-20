@@ -5,6 +5,7 @@ export {
   GEMINI_CREDENTIAL,
   GEMINI_MIN_KEY_LENGTH,
   OPENAI_CHOICE_MARKER,
+  OPENAI_VOICE_CREDENTIAL,
   pyStrip,
   validCredential,
   validCredentials,

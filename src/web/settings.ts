@@ -51,6 +51,7 @@ import type {
 import {
   GEMINI_CREDENTIAL,
   GEMINI_MIN_KEY_LENGTH,
+  OPENAI_VOICE_CREDENTIAL,
   pyStrip,
 } from "../auth/provider_store";
 import {
@@ -909,6 +910,39 @@ export function registerSettingsRoutes(
     async () => {
       await deps.credentials.removeCredentials([GEMINI_CREDENTIAL]);
       return json(await providerAuthUpdated({ configured: false }));
+    },
+    long,
+  );
+
+  // Voice-only OpenAI API key (isolated from coding models and ChatGPT OAuth).
+  router.get("/api/pi/openai-voice-auth", async () =>
+    json({
+      configured:
+        (await deps.credentials.storedModelProviders()).get(
+          OPENAI_VOICE_CREDENTIAL,
+        ) === "api_key",
+    }),
+  );
+  router.post(
+    "/api/pi/openai-voice-auth/api-key",
+    async (ex) => {
+      const body = await jsonDict(ex);
+      const raw = body.api_key;
+      const key = typeof raw === "string" ? pyStrip(raw) : "";
+      if (!key) throw new HttpError(422, "empty API key");
+      await deps.credentials.replaceCredentials(OPENAI_VOICE_CREDENTIAL, {
+        type: "api_key",
+        key,
+      });
+      return json({ configured: true });
+    },
+    long,
+  );
+  router.post(
+    "/api/pi/openai-voice-auth/logout",
+    async () => {
+      await deps.credentials.removeCredentials([OPENAI_VOICE_CREDENTIAL]);
+      return json({ configured: false });
     },
     long,
   );

@@ -7,6 +7,9 @@ export const OPENAI_CHOICE_MARKER = "$recurse.openai-choice";
 /** Keep the direct Gemini key separate from any custom endpoint named google. */
 export const GEMINI_CREDENTIAL = "$recurse.gemini";
 
+/** Voice-only OpenAI API key; isolated from coding models and ChatGPT OAuth. */
+export const OPENAI_VOICE_CREDENTIAL = "$recurse.openai-voice";
+
 /** Real Gemini keys have 39 characters; redacting a short key garbles replies. */
 export const GEMINI_MIN_KEY_LENGTH = 20;
 

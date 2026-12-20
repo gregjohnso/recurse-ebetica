@@ -9,7 +9,13 @@ import { chmodSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import readline from "node:readline";
-import { GEMINI_CREDENTIAL, OPENAI_CHOICE_MARKER, validCredential, validCredentials } from "./auth/index.ts";
+import {
+  GEMINI_CREDENTIAL,
+  OPENAI_CHOICE_MARKER,
+  OPENAI_VOICE_CREDENTIAL,
+  validCredential,
+  validCredentials,
+} from "./auth/index.ts";
 
 const EXPECTED_PI_VERSION = "1.7.0";
 const ANTHROPIC_OAUTH_MODULE = new URL(
@@ -51,7 +57,12 @@ function storageBackend(root) {
 
 function provider(value, extra) {
 	if (typeof value !== "string") throw new Error("invalid_input");
-	if (ALLOWED_PROVIDERS.has(value) || value === GEMINI_CREDENTIAL) return value;
+	if (
+		ALLOWED_PROVIDERS.has(value) ||
+		value === GEMINI_CREDENTIAL ||
+		value === OPENAI_VOICE_CREDENTIAL
+	)
+		return value;
 	
 	if (extra instanceof Set && extra.has(value)) return value;
 	throw new Error("invalid_input");

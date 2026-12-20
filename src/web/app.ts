@@ -13,11 +13,12 @@ import { registerExplorerRoutes } from "./explorer";
 import { registerTerminalRoutes } from "./terminal";
 import {
   createGeminiLiveProvider,
+  createOpenAIRealtimeProvider,
   describeVoiceActivity,
   extractAssistantText,
   registerVoiceRoutes,
 } from "./voice";
-import { GEMINI_CREDENTIAL } from "../auth";
+import { GEMINI_CREDENTIAL, OPENAI_VOICE_CREDENTIAL } from "../auth";
 
 import { buildInstance, type Instance } from "../agents/instance";
 import type { TranscriptQuery } from "../agents/durable/transcript";
@@ -680,6 +681,14 @@ export async function buildApp(options: AppOptions): Promise<App> {
   });
   const voice = registerVoiceRoutes(router, {
     providers: [
+      createOpenAIRealtimeProvider({
+        apiKey: async () => {
+          const [, key] = await instance.oauth.storedApiKey(
+            OPENAI_VOICE_CREDENTIAL,
+          );
+          return key;
+        },
+      }),
       createGeminiLiveProvider({
         apiKey: async () => {
           const [, key] = await instance.oauth.storedApiKey(GEMINI_CREDENTIAL);

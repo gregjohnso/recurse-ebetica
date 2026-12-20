@@ -23,6 +23,13 @@ export {
 } from "./gemini_live";
 
 export {
+  DEFAULT_OPENAI_REALTIME_MODEL,
+  OPENAI_VOICES,
+  createOpenAIRealtimeProvider,
+  type OpenAIRealtimeProviderOptions,
+} from "./openai_realtime";
+
+export {
   LIVE_CONNECT_MAX_CHARS,
   LIVE_CONNECT_MESSAGES,
   LIVE_INSTRUCTIONS_MAX_CHARS,
