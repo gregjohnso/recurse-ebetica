@@ -13,8 +13,8 @@ import {
 const DEFAULT_INPUT_SAMPLE_RATE = 16000;
 const DEFAULT_OUTPUT_SAMPLE_RATE = 24000;
 const LOOPBACK_TIMEOUT_MS = 1500;
-const ECHO_TAIL_SEC = 0.55;
-const BARGE_IN_RMS = 0.09;
+const ECHO_TAIL_SEC = 0.35;
+const BARGE_IN_RMS = 0.032;
 const BARGE_IN_FRAMES = 2;
 const MIC_NOISE_FLOOR = 0.004;
 const MIC_LEVEL_RANGE = 0.11;
@@ -110,6 +110,7 @@ export interface VoiceAudioOptions {
   onMicLevel?(level: number): void;
   onPlaybackStart(): void;
   onPlaybackIdle(): void;
+  onBargeIn?(): void;
 }
 
 export interface VoiceAudioController {
@@ -273,6 +274,8 @@ export function createVoiceAudio(
         options.onPcmFrame(new Int16Array(outLen).buffer);
         return;
       }
+      stopPlayback();
+      options.onBargeIn?.();
     } else {
       bargeInStreak = 0;
     }

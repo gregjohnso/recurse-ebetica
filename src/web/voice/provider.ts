@@ -76,6 +76,7 @@ export interface VoiceBackendConnection {
   sendAudio(base64Pcm: string): void;
   sendText(text: string): void;
   sendToolResponses(responses: VoiceToolResponse[]): void;
+  cancelResponse?(): void;
   close(reason?: string): void;
 }
 

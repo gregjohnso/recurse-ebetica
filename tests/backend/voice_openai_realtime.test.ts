@@ -190,6 +190,7 @@ describe("OpenAI Realtime voice provider", () => {
       expect(received.filter((m) => m.type === "response.create")).toHaveLength(
         2,
       );
+      expect(received.some((m) => m.type === "response.cancel")).toBe(true);
       expect(events.some((e) => e.type === "ready")).toBe(true);
       expect(events.some((e) => e.type === "interrupted")).toBe(true);
       expect(

@@ -978,6 +978,12 @@ export function createVoiceSessionManager(
           return;
         }
         session.connection?.sendAudio(msg.data);
+      } else if (msg.type === "interrupt") {
+        if (!session.ready) return;
+        session.connection?.cancelResponse?.();
+        if (session.liveUserBuffer || session.liveAssistantBuffer) {
+          void persistLiveTurn(session);
+        }
       } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;
         const clean = trimSnippet(msg.text, MAX_SPEAK_CHARS);

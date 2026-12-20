@@ -206,6 +206,7 @@ export function createOpenAIRealtimeProvider(
                   },
                   turn_detection: {
                     type: "semantic_vad",
+                    eagerness: "high",
                     create_response: true,
                     interrupt_response: true,
                   },
@@ -287,6 +288,10 @@ export function createOpenAIRealtimeProvider(
           }
 
           if (type === "input_audio_buffer.speech_started") {
+            if (activeResponse) {
+              pendingResponseCreate = false;
+              sendJson({ type: "response.cancel" });
+            }
             onEvent({ type: "interrupted" });
             return;
           }
@@ -433,6 +438,13 @@ export function createOpenAIRealtimeProvider(
             });
           }
           requestResponse();
+        },
+
+        cancelResponse() {
+          pendingResponseCreate = false;
+          if (activeResponse) {
+            sendJson({ type: "response.cancel" });
+          }
         },
 
         close(reason?: string) {

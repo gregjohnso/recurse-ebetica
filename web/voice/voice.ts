@@ -75,6 +75,15 @@ export function installVoiceComms(): void {
     onPlaybackIdle() {
       if (phase === "speaking") setPhase("listening");
     },
+    onBargeIn() {
+      lastUserSpeechAt = Date.now();
+      fadeOutAmbient();
+      bar.finishStreaming(null, refreshVoiceRows);
+      setPhase("listening");
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "interrupt" }));
+      }
+    },
   });
 
   const clearReconnectTimer = () => {
