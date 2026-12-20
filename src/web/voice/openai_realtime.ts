@@ -41,13 +41,27 @@ export interface OpenAIRealtimeProviderOptions {
   connectTimeoutMs?: number;
 }
 
+/** Normalize Gemini-style uppercase JSON Schema types (OBJECT/STRING/INTEGER) to standard lowercase. */
+function normalizeSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(normalizeSchema);
+  if (!node || typeof node !== "object") return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    out[k] =
+      k === "type" && typeof v === "string"
+        ? v.toLowerCase()
+        : normalizeSchema(v);
+  }
+  return out;
+}
+
 function buildTools(tools?: readonly VoiceToolDeclaration[]) {
   if (!tools?.length) return [];
   return tools.map((t) => ({
     type: "function" as const,
     name: t.name,
     description: t.description,
-    parameters: t.parameters,
+    parameters: normalizeSchema(t.parameters) as Record<string, unknown>,
   }));
 }
 

@@ -2,6 +2,7 @@
 // WebSocket server and through registerVoiceRoutes (no real network calls).
 import { describe, expect, test } from "bun:test";
 import {
+  LIVE_TOOL_DECLARATIONS,
   createOpenAIRealtimeProvider,
   registerVoiceRoutes,
 } from "../../src/web/voice";
@@ -125,16 +126,7 @@ describe("OpenAI Realtime voice provider", () => {
         {
           voice: "marin",
           systemInstruction: "Be concise.",
-          tools: [
-            {
-              name: "send_to_agent",
-              description: "Run work",
-              parameters: {
-                type: "object",
-                properties: { message: { type: "string" } },
-              },
-            },
-          ],
+          tools: LIVE_TOOL_DECLARATIONS,
         },
         (ev) => {
           events.push(ev);
@@ -167,14 +159,29 @@ describe("OpenAI Realtime voice provider", () => {
             output: { voice: string };
             input: { format: { rate: number } };
           };
-          tools: Array<{ name: string }>;
+          tools: Array<{
+            name: string;
+            parameters: {
+              type: string;
+              properties: Record<string, { type: string }>;
+            };
+          }>;
         };
       };
       expect(update.session.audio.output.voice).toBe("marin");
       expect(update.session.audio.input.format.rate).toBe(24_000);
       expect(update.session.tools.map((t) => t.name)).toEqual([
         "send_to_agent",
+        "read_agent_reply",
+        "list_agents",
       ]);
+      expect(update.session.tools[0]?.parameters.type).toBe("object");
+      expect(update.session.tools[0]?.parameters.properties.message?.type).toBe(
+        "string",
+      );
+      expect(update.session.tools[1]?.parameters.properties.limit?.type).toBe(
+        "integer",
+      );
       expect(
         received.some(
           (m) => m.type === "input_audio_buffer.append" && m.audio === "AAAA",
