@@ -460,8 +460,6 @@ html:dir(rtl) #pane-menu { inset-inline-end: max(12px, env(safe-area-inset-left)
 /* One embedded view of the chosen side conversation fills the pane. */
 .pane-body[data-pane="side"] { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
 .side-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--bg); }
-#side-frame-parking.side-overlay-active { position: fixed; display: flex; flex-direction: column;
-  z-index: calc(var(--z-drawer) + 2); background: var(--bg); }
 .side-notice { margin: var(--space-3) var(--space-4); color: var(--muted); }
 .side-list { display: none; flex-direction: column; gap: var(--space-3); min-height: 0; padding: var(--space-4); overflow: auto; }
 .pane-body.side-browsing > .side-list { display: flex; }

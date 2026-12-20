@@ -669,7 +669,8 @@ window.addEventListener("recurse:backends-change", () => {
 });
 window.addEventListener("recurse:embedded-visibility", () => {
   if (embeddedFrameHidden()) return;
-  if (!focusedEventsLive(state.selectedId)) wake();
+  if (focusedEventsLive(state.selectedId)) void poll();
+  else wake();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) closeFocusedEvents();
