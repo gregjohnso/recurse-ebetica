@@ -362,19 +362,6 @@ function describeOtherAgents(
   return `Other workspaces: ${others.join("; ")}.`;
 }
 
-export function buildTranscriptionPrompt(
-  allAgents: readonly VoiceAgentSummary[] | undefined,
-): string {
-  const names = new Set<string>(["Recurse", "SLURM", "GitHub"]);
-  if (allAgents) {
-    for (const a of allAgents.slice(0, 20)) {
-      const title = a.title?.trim();
-      if (title && title.length <= 60) names.add(title);
-    }
-  }
-  return [...names].join(", ").slice(0, 500);
-}
-
 function trimBlock(text: string | undefined, maxChars: number): string {
   const clean = (text ?? "").trim();
   if (!clean) return "";
