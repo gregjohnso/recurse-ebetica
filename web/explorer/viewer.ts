@@ -177,7 +177,7 @@ export async function openFile(
   path: string,
   nearId?: string,
 ): Promise<void> {
-  if (phone.matches) return loadFile(view, path);
+  if (phone.matches && !view.tabId) return loadFile(view, path);
   view.previewRequest?.abort();
   const controller = new AbortController();
   view.previewRequest = controller;
