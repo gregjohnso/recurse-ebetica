@@ -46,6 +46,7 @@ export interface VoiceConnectOptions {
   systemInstruction: string;
   tools?: readonly VoiceToolDeclaration[];
   thinkingLevel?: VoiceThinkingLevel;
+  transcriptionPrompt?: string;
 }
 
 export type VoiceBackendEvent =

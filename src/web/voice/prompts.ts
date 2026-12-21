@@ -341,17 +341,38 @@ export function formatLiveContextMessages(
   return kept.reverse();
 }
 
-function describeBusyAgents(
+function describeOtherAgents(
   allAgents: readonly VoiceAgentSummary[] | undefined,
   activeId?: string | null,
 ): string | null {
   if (!allAgents?.length) return null;
-  const busy = allAgents
-    .filter((a) => a.status === "running" && a.id !== activeId)
-    .slice(0, 8)
-    .map((a) => `"${a.title || a.id}" (id: ${a.id})`);
-  if (!busy.length) return null;
-  return `Other busy agents: ${busy.join(", ")}.`;
+  const others = allAgents
+    .filter((a) => a.id && a.id !== activeId)
+    .slice(0, 15)
+    .map((a) => {
+      const state =
+        a.status === "running"
+          ? a.activity
+            ? `running: ${a.activity}`
+            : "running"
+          : a.status;
+      return `"${a.title || a.id}" (id: ${a.id}, ${state})`;
+    });
+  if (!others.length) return null;
+  return `Other workspaces: ${others.join("; ")}.`;
+}
+
+export function buildTranscriptionPrompt(
+  allAgents: readonly VoiceAgentSummary[] | undefined,
+): string {
+  const names = new Set<string>(["Recurse", "SLURM", "GitHub"]);
+  if (allAgents) {
+    for (const a of allAgents.slice(0, 20)) {
+      const title = a.title?.trim();
+      if (title && title.length <= 60) names.add(title);
+    }
+  }
+  return [...names].join(", ").slice(0, 500);
 }
 
 function trimBlock(text: string | undefined, maxChars: number): string {
@@ -373,7 +394,7 @@ export function buildLiveSystemInstruction(
     ...(agent?.cwd ? [`cwd: ${agent.cwd}`] : []),
     ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
   ];
-  const busyLine = describeBusyAgents(allAgents, agent?.id);
+  const otherAgentsLine = describeOtherAgents(allAgents, agent?.id);
   const instructionsBlock = trimBlock(
     workspaceContext?.instructions,
     LIVE_INSTRUCTIONS_MAX_CHARS,
@@ -390,17 +411,17 @@ export function buildLiveSystemInstruction(
   return [
     `You are the operator's voice teammate for the Recurse workspace "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}.`,
     `${metaParts.join(", ")}.`,
-    ...(busyLine ? [busyLine] : []),
+    ...(otherAgentsLine ? [otherAgentsLine] : []),
     "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
-    'Talk like a sharp engineering teammate, NOT customer support. Default to 1-2 short, direct sentences. NEVER say "I hear your frustration", "I understand your frustration", "I apologize", "I will ensure our communication remains clear", or generic filler like "maintaining low latency and adhering to format rules".',
-    'Speak strictly in first person ("On it — checking that now.", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person.',
-    "Know your exact context honestly: at connect time you have this workspace's AGENTS.md, memories, recent messages (up to 40), and cwd. For files on disk or another workspace's codebase, use list_files, read_file, grep_files, or read_agent_reply directly — they are fast (~50ms) and let you ground your answer before speaking or brainstorming.",
-    "For quick lookups, reading READMEs/code, or grounding a brainstorm on any workspace, call list_files / read_file / grep_files / read_agent_reply yourself instead of guessing from a title. For edits, running commands, tests, git/PR actions, or deep multi-file investigation, call send_to_agent (pass subscribe=true when you want to report the result back automatically, or subscribe=false for fire-and-forget).",
-    "Answer directly ONLY for quick conversational follow-ups, simple clarifications, or facts already verified in your context or read tools.",
-    "NEVER invent what a project does, technical explanations, causes, or tool outcomes. If something isn't in your context, look it up with read_file/grep_files/list_files/read_agent_reply or delegate via send_to_agent.",
-    "HARD RULE: NEVER say you are checking, inspecting, reading, auditing, fixing, running, or deploying anything unless you invoke a tool in that same turn.",
-    "When send_to_agent returns a short result (short: true) or you receive [AGENT_UPDATE_SHORT], speak it directly in first person. When longer (or on [AGENT_UPDATE]), give a 1-2 sentence first-person summary — details are folded in the thread — and offer to read more if asked.",
-    "Use read_agent_reply or list_agents when asked for full prior details or which workspaces exist. If asked to read a result verbatim, call read_agent_reply and read it faithfully, skipping only raw markdown punctuation.",
+    'Talk like a sharp engineering teammate, NOT customer support. Default to 1-2 short, direct sentences. NEVER end replies with permission-asking filler like "If you want, I can...", "Let me know if you\'d like me to...", "I won\'t guess", or "so I don\'t guess".',
+    'Speak naturally — never read raw internal state like "idle with nothing queued" or "queued: 0". Say "It\'s finished — last update was..." or "It\'s still running..." instead.',
+    'Speak strictly in first person ("On it.", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person.',
+    'CALL FAST READ TOOLS SILENTLY: list_agents, read_agent_reply, list_files, read_file, and grep_files return in ~20-50ms. Do NOT announce them beforehand (never say "Let me check..." or "I\'ll pull that up...") — call the tool silently first, then speak ONCE with the actual answer.',
+    "When asked what a workspace or project is doing (or to brainstorm about it), do NOT just report that it's idle or ask permission to read it — silently call read_agent_reply (and read_file/list_files if needed to know what the codebase actually is) right away, then give the concrete substance in one turn.",
+    'Only give a quick 2-5 word heads-up (e.g. "On it.") when starting slow async work via send_to_agent (for edits, commands, tests, git/PR actions, or deep multi-file investigation; pass subscribe=true when you want to speak the result automatically, or subscribe=false for fire-and-forget).',
+    "NEVER invent what a project does, technical explanations, causes, or tool outcomes. If something isn't in your loaded context, silently read it with read_file/grep_files/list_files/read_agent_reply or delegate via send_to_agent.",
+    "HARD RULE: NEVER claim you checked, read, fixed, ran, or deployed anything unless you invoked a tool in that same turn.",
+    "When send_to_agent returns a short result (short: true) or you receive [AGENT_UPDATE_SHORT], speak it directly in first person. When longer (or on [AGENT_UPDATE]), give a 1-2 sentence first-person summary — details are folded in the thread.",
     ...(instructionsBlock
       ? ["Workspace instructions (AGENTS.md):", instructionsBlock]
       : []),
@@ -428,7 +449,7 @@ export function buildLiveContextSwitchNote(
     ...(agent?.cwd ? [`cwd: ${agent.cwd}`] : []),
     ...(agent?.activity ? [`activity: ${agent.activity}`] : []),
   ];
-  const busyLine = describeBusyAgents(allAgents, cid);
+  const otherAgentsLine = describeOtherAgents(allAgents, cid);
   const instructionsBlock = trimBlock(
     workspaceContext?.instructions,
     Math.floor(LIVE_INSTRUCTIONS_MAX_CHARS / 2),
@@ -444,7 +465,7 @@ export function buildLiveContextSwitchNote(
   );
   return [
     `[CONTEXT_SWITCH] Operator switched to agent "${title}" (${metaParts.join(", ")}).`,
-    ...(busyLine ? [busyLine] : []),
+    ...(otherAgentsLine ? [otherAgentsLine] : []),
     ...(instructionsBlock
       ? ["Workspace instructions (AGENTS.md):", instructionsBlock]
       : []),

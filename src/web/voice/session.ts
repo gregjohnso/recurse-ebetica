@@ -29,6 +29,7 @@ import {
   VOICE_WORK_PREFIX,
   buildLiveContextSwitchNote,
   buildLiveSystemInstruction,
+  buildTranscriptionPrompt,
   isShortAgentUpdate,
   trimSnippet,
   type VoiceAgentSummary,
@@ -1149,12 +1150,14 @@ export function createVoiceSessionManager(
     if (session.closed) return;
 
     session.lastSeenEntryId = maxEntryId(recent);
+    const allAgents = deps.listAgents();
     const systemInstruction = buildLiveSystemInstruction(
       agent,
       recent,
-      deps.listAgents(),
+      allAgents,
       wsContext,
     );
+    const transcriptionPrompt = buildTranscriptionPrompt(allAgents);
 
     const queuedEvents: VoiceBackendEvent[] = [];
     let attached = false;
@@ -1166,6 +1169,7 @@ export function createVoiceSessionManager(
           systemInstruction,
           tools: LIVE_TOOL_DECLARATIONS,
           thinkingLevel: session.thinkingLevel,
+          transcriptionPrompt,
         },
         (ev) => {
           if (!attached) {

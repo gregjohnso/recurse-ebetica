@@ -203,6 +203,9 @@ export function createOpenAIRealtimeProvider(
                   transcription: {
                     model: transcriptionModel,
                     language: "en",
+                    ...(connectOpts.transcriptionPrompt
+                      ? { prompt: connectOpts.transcriptionPrompt }
+                      : {}),
                   },
                   turn_detection: {
                     type: "semantic_vad",
