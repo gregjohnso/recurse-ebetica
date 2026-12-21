@@ -532,6 +532,15 @@
   min-height: 0;
   overflow: hidden;
 }
+@media (max-width: 700px) {
+  #panes.overlay
+    .pane-body:has(> .explorer > .files-detail > .image-zoom-viewport) {
+    height: calc(
+      var(--visible-height, 100dvh) - var(--mobile-shell-height) -
+        var(--pane-powerbar-height)
+    );
+  }
+}
 .explorer:has(> .files-detail > .image-zoom-viewport) {
   display: flex;
   flex-direction: column;
