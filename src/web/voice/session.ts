@@ -16,6 +16,11 @@ import {
   type VoiceToolResponse,
 } from "./provider";
 import {
+  voiceGrepFiles,
+  voiceListFiles,
+  voiceReadFile,
+} from "./workspace_tools";
+import {
   LIVE_CONNECT_MESSAGES,
   LIVE_SWITCH_MESSAGES,
   LIVE_TOOL_DECLARATIONS,
@@ -76,6 +81,18 @@ interface PendingToolCall {
   targetCid: string;
 }
 
+interface CrossAgentWatch {
+  cid: string;
+  title: string;
+  lastSeenEntryId: number;
+  unsubscribe: (() => void) | null;
+  wakeTimer: ReturnType<typeof setTimeout> | null;
+  pollTimer: ReturnType<typeof setTimeout> | null;
+  checkInFlight: boolean;
+  checkDirty: boolean;
+  lastWakeAt: number;
+}
+
 interface VoiceSession {
   ws: ServerWebSocket<VoiceSocketData>;
   connection: VoiceBackendConnection | null;
@@ -104,6 +121,7 @@ interface VoiceSession {
   statusTimer: ReturnType<typeof setTimeout> | null;
   wakeTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeView: (() => void) | null;
+  watches: Map<string, CrossAgentWatch>;
   pendingAudio: string[];
 }
 
@@ -162,6 +180,32 @@ export function createVoiceSessionManager(
         session.unsubscribeView();
       } catch {}
       session.unsubscribeView = null;
+    }
+  };
+
+  const detachCrossWatch = (session: VoiceSession, cid: string) => {
+    const watch = session.watches.get(cid);
+    if (!watch) return;
+    session.watches.delete(cid);
+    if (watch.wakeTimer) {
+      clearTimeout(watch.wakeTimer);
+      watch.wakeTimer = null;
+    }
+    if (watch.pollTimer) {
+      clearTimeout(watch.pollTimer);
+      watch.pollTimer = null;
+    }
+    if (watch.unsubscribe) {
+      try {
+        watch.unsubscribe();
+      } catch {}
+      watch.unsubscribe = null;
+    }
+  };
+
+  const detachAllCrossWatches = (session: VoiceSession) => {
+    for (const cid of [...session.watches.keys()]) {
+      detachCrossWatch(session, cid);
     }
   };
 
@@ -315,6 +359,7 @@ export function createVoiceSessionManager(
     session.pendingToolCalls.length = 0;
     clearTimers(session);
     detachSubscription(session);
+    detachAllCrossWatches(session);
     if (session.connection) {
       const conn = session.connection;
       session.connection = null;
@@ -483,6 +528,173 @@ export function createVoiceSessionManager(
     );
   };
 
+  const checkCrossWatchOnce = async (
+    session: VoiceSession,
+    watch: CrossAgentWatch,
+  ): Promise<void> => {
+    if (session.closed || !session.ready || !session.watches.has(watch.cid)) {
+      return;
+    }
+    const cid = watch.cid;
+    const live = deps.liveState
+      ? await deps.liveState(cid).catch(() => null)
+      : null;
+    if (session.closed || !session.watches.has(cid)) return;
+
+    let status: string;
+    if (live) {
+      status = live.status;
+    } else {
+      const current = await deps.getAgent(cid).catch(() => null);
+      if (!current || session.closed || !session.watches.has(cid)) return;
+      status = current.status;
+    }
+
+    if (status === "running") {
+      if (watch.pollTimer) clearTimeout(watch.pollTimer);
+      watch.pollTimer = setTimeout(() => {
+        watch.pollTimer = null;
+        void runCrossWatchCheck(session, watch);
+      }, statusInterval);
+      return;
+    }
+
+    const msgs = await deps
+      .recentMessages(cid, POLL_RECENT_MESSAGES)
+      .catch(() => []);
+    if (session.closed || !session.watches.has(cid)) return;
+
+    const fresh = msgs.filter((m) => m.id > watch.lastSeenEntryId);
+    const reply = [...fresh]
+      .reverse()
+      .find((m) => m.role === "assistant" && !m.fromVoice && m.text.trim());
+    if (!reply) {
+      // Agent may not have started its run yet; re-poll briefly while subscribed.
+      if (!watch.pollTimer) {
+        watch.pollTimer = setTimeout(() => {
+          watch.pollTimer = null;
+          void runCrossWatchCheck(session, watch);
+        }, statusInterval);
+      }
+      return;
+    }
+
+    watch.lastSeenEntryId = Math.max(watch.lastSeenEntryId, maxEntryId(fresh));
+    detachCrossWatch(session, cid);
+
+    const summary = trimSnippet(reply.text, MAX_SPEAK_CHARS);
+    if (!summary) return;
+    const shortUpdate = isShortAgentUpdate(reply.text);
+    const pending = takePendingToolCalls(session, cid);
+    if (pending.length > 0) {
+      deps.recordEvent("voice_speak", {
+        cid,
+        kind: shortUpdate ? "tool_result_short" : "tool_result",
+        chars: summary.length,
+      });
+      session.connection?.sendToolResponses(
+        pending.map((p) => ({
+          id: p.id,
+          name: p.name,
+          response: {
+            ok: true,
+            agent_id: cid,
+            agent_title: watch.title,
+            short: shortUpdate,
+            result: summary,
+          },
+        })),
+      );
+      return;
+    }
+    deps.recordEvent("voice_speak", {
+      cid,
+      kind: shortUpdate ? "agent_update_short" : "agent_update",
+      chars: summary.length,
+    });
+    session.connection?.sendText(
+      shortUpdate
+        ? `[AGENT_UPDATE_SHORT] Background work in "${watch.title}" finished with a short result (speak it directly in first person): ${summary}`
+        : `[AGENT_UPDATE] Background work in "${watch.title}" finished (give a crisp 1-2 sentence spoken summary): ${summary}`,
+    );
+  };
+
+  const runCrossWatchCheck = async (
+    session: VoiceSession,
+    watch: CrossAgentWatch,
+  ): Promise<void> => {
+    if (session.closed || !session.ready || !session.watches.has(watch.cid)) {
+      return;
+    }
+    if (watch.checkInFlight) {
+      watch.checkDirty = true;
+      return;
+    }
+    watch.checkInFlight = true;
+    try {
+      do {
+        watch.checkDirty = false;
+        if (session.closed || !session.ready || !session.watches.has(watch.cid))
+          break;
+        await checkCrossWatchOnce(session, watch);
+      } while (
+        watch.checkDirty &&
+        !session.closed &&
+        session.ready &&
+        session.watches.has(watch.cid)
+      );
+    } catch {
+    } finally {
+      watch.checkInFlight = false;
+    }
+  };
+
+  const startCrossWatch = (
+    session: VoiceSession,
+    cid: string,
+    title: string,
+    lastSeenEntryId: number,
+  ) => {
+    detachCrossWatch(session, cid);
+    const watch: CrossAgentWatch = {
+      cid,
+      title,
+      lastSeenEntryId,
+      unsubscribe: null,
+      wakeTimer: null,
+      pollTimer: null,
+      checkInFlight: false,
+      checkDirty: false,
+      lastWakeAt: 0,
+    };
+    session.watches.set(cid, watch);
+    if (deps.subscribe) {
+      watch.unsubscribe = deps.subscribe(cid, () => {
+        if (session.closed || !session.ready || !session.watches.has(cid))
+          return;
+        const now = Date.now();
+        const elapsed = now - watch.lastWakeAt;
+        if (elapsed >= SUBSCRIBE_COALESCE_MS) {
+          watch.lastWakeAt = now;
+          if (watch.wakeTimer) {
+            clearTimeout(watch.wakeTimer);
+            watch.wakeTimer = null;
+          }
+          void runCrossWatchCheck(session, watch);
+          return;
+        }
+        if (!watch.wakeTimer) {
+          watch.wakeTimer = setTimeout(() => {
+            watch.wakeTimer = null;
+            watch.lastWakeAt = Date.now();
+            void runCrossWatchCheck(session, watch);
+          }, SUBSCRIBE_COALESCE_MS - elapsed);
+        }
+      });
+    }
+    void runCrossWatchCheck(session, watch);
+  };
+
   const handleLiveToolCalls = async (
     session: VoiceSession,
     calls: readonly VoiceToolCall[],
@@ -519,8 +731,21 @@ export function createVoiceSessionManager(
           if (targetCid === session.cid && session.pendingContextLines.length) {
             await flushVoiceContext(session, targetCid);
           }
+          const subscribe =
+            typeof args.subscribe === "boolean"
+              ? args.subscribe
+              : targetCid === session.cid;
+          const isCrossAgent = targetCid !== session.cid;
+          const baselineEntryId =
+            subscribe && isCrossAgent
+              ? maxEntryId(
+                  await deps
+                    .recentMessages(targetCid, POLL_RECENT_MESSAGES)
+                    .catch(() => []),
+                )
+              : 0;
           const deferResponse =
-            session.thinkingLevel !== "minimal" && targetCid === session.cid;
+            subscribe && session.thinkingLevel !== "minimal";
           const pendingEntry: PendingToolCall | null = deferResponse
             ? { id: call.id, name, targetCid }
             : null;
@@ -537,14 +762,22 @@ export function createVoiceSessionManager(
           deps.recordEvent("voice_sent", {
             cid: targetCid,
             chars: message.length,
+            subscribed: subscribe,
           });
           const info = await deps.getAgent(targetCid).catch(() => null);
+          const agentTitle = info?.title || targetCid;
           sendClient(session.ws, {
             type: "sent",
-            agent: info?.title || targetCid,
+            agent: agentTitle,
             message: trimSnippet(message, 140),
           });
-          if (targetCid === session.cid) void runCheck(session);
+          if (subscribe) {
+            if (isCrossAgent) {
+              startCrossWatch(session, targetCid, agentTitle, baselineEntryId);
+            } else {
+              void runCheck(session);
+            }
+          }
           if (!deferResponse) {
             responses.push({
               id: call.id,
@@ -552,8 +785,84 @@ export function createVoiceSessionManager(
               response: {
                 ok: true,
                 agent_id: targetCid,
-                agent_title: info?.title || targetCid,
-                queued: true,
+                agent_title: agentTitle,
+                sent: true,
+                subscribed: subscribe,
+                ...(subscribe ? { queued: true } : {}),
+              },
+            });
+          }
+        } else if (
+          name === "list_files" ||
+          name === "read_file" ||
+          name === "grep_files"
+        ) {
+          const targetCid =
+            typeof args.agent_id === "string" && args.agent_id.trim()
+              ? args.agent_id.trim()
+              : session.cid;
+          const info = targetCid
+            ? await deps.getAgent(targetCid).catch(() => null)
+            : null;
+          if (!info?.cwd) {
+            responses.push({
+              id: call.id,
+              name,
+              response: {
+                ok: false,
+                error: "Workspace directory is unavailable for this agent.",
+              },
+            });
+            continue;
+          }
+          if (name === "list_files") {
+            const listed = await voiceListFiles(
+              info.cwd,
+              typeof args.path === "string" ? args.path : undefined,
+              args.limit,
+            );
+            responses.push({
+              id: call.id,
+              name,
+              response: {
+                ok: true,
+                agent_id: targetCid,
+                agent_title: info.title || targetCid,
+                ...listed,
+              },
+            });
+          } else if (name === "read_file") {
+            const read = await voiceReadFile(
+              info.cwd,
+              typeof args.path === "string" ? args.path : "",
+              args.offset,
+              args.limit,
+            );
+            responses.push({
+              id: call.id,
+              name,
+              response: {
+                ok: true,
+                agent_id: targetCid,
+                agent_title: info.title || targetCid,
+                ...read,
+              },
+            });
+          } else {
+            const matches = await voiceGrepFiles(
+              info.cwd,
+              typeof args.pattern === "string" ? args.pattern : "",
+              typeof args.path === "string" ? args.path : undefined,
+              args.limit,
+            );
+            responses.push({
+              id: call.id,
+              name,
+              response: {
+                ok: true,
+                agent_id: targetCid,
+                agent_title: info.title || targetCid,
+                ...matches,
               },
             });
           }
@@ -938,6 +1247,7 @@ export function createVoiceSessionManager(
         statusTimer: null,
         wakeTimer: null,
         unsubscribeView: null,
+        watches: new Map(),
         pendingAudio: [],
       };
       sessions.set(ws, session);
@@ -1022,6 +1332,7 @@ export function createVoiceSessionManager(
           );
         }
         clearTimers(session);
+        detachCrossWatch(session, nextCid);
         session.wasRunning = false;
         session.runningSince = null;
         session.lastWorkingSentAt = 0;

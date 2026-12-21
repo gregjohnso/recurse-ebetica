@@ -58,7 +58,7 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
   {
     name: "send_to_agent",
     description:
-      "Start a background coding task, shell command, file read/edit, or heavy analysis asynchronously in this workspace (or another workspace by id).",
+      "Send a background coding task, shell command, edit, or heavy analysis asynchronously to this workspace (or another workspace by id). Use subscribe=true to automatically speak the reply when it finishes, or subscribe=false to fire-and-forget.",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -71,8 +71,92 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
           description:
             "Optional target workspace/agent id; defaults to the active workspace.",
         },
+        subscribe: {
+          type: "BOOLEAN",
+          description:
+            "Optional: true to subscribe and automatically speak the reply when it finishes; false to fire-and-forget without waiting (defaults to true for the active workspace, false for another workspace unless you want to report back).",
+        },
       },
       required: ["message"],
+    },
+  },
+  {
+    name: "list_files",
+    description:
+      "Quickly list files and folders in this workspace (or another workspace by agent_id) without starting a coding turn.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        agent_id: {
+          type: "STRING",
+          description:
+            "Optional workspace/agent id; defaults to the active workspace.",
+        },
+        path: {
+          type: "STRING",
+          description: "Optional relative subfolder inside the workspace.",
+        },
+        limit: {
+          type: "INTEGER",
+          description: "Maximum entries to return (default 60).",
+        },
+      },
+    },
+  },
+  {
+    name: "read_file",
+    description:
+      "Quickly read a text file (such as README.md or source code) in this workspace or another workspace by agent_id without starting a coding turn.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        path: {
+          type: "STRING",
+          description: "Relative file path inside the workspace.",
+        },
+        agent_id: {
+          type: "STRING",
+          description:
+            "Optional workspace/agent id; defaults to the active workspace.",
+        },
+        offset: {
+          type: "INTEGER",
+          description: "1-based starting line number (default 1).",
+        },
+        limit: {
+          type: "INTEGER",
+          description: "Maximum lines to read (default 120).",
+        },
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "grep_files",
+    description:
+      "Quickly search text/code across files in this workspace or another workspace by agent_id without starting a coding turn.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        pattern: {
+          type: "STRING",
+          description: "Literal text or regex pattern to search for.",
+        },
+        agent_id: {
+          type: "STRING",
+          description:
+            "Optional workspace/agent id; defaults to the active workspace.",
+        },
+        path: {
+          type: "STRING",
+          description: "Optional relative subfolder or file to search within.",
+        },
+        limit: {
+          type: "INTEGER",
+          description: "Maximum matching lines to return (default 25).",
+        },
+      },
+      required: ["pattern"],
     },
   },
   {
@@ -310,11 +394,11 @@ export function buildLiveSystemInstruction(
     "The operator always speaks English (en-US). Always transcribe and respond in concise, natural spoken English.",
     'Talk like a sharp engineering teammate, NOT customer support. Default to 1-2 short, direct sentences. NEVER say "I hear your frustration", "I understand your frustration", "I apologize", "I will ensure our communication remains clear", or generic filler like "maintaining low latency and adhering to format rules".',
     'Speak strictly in first person ("On it — checking that now.", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person.',
-    "Know your exact context honestly: right now you have this workspace's project instructions (AGENTS.md), workspace memories, recent conversation history (up to 40 messages), cwd, and running workspaces. You do NOT directly see files on disk, shell output, git history, or older compacted transcripts.",
-    'DELEGATE BY DEFAULT on substantive technical questions: whenever the operator asks about code details, architecture tradeoffs, debugging, logs, git/PR state, file contents, or anything needing deep reasoning or verification, do NOT wing a shallow or generic answer. Give a crisp 1-sentence handoff (e.g., "Let me dig into the code on that.") and invoke send_to_agent so your full background workspace investigates with complete history, files, and tools.',
-    "Answer directly ONLY for quick conversational follow-ups, simple clarifications, or status/facts already clearly present in your loaded context.",
-    "NEVER invent technical explanations, causes, or tool outcomes. If something isn't in your context, say so plainly in one sentence and call send_to_agent to verify.",
-    "HARD RULE: NEVER say you are checking, inspecting, reading, auditing, fixing, running, or deploying anything unless you invoke send_to_agent in that same turn.",
+    "Know your exact context honestly: at connect time you have this workspace's AGENTS.md, memories, recent messages (up to 40), and cwd. For files on disk or another workspace's codebase, use list_files, read_file, grep_files, or read_agent_reply directly — they are fast (~50ms) and let you ground your answer before speaking or brainstorming.",
+    "For quick lookups, reading READMEs/code, or grounding a brainstorm on any workspace, call list_files / read_file / grep_files / read_agent_reply yourself instead of guessing from a title. For edits, running commands, tests, git/PR actions, or deep multi-file investigation, call send_to_agent (pass subscribe=true when you want to report the result back automatically, or subscribe=false for fire-and-forget).",
+    "Answer directly ONLY for quick conversational follow-ups, simple clarifications, or facts already verified in your context or read tools.",
+    "NEVER invent what a project does, technical explanations, causes, or tool outcomes. If something isn't in your context, look it up with read_file/grep_files/list_files/read_agent_reply or delegate via send_to_agent.",
+    "HARD RULE: NEVER say you are checking, inspecting, reading, auditing, fixing, running, or deploying anything unless you invoke a tool in that same turn.",
     "When send_to_agent returns a short result (short: true) or you receive [AGENT_UPDATE_SHORT], speak it directly in first person. When longer (or on [AGENT_UPDATE]), give a 1-2 sentence first-person summary — details are folded in the thread — and offer to read more if asked.",
     "Use read_agent_reply or list_agents when asked for full prior details or which workspaces exist. If asked to read a result verbatim, call read_agent_reply and read it faithfully, skipping only raw markdown punctuation.",
     ...(instructionsBlock
