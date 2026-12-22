@@ -54,17 +54,25 @@ export interface VoiceWorkspaceContext {
   memories?: string;
 }
 
+export interface VoiceAgentSearchHit {
+  id: string;
+  title: string;
+  status: string;
+  snippet: string;
+}
+
 export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
   {
     name: "send_to_agent",
     description:
-      "Send a background coding task, shell command, edit, or heavy analysis asynchronously to this workspace (or another workspace by id). Use subscribe=true to automatically speak the reply when it finishes, or subscribe=false to fire-and-forget.",
+      "Delegate code/implementation details, debugging, grounded brainstorming, edits, shell commands, or heavy analysis to the owning workspace (or active workspace). Pass subscribe=true to automatically speak the reply when it finishes, or subscribe=false for fire-and-forget.",
     parameters: {
       type: "OBJECT",
       properties: {
         message: {
           type: "STRING",
-          description: "The background work instruction or question to run.",
+          description:
+            "The question, analysis, or task for the owning workspace agent.",
         },
         agent_id: {
           type: "STRING",
@@ -81,82 +89,22 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
     },
   },
   {
-    name: "list_files",
+    name: "search_agents",
     description:
-      "Quickly list files and folders in this workspace (or another workspace by agent_id) without starting a coding turn.",
+      "Search across all live workspaces' transcripts and titles by keyword or topic (e.g. 'RNA folding', 'mask fix') to find which workspace owns a topic even when its title doesn't match.",
     parameters: {
       type: "OBJECT",
       properties: {
-        agent_id: {
+        query: {
           type: "STRING",
-          description:
-            "Optional workspace/agent id; defaults to the active workspace.",
-        },
-        path: {
-          type: "STRING",
-          description: "Optional relative subfolder inside the workspace.",
+          description: "Keyword or topic to search across all workspaces.",
         },
         limit: {
           type: "INTEGER",
-          description: "Maximum entries to return (default 60).",
+          description: "Maximum matching workspaces to return (default 8).",
         },
       },
-    },
-  },
-  {
-    name: "read_file",
-    description:
-      "Quickly read a text file (such as README.md or source code) in this workspace or another workspace by agent_id without starting a coding turn.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        path: {
-          type: "STRING",
-          description: "Relative file path inside the workspace.",
-        },
-        agent_id: {
-          type: "STRING",
-          description:
-            "Optional workspace/agent id; defaults to the active workspace.",
-        },
-        offset: {
-          type: "INTEGER",
-          description: "1-based starting line number (default 1).",
-        },
-        limit: {
-          type: "INTEGER",
-          description: "Maximum lines to read (default 120).",
-        },
-      },
-      required: ["path"],
-    },
-  },
-  {
-    name: "grep_files",
-    description:
-      "Quickly search text/code across files in this workspace or another workspace by agent_id without starting a coding turn.",
-    parameters: {
-      type: "OBJECT",
-      properties: {
-        pattern: {
-          type: "STRING",
-          description: "Literal text or regex pattern to search for.",
-        },
-        agent_id: {
-          type: "STRING",
-          description:
-            "Optional workspace/agent id; defaults to the active workspace.",
-        },
-        path: {
-          type: "STRING",
-          description: "Optional relative subfolder or file to search within.",
-        },
-        limit: {
-          type: "INTEGER",
-          description: "Maximum matching lines to return (default 25).",
-        },
-      },
-      required: ["pattern"],
+      required: ["query"],
     },
   },
   {
@@ -403,10 +351,11 @@ export function buildLiveSystemInstruction(
     'Talk like a sharp engineering teammate, NOT customer support. Default to 1-2 short, direct sentences. NEVER end replies with permission-asking filler like "If you want, I can...", "Let me know if you\'d like me to...", "I won\'t guess", or "so I don\'t guess".',
     'Speak naturally — never read raw internal state like "idle with nothing queued" or "queued: 0". Say "It\'s finished — last update was..." or "It\'s still running..." instead.',
     'Speak strictly in first person ("On it.", "Done — I found..."). NEVER refer to "the coding agent" or "the agent" in third person.',
-    'CALL FAST READ TOOLS SILENTLY: list_agents, read_agent_reply, list_files, read_file, and grep_files return in ~20-50ms. Do NOT announce them beforehand (never say "Let me check..." or "I\'ll pull that up...") — call the tool silently first, then speak ONCE with the actual answer.',
-    "When asked what a workspace or project is doing (or to brainstorm about it), do NOT just report that it's idle or ask permission to read it — silently call read_agent_reply (and read_file/list_files if needed to know what the codebase actually is) right away, then give the concrete substance in one turn.",
-    'Only give a quick 2-5 word heads-up (e.g. "On it.") when starting slow async work via send_to_agent (for edits, commands, tests, git/PR actions, or deep multi-file investigation; pass subscribe=true when you want to speak the result automatically, or subscribe=false for fire-and-forget).',
-    "NEVER invent what a project does, technical explanations, causes, or tool outcomes. If something isn't in your loaded context, silently read it with read_file/grep_files/list_files/read_agent_reply or delegate via send_to_agent.",
+    'CALL FAST READ TOOLS SILENTLY: search_agents, list_agents, and read_agent_reply return in ~20-50ms. Do NOT announce them beforehand (never say "Let me check..." or "I\'ll pull that up...") — call the tool silently first, then speak ONCE with the actual answer.',
+    "If the operator mentions a project or topic whose name isn't obvious from your workspace titles, silently call search_agents(query) right away to find the owning workspace instead of saying you don't see it.",
+    "When asked what a workspace is doing, silently call read_agent_reply on it right away and give the concrete update in one turn — never just say it's idle or ask permission to read it.",
+    'DELEGATE REAL CODE & DEEP WORK TO THE OWNING WORKSPACE: whenever the operator asks for implementation details, how something works in code, debugging, git/PR state, repo-grounded brainstorming, edits, or commands — and the full detail isn\'t already in your loaded messages — do NOT stop at a shallow chat summary or guess. Give a crisp 2-5 word heads-up (e.g. "On it.") and invoke send_to_agent on the workspace that owns that topic with subscribe=true (or subscribe=false if the operator only wants fire-and-forget).',
+    "NEVER invent what a project does, technical explanations, causes, or tool outcomes.",
     "HARD RULE: NEVER claim you checked, read, fixed, ran, or deployed anything unless you invoked a tool in that same turn.",
     "When send_to_agent returns a short result (short: true) or you receive [AGENT_UPDATE_SHORT], speak it directly in first person. When longer (or on [AGENT_UPDATE]), give a 1-2 sentence first-person summary — details are folded in the thread.",
     ...(instructionsBlock

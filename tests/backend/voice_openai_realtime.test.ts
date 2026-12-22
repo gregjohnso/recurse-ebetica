@@ -172,9 +172,7 @@ describe("OpenAI Realtime voice provider", () => {
       expect(update.session.audio.input.format.rate).toBe(24_000);
       expect(update.session.tools.map((t) => t.name)).toEqual([
         "send_to_agent",
-        "list_files",
-        "read_file",
-        "grep_files",
+        "search_agents",
         "read_agent_reply",
         "list_agents",
       ]);
@@ -185,7 +183,10 @@ describe("OpenAI Realtime voice provider", () => {
       expect(
         update.session.tools[0]?.parameters.properties.subscribe?.type,
       ).toBe("boolean");
-      expect(update.session.tools[4]?.parameters.properties.limit?.type).toBe(
+      expect(update.session.tools[1]?.parameters.properties.query?.type).toBe(
+        "string",
+      );
+      expect(update.session.tools[2]?.parameters.properties.limit?.type).toBe(
         "integer",
       );
       expect(

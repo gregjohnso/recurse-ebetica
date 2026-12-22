@@ -19,6 +19,7 @@ import {
   type VoiceTurnMeta,
 } from "./session";
 import type {
+  VoiceAgentSearchHit,
   VoiceAgentSummary,
   VoiceLiveState,
   VoiceMessageSnippet,
@@ -32,6 +33,7 @@ export interface VoiceRoutesDeps {
   apiKey?(): Promise<string | null>;
   upstreamUrl?: string;
   listAgents(): VoiceAgentSummary[];
+  searchAgents?(query: string, limit: number): Promise<VoiceAgentSearchHit[]>;
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
   workspaceContext?(cid: string): Promise<VoiceWorkspaceContext | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
@@ -129,6 +131,7 @@ export function registerVoiceRoutes(router: Router, deps: VoiceRoutesDeps) {
     (id) => (id ? providerById.get(id) : providers[0]),
     {
       listAgents: deps.listAgents,
+      searchAgents: deps.searchAgents,
       getAgent: deps.getAgent,
       workspaceContext: deps.workspaceContext,
       recentMessages: deps.recentMessages,

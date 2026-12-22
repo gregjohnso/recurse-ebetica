@@ -16,11 +16,6 @@ import {
   type VoiceToolResponse,
 } from "./provider";
 import {
-  voiceGrepFiles,
-  voiceListFiles,
-  voiceReadFile,
-} from "./workspace_tools";
-import {
   LIVE_CONNECT_MESSAGES,
   LIVE_SWITCH_MESSAGES,
   LIVE_TOOL_DECLARATIONS,
@@ -31,6 +26,7 @@ import {
   buildLiveSystemInstruction,
   isShortAgentUpdate,
   trimSnippet,
+  type VoiceAgentSearchHit,
   type VoiceAgentSummary,
   type VoiceLiveState,
   type VoiceMessageSnippet,
@@ -58,6 +54,7 @@ export interface VoiceTurnMeta {
 
 export interface VoiceSessionDeps {
   listAgents(): VoiceAgentSummary[];
+  searchAgents?(query: string, limit: number): Promise<VoiceAgentSearchHit[]>;
   getAgent(cid: string): Promise<VoiceAgentSummary | null>;
   workspaceContext?(cid: string): Promise<VoiceWorkspaceContext | null>;
   recentMessages(cid: string, limit: number): Promise<VoiceMessageSnippet[]>;
@@ -792,80 +789,47 @@ export function createVoiceSessionManager(
               },
             });
           }
-        } else if (
-          name === "list_files" ||
-          name === "read_file" ||
-          name === "grep_files"
-        ) {
-          const targetCid =
-            typeof args.agent_id === "string" && args.agent_id.trim()
-              ? args.agent_id.trim()
-              : session.cid;
-          const info = targetCid
-            ? await deps.getAgent(targetCid).catch(() => null)
-            : null;
-          if (!info?.cwd) {
+        } else if (name === "search_agents") {
+          const query = typeof args.query === "string" ? args.query.trim() : "";
+          const limit = Math.max(1, Math.min(12, Number(args.limit) || 8));
+          if (!query) {
             responses.push({
               id: call.id,
               name,
-              response: {
-                ok: false,
-                error: "Workspace directory is unavailable for this agent.",
-              },
+              response: { ok: false, error: "query is required" },
             });
             continue;
           }
-          if (name === "list_files") {
-            const listed = await voiceListFiles(
-              info.cwd,
-              typeof args.path === "string" ? args.path : undefined,
-              args.limit,
-            );
-            responses.push({
-              id: call.id,
-              name,
-              response: {
-                ok: true,
-                agent_id: targetCid,
-                agent_title: info.title || targetCid,
-                ...listed,
-              },
-            });
-          } else if (name === "read_file") {
-            const read = await voiceReadFile(
-              info.cwd,
-              typeof args.path === "string" ? args.path : "",
-              args.offset,
-              args.limit,
-            );
-            responses.push({
-              id: call.id,
-              name,
-              response: {
-                ok: true,
-                agent_id: targetCid,
-                agent_title: info.title || targetCid,
-                ...read,
-              },
-            });
+          let matches: VoiceAgentSearchHit[] = [];
+          if (deps.searchAgents) {
+            matches = await deps.searchAgents(query, limit).catch(() => []);
           } else {
-            const matches = await voiceGrepFiles(
-              info.cwd,
-              typeof args.pattern === "string" ? args.pattern : "",
-              typeof args.path === "string" ? args.path : undefined,
-              args.limit,
-            );
-            responses.push({
-              id: call.id,
-              name,
-              response: {
-                ok: true,
-                agent_id: targetCid,
-                agent_title: info.title || targetCid,
-                ...matches,
-              },
-            });
+            const q = query.toLowerCase();
+            matches = deps
+              .listAgents()
+              .filter(
+                (a) =>
+                  a.title.toLowerCase().includes(q) ||
+                  a.id.toLowerCase().includes(q) ||
+                  (a.cwd?.toLowerCase().includes(q) ?? false),
+              )
+              .slice(0, limit)
+              .map((a) => ({
+                id: a.id,
+                title: a.title || a.id,
+                status: a.status,
+                snippet: a.cwd || a.title || a.id,
+              }));
           }
+          responses.push({
+            id: call.id,
+            name,
+            response: {
+              ok: true,
+              query,
+              matches,
+            },
+          });
         } else if (name === "read_agent_reply") {
           const targetCid =
             typeof args.agent_id === "string" && args.agent_id.trim()

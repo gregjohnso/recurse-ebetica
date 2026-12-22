@@ -436,18 +436,11 @@ test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid
     });
     expect(
       setupMsg?.tools?.[0]?.functionDeclarations?.map((d) => d.behavior),
-    ).toEqual([
-      "NON_BLOCKING",
-      "NON_BLOCKING",
-      "NON_BLOCKING",
-      "NON_BLOCKING",
-      "NON_BLOCKING",
-      "NON_BLOCKING",
-    ]);
+    ).toEqual(["NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING"]);
     const sysText = setupMsg?.systemInstruction?.parts?.[0]?.text ?? "";
     expect(sysText).toContain("Always run pytest before pushing.");
     expect(sysText).toContain("use copyfile backend on NFS.");
-    expect(sysText).toContain("list_files");
+    expect(sysText).toContain("search_agents");
     expect(sysText).toContain("send_to_agent");
 
     // 2. Zero idle polling: once ready and idle, recentMessages is NOT polled.

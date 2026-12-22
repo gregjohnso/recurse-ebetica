@@ -80,7 +80,7 @@ import { registerLoginRoutes } from "./login";
 import { registerTwoFactorRoutes } from "./two_factor";
 import { registerUiTiming } from "./ui_timing";
 import { registerMessageSearch } from "./message_search";
-import { backfillMessageSearch } from "../search";
+import { backfillMessageSearch, selectSearchTargets } from "../search";
 import {
   LoginThrottle,
   loopbackAuthenticated,
@@ -714,6 +714,74 @@ export async function buildApp(options: AppOptions): Promise<App> {
                 ? c.workdir
                 : null,
         })),
+    searchAgents: async (query, limit) => {
+      const q = query.trim();
+      if (!q) return [];
+      const liveRows = searchable().filter((r) => !r.side_of);
+      const byCid = new Map(
+        conversations
+          .allConvs({ withPending: false })
+          .map((c) => [String(c.id), c]),
+      );
+      const seen = new Set<string>();
+      const out: Array<{
+        id: string;
+        title: string;
+        status: string;
+        snippet: string;
+      }> = [];
+      const addHit = (cid: string, snippet: string) => {
+        if (seen.has(cid) || out.length >= limit) return;
+        const conv = byCid.get(cid);
+        if (!conv || typeof conv.side_of === "string") return;
+        seen.add(cid);
+        const [liveStatus] = durable.liveStatus(cid);
+        out.push({
+          id: cid,
+          title:
+            typeof conv.title === "string" && conv.title ? conv.title : cid,
+          status:
+            liveStatus ||
+            (typeof conv.status === "string" ? conv.status : "idle"),
+          snippet: snippet.replace(/\s+/g, " ").trim().slice(0, 220),
+        });
+      };
+      // Match workspace titles first, then search full live transcripts.
+      const lower = q.toLowerCase();
+      for (const row of liveRows) {
+        const title = typeof row.title === "string" ? row.title : "";
+        if (title.toLowerCase().includes(lower)) {
+          addHit(row.id, `Title match: ${title}`);
+        }
+      }
+      if (out.length < limit) {
+        const signal = AbortSignal.timeout(4_000);
+        const targets = await selectSearchTargets(
+          {
+            live: () => liveRows,
+            target: (cid) => durable.searchTarget(cid),
+            archive: durable.archive,
+          },
+          { target: "", tree: false, all: true, deleted: false },
+          signal,
+        ).catch(() => []);
+        if (targets.length > 0) {
+          const result = await durable.messageSearch
+            .search(targets, {
+              query: q,
+              limit: Math.max(limit * 4, 24),
+              conversationOnly: true,
+              signal,
+            })
+            .catch(() => null);
+          for (const hit of result?.hits ?? []) {
+            addHit(hit.cid, hit.snippet);
+            if (out.length >= limit) break;
+          }
+        }
+      }
+      return out;
+    },
     getAgent: async (cid) => {
       const c = conversations.load(cid, { withPending: false });
       if (!c) return null;

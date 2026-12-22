@@ -1,20 +1,5 @@
-// Tests read-only voice workspace tools (list_files, read_file, grep_files)
-// including confinement/secret refusal, plus optional send_to_agent subscribe.
+// Tests voice search_agents cross-workspace discovery and optional send_to_agent subscribe.
 import { describe, expect, test } from "bun:test";
-import {
-  mkdtempSync,
-  mkdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  voiceGrepFiles,
-  voiceListFiles,
-  voiceReadFile,
-} from "../../src/web/voice/workspace_tools";
 import { registerVoiceRoutes } from "../../src/web/voice";
 import type {
   VoiceBackendConnection,
@@ -25,55 +10,8 @@ import type {
 import { Router, jsonResponse } from "../../src/web/router";
 import { startServer } from "../../src/server";
 
-describe("voice read-only workspace tools", () => {
-  test("lists, reads, and greps workspace files while refusing escapes, symlinks, binaries, and secrets", async () => {
-    const base = mkdtempSync(join(tmpdir(), "voice-ws-tools-"));
-    const root = join(base, "repo");
-    const outside = join(base, "outside.txt");
-    mkdirSync(join(root, "src"), { recursive: true });
-    writeFileSync(outside, "top secret outside\n");
-    writeFileSync(
-      join(root, "README.md"),
-      "# Reef Dashboard\n3D WASM coral sim.\n",
-    );
-    writeFileSync(join(root, "src/sim.rs"), "pub fn tick_coral() {}\n");
-    writeFileSync(join(root, ".env"), "OPENAI_API_KEY=sk-secret\n");
-    writeFileSync(join(root, "auth.json"), '{"key":"secret"}\n');
-    writeFileSync(join(root, "bin.dat"), Buffer.from([0x00, 0x01, 0x02]));
-    symlinkSync(outside, join(root, "escape.txt"));
-
-    try {
-      const listed = await voiceListFiles(root);
-      const names = listed.entries.map((e) => e.name);
-      expect(names).toContain("src/");
-      expect(names).toContain("README.md");
-      expect(names).not.toContain(".env");
-      expect(names).not.toContain("auth.json");
-
-      const readme = await voiceReadFile(root, "README.md");
-      expect(readme.content).toContain("Reef Dashboard");
-      expect(readme.totalLines).toBe(3);
-
-      const grepped = await voiceGrepFiles(root, "tick_coral");
-      expect(grepped.matches.some((m) => m.includes("src/sim.rs"))).toBe(true);
-
-      const secretGrep = await voiceGrepFiles(root, "sk-secret");
-      expect(secretGrep.matches).toEqual([]);
-
-      await expect(voiceReadFile(root, "../outside.txt")).rejects.toThrow();
-      await expect(voiceReadFile(root, "escape.txt")).rejects.toThrow();
-      await expect(voiceReadFile(root, ".env")).rejects.toThrow();
-      await expect(voiceReadFile(root, "auth.json")).rejects.toThrow();
-      await expect(voiceReadFile(root, "bin.dat")).rejects.toThrow();
-    } finally {
-      rmSync(base, { recursive: true, force: true });
-    }
-  });
-
-  test("send_to_agent supports optional subscribe=true (cross-agent reply) and subscribe=false (fire-and-forget)", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "voice-session-tools-"));
-    writeFileSync(join(dir, "README.md"), "# Reef Sim\nRust WASM 3D tank.\n");
-
+describe("voice search_agents and optional send_to_agent subscribe", () => {
+  test("search_agents finds workspaces by transcript content and send_to_agent honors subscribe=true/false", async () => {
     let emitBackend!: (ev: VoiceBackendEvent) => void;
     const toolResponses: VoiceToolResponse[] = [];
     const subscribers = new Map<string, Set<() => void>>();
@@ -88,7 +26,6 @@ describe("voice read-only workspace tools", () => {
       ["main", "idle"],
       ["reef", "idle"],
     ]);
-    const delivered: Array<{ cid: string; content: string }> = [];
 
     const fakeProvider: VoiceProvider = {
       capabilities: {
@@ -119,21 +56,39 @@ describe("voice read-only workspace tools", () => {
     const voice = registerVoiceRoutes(router, {
       providers: [fakeProvider],
       listAgents: () => [
-        { id: "main", title: "recurse", status: "idle", queued: 0, cwd: dir },
+        { id: "main", title: "recurse", status: "idle", queued: 0, cwd: null },
+        {
+          id: "rna",
+          title: "test PDF with GLM",
+          status: "idle",
+          queued: 0,
+          cwd: null,
+        },
         {
           id: "reef",
           title: "reef tank",
           status: statusByCid.get("reef") || "idle",
           queued: 0,
-          cwd: dir,
+          cwd: null,
         },
       ],
+      searchAgents: async (query) =>
+        query.toLowerCase().includes("rna")
+          ? [
+              {
+                id: "rna",
+                title: "test PDF with GLM",
+                status: "idle",
+                snippet: "Strong RNA folding benchmark results with baselines.",
+              },
+            ]
+          : [],
       getAgent: async (cid) => ({
         id: cid,
         title: cid === "reef" ? "reef tank" : "recurse",
         status: statusByCid.get(cid) || "idle",
         queued: 0,
-        cwd: dir,
+        cwd: null,
       }),
       recentMessages: async (cid) => messagesByCid.get(cid) || [],
       liveState: async (cid) => ({ status: statusByCid.get(cid) || "idle" }),
@@ -146,10 +101,7 @@ describe("voice read-only workspace tools", () => {
         set.add(fn);
         return () => set!.delete(fn);
       },
-      deliver: async (cid, content) => {
-        delivered.push({ cid, content });
-        return "msg-1";
-      },
+      deliver: async () => "msg-1",
       statusIntervalMs: 50,
     });
 
@@ -182,23 +134,27 @@ describe("voice read-only workspace tools", () => {
         });
       });
 
-      // 1. Direct read_file tool call works immediately on another agent ("reef")
+      // 1. search_agents finds "test PDF with GLM" when searching for "RNA folding"
       emitBackend({
         type: "toolCalls",
         calls: [
           {
-            id: "c_read",
-            name: "read_file",
-            args: { agent_id: "reef", path: "README.md" },
+            id: "c_search",
+            name: "search_agents",
+            args: { query: "RNA folding" },
           },
         ],
       });
       await new Promise((r) => setTimeout(r, 80));
-      const readRes = toolResponses.find((r) => r.id === "c_read");
-      expect(readRes?.response.ok).toBe(true);
-      expect(String(readRes?.response.content)).toContain("Rust WASM 3D tank");
+      const searchRes = toolResponses.find((r) => r.id === "c_search");
+      expect(searchRes?.response.ok).toBe(true);
+      expect(
+        (
+          searchRes?.response.matches as Array<{ id: string; title: string }>
+        )[0],
+      ).toMatchObject({ id: "rna", title: "test PDF with GLM" });
 
-      // 2. Fire-and-forget cross-agent send (subscribe: false) responds immediately and does NOT subscribe
+      // 2. Fire-and-forget cross-agent send (subscribe: false)
       emitBackend({
         type: "toolCalls",
         calls: [
@@ -219,7 +175,7 @@ describe("voice read-only workspace tools", () => {
       expect(fireRes?.response.subscribed).toBe(false);
       expect(subscribers.get("reef")?.size ?? 0).toBe(0);
 
-      // 3. Subscribed cross-agent send (subscribe: true) defers toolResponse until reef finishes!
+      // 3. Subscribed cross-agent send (subscribe: true) defers until reply arrives
       statusByCid.set("reef", "running");
       emitBackend({
         type: "toolCalls",
@@ -229,7 +185,7 @@ describe("voice read-only workspace tools", () => {
             name: "send_to_agent",
             args: {
               agent_id: "reef",
-              message: "summarize features",
+              message: "explain mask fix in detail",
               subscribe: true,
             },
           },
@@ -239,11 +195,10 @@ describe("voice read-only workspace tools", () => {
       expect(toolResponses.find((r) => r.id === "c_sub")).toBeUndefined();
       expect(subscribers.get("reef")?.size).toBe(1);
 
-      // Simulate reef completing its reply and firing its view subscriber
       messagesByCid.get("reef")!.push({
         id: 11,
         role: "assistant",
-        text: "Reef sim renders 3D corals and fish in WASM.",
+        text: "CountTokenEncoder injects the learned mask token and renormalizes weights.",
       });
       statusByCid.set("reef", "idle");
       for (const fn of subscribers.get("reef") ?? []) fn();
@@ -252,17 +207,13 @@ describe("voice read-only workspace tools", () => {
       const subRes = toolResponses.find((r) => r.id === "c_sub");
       expect(subRes?.response.ok).toBe(true);
       expect(subRes?.response.agent_title).toBe("reef tank");
-      expect(String(subRes?.response.result)).toContain(
-        "3D corals and fish in WASM",
-      );
-      // One-shot cross-agent watch detaches cleanly after delivering
+      expect(String(subRes?.response.result)).toContain("CountTokenEncoder");
       expect(subscribers.get("reef")?.size ?? 0).toBe(0);
 
       ws.close();
     } finally {
       await voice.close();
       await running.close();
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
