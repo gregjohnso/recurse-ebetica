@@ -206,7 +206,7 @@ export function createOpenAIRealtimeProvider(
                   },
                   turn_detection: {
                     type: "semantic_vad",
-                    eagerness: "high",
+                    eagerness: "medium",
                     create_response: true,
                     interrupt_response: true,
                   },
@@ -445,6 +445,7 @@ export function createOpenAIRealtimeProvider(
           if (activeResponse) {
             sendJson({ type: "response.cancel" });
           }
+          sendJson({ type: "input_audio_buffer.clear" });
         },
 
         close(reason?: string) {
