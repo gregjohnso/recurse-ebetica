@@ -40,7 +40,7 @@ import { configureBoxCommentOffer } from "./comments/box/index.js";
 configureAgentFocus(renderSidebar);
 configureArtifactRendering(renderContent);
 configureBoxCommentOffer(offerBoxComment);
-configureRowPaint({ paint, anchoredPaint });
+configureRowPaint({ paint, anchoredPaint, paintOlderPrepend });
 configureThreadTemplates(threadRender, commentOutbox);
 configureDisclosure(threadState, threadState.loadOlder);
 threadState.configureRowFileUpdates(files);
@@ -140,6 +140,7 @@ import {
   anchoredPaint,
   configureThreadTemplates,
   paint,
+  paintOlderPrepend,
   prepareOperatorSendScroll,
   toggleLatestTurnEye,
 } from "./conversation/thread.js";

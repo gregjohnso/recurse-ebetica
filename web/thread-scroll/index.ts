@@ -11,6 +11,7 @@ export {
   followThreadBottom,
   jumpThreadScroll,
   queueThreadJump,
+  recentProgrammaticScroll,
   recordThreadScroll,
   scrollThreadForReader,
   threadJumpAwaited,

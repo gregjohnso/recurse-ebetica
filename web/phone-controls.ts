@@ -2,6 +2,7 @@
 // title bar instead of below the composer. Scrolling the thread down by hand
 // slides them away; scrolling up brings them back.
 import { $ } from "./dom.js";
+import { recentProgrammaticScroll } from "./thread-scroll/index.js";
 
 const phone = matchMedia("(max-width: 700px)");
 const embedded = document.documentElement.hasAttribute("data-embed");
@@ -35,6 +36,10 @@ scroll.addEventListener(
     // measuring within the real range keeps that bounce from moving them.
     const end = scroll.scrollHeight - scroll.clientHeight;
     const top = Math.min(Math.max(scroll.scrollTop, 0), end);
+    if (recentProgrammaticScroll()) {
+      last = top;
+      return;
+    }
     const delta = top - last;
     last = top;
     // Spec: Only the reader's own scrolling (and its momentum) moves them;

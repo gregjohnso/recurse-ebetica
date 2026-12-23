@@ -8,10 +8,15 @@ export let anchoredPaint: (
   conv: Conversation,
   anchor: ScrollAnchorRow | null,
 ) => void;
+export let paintOlderPrepend: (
+  conv: Conversation,
+  preserveBottom: boolean,
+) => void;
 
 export function configureRowPaint(actions: {
   paint: typeof paint;
   anchoredPaint: typeof anchoredPaint;
+  paintOlderPrepend: typeof paintOlderPrepend;
 }): void {
-  ({ paint, anchoredPaint } = actions);
+  ({ paint, anchoredPaint, paintOlderPrepend } = actions);
 }

@@ -19,6 +19,7 @@ import { rowIdFromMessageId } from "../row-thread-state/row-thread.js";
 import { renderedMessageEntries, revealRowMessage } from "./disclosure.js";
 import { followLatestReply, paint, releaseBottomFollow } from "./thread.js";
 import {
+  BOTTOM_FOLLOW_THRESHOLD_PX,
   jumpThreadScroll,
   queueThreadJump,
   threadJumpAwaited,
@@ -247,7 +248,19 @@ new ResizeObserver(fillViewport).observe(scrollEl, { box: "content-box" });
 scrollEl.addEventListener(
   "scroll",
   () => {
-    if (scrollEl.scrollTop < 300) loadOlder();
+    const height = scrollEl.clientHeight;
+    if (!height || scrollEl.scrollHeight <= height + 1) return;
+    const top = scrollEl.scrollTop;
+    const fromBottom = scrollEl.scrollHeight - top - height;
+    // Trigger ~0.8 screens ahead so mobile flicks load older history before
+    // slamming into scrollTop=0 rubber-band bounce, without firing while
+    // pinned to the bottom of a short initial thread.
+    const threshold = Math.max(400, Math.round(height * 0.8));
+    if (
+      top < threshold &&
+      (fromBottom > BOTTOM_FOLLOW_THRESHOLD_PX || top < 120)
+    )
+      loadOlder();
   },
   { passive: true },
 );

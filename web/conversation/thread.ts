@@ -938,6 +938,60 @@ export function renderThread(conv: Conversation): void {
   conversationPainted(conv.id);
 }
 
+// Prepends an older page without losing the reader's visible row or snapping
+// back to the bottom on short/mobile viewports. Keeps the anchor hold across
+// the immediate post-paint frame so async layout (images/Mermaid/KaTeX) above
+// the viewport cannot push the reader away.
+export function paintOlderPrepend(
+  conv: Conversation,
+  preserveBottom: boolean,
+): void {
+  if (
+    preserveBottom &&
+    bottomFollowConversation === conv.id &&
+    !viewportHold &&
+    !pinHeld()
+  ) {
+    paint(conv);
+    return;
+  }
+  const prevHeight = scrollEl.scrollHeight;
+  const prevTop = Math.max(0, scrollEl.scrollTop);
+  let anchorHold = viewportHold?.conversation === conv.id ? viewportHold : null;
+  if (!anchorHold) {
+    const saved = captureViewport(
+      scrollEl,
+      [...msgsEl.querySelectorAll<HTMLElement>("[data-row-id]")],
+      true,
+    );
+    if (saved) {
+      anchorHold = { ...saved, conversation: conv.id, revealed: true };
+      viewportHold = anchorHold;
+    }
+  }
+  bottomFollowConversation = null;
+  cancelThreadBottom();
+  paint(conv);
+  if (anchorHold && !heldRowElement(anchorHold)) {
+    writeThreadScroll(
+      prevTop + Math.max(0, scrollEl.scrollHeight - prevHeight),
+    );
+  } else if (!anchorHold) {
+    writeThreadScroll(
+      prevTop + Math.max(0, scrollEl.scrollHeight - prevHeight),
+    );
+  }
+  if (anchorHold) {
+    const settled = anchorHold;
+    const settledScrollTop = scrollEl.scrollTop;
+    requestAnimationFrame(() => {
+      if (viewportHold !== settled) return;
+      if (Math.abs(scrollEl.scrollTop - settledScrollTop) > 1) return;
+      applyViewportHold();
+    });
+  }
+}
+
 // Captures all drawn state: turn identity/open state/summary plus volatile
 // draft and pending content/sender, so equal counts cannot mask changes.
 export function convHash(conv: Conversation): string {

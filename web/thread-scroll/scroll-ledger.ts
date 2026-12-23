@@ -11,10 +11,18 @@ const scrollEl = readOnly as unknown as HTMLElement;
 let recorded = 0;
 let jumpTarget: number | null = null;
 let jumpQueued = false;
+let lastProgrammaticWrite = -Infinity;
+
+/** True right after an explicit app scroll write so chrome ignores the jump. */
+export function recentProgrammaticScroll(windowMs = 120): boolean {
+  return performance.now() - lastProgrammaticWrite <= windowMs;
+}
 
 /** Writes the thread offset and records where the browser landed it. */
 export function writeThreadScroll(top: number): number {
   jumpTarget = null;
+  pendingBottom = false;
+  lastProgrammaticWrite = performance.now();
   scrollEl.scrollTop = top;
   return (recorded = scrollEl.scrollTop);
 }

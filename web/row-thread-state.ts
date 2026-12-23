@@ -20,9 +20,58 @@ import {
   rowThreadCleared,
 } from "./row-thread-state/index.js";
 import { pruneOptimistic } from "./pending-queue/index.js";
-import { writeThreadScroll } from "./thread-scroll/index.js";
-import { paint } from "./thread-render/index.js";
+import { paint, paintOlderPrepend } from "./thread-render/index.js";
 import type { Conversation, Turn } from "./types.js";
+
+let scrollTouchActive = false;
+const touchSettleWaiters = new Set<() => void>();
+const flushTouchSettle = () => {
+  if (scrollTouchActive || scrollEl.scrollTop < 0) return;
+  for (const resolve of touchSettleWaiters) resolve();
+  touchSettleWaiters.clear();
+};
+scrollEl.addEventListener(
+  "touchstart",
+  () => {
+    scrollTouchActive = true;
+  },
+  { passive: true },
+);
+for (const ev of ["touchend", "touchcancel"] as const) {
+  scrollEl.addEventListener(
+    ev,
+    () => {
+      scrollTouchActive = false;
+      flushTouchSettle();
+    },
+    { passive: true },
+  );
+}
+scrollEl.addEventListener(
+  "scroll",
+  () => {
+    if (touchSettleWaiters.size > 0) flushTouchSettle();
+  },
+  { passive: true },
+);
+
+// Avoid mutating DOM/scrollTop while a finger is actively dragging or during
+// iOS negative rubber-band overscroll; caps wait so a held finger never stalls.
+function waitForTouchSettle(maxMs = 350): Promise<void> {
+  if (!scrollTouchActive && scrollEl.scrollTop >= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      touchSettleWaiters.delete(done);
+      resolve();
+    };
+    const timer = window.setTimeout(done, maxMs);
+    touchSettleWaiters.add(done);
+  });
+}
 
 interface RowFileUpdates {
   invalidateFiles(id: string): void;
@@ -375,6 +424,7 @@ export async function loadOlderRows(
     );
     if (!r.ok) return;
     const page = (await r.json()) as ViewPage;
+    await waitForTouchSettle();
     if (conv.id !== renderedConvId || generation !== renderedLogGeneration)
       return;
     if (!readSerialApplies(epoch, rowThreadEpoch.get(conv.id))) return;
@@ -393,10 +443,12 @@ export async function loadOlderRows(
       paint(state.currentConv?.id === conv.id ? state.currentConv : conv);
       return;
     }
-    const prevHeight = scrollEl.scrollHeight;
-    const prevTop = scrollEl.scrollTop;
-    paint(state.currentConv?.id === conv.id ? state.currentConv : conv);
-    writeThreadScroll(prevTop + scrollEl.scrollHeight - prevHeight);
+    const preserveBottom =
+      refill && scrollEl.scrollHeight <= scrollEl.clientHeight + 1;
+    paintOlderPrepend(
+      state.currentConv?.id === conv.id ? state.currentConv : conv,
+      preserveBottom,
+    );
   } catch {
   } finally {
     loadingOlder = false;

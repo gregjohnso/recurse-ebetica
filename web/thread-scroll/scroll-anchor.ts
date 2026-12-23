@@ -85,8 +85,10 @@ interface SavedViewportRow {
 export function captureViewport(
   viewport: ScrollAnchorViewport,
   rows: readonly SavedViewportRow[],
+  force = false,
 ): SavedViewport | null {
   if (
+    !force &&
     isPinnedToBottom(
       viewport.scrollHeight,
       viewport.scrollTop,
