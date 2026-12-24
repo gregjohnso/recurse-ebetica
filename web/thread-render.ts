@@ -39,6 +39,7 @@ import {
   agentAttachmentLayout,
   agentAttachmentView,
 } from "./agent-attachments.js";
+import { videoPlayerTemplate } from "./video-player.js";
 import { showFileInPane } from "./files.js";
 import {
   activityHasUsage,
@@ -542,6 +543,25 @@ function assistantAttachments(
                     >${view.name}</span
                   >`}
           </a>
+        </div>`;
+      }
+      if (view.kind === "video") {
+        return html`<div class="agent-attachment-item video">
+          ${videoPlayerTemplate({ src: view.mediaHref, label: view.name })}
+          <div class="agent-attachment-video-foot">
+            <span class="image-filename" title=${view.path ?? view.name}
+              >${view.name}</span
+            >
+            <a
+              class="agent-attachment-file-download"
+              href=${view.href}
+              download=${view.downloadName}
+              data-bytes=${item.size ?? ""}
+              aria-label=${view.downloadLabel}
+            >
+              ${downloadIcon}
+            </a>
+          </div>
         </div>`;
       }
       if (view.kind === "image") {

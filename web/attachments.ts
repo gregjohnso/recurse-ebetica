@@ -10,7 +10,7 @@ import {
 } from "./backends/conversation-id/index.js";
 
 const ownerBackend = (owner: AttachmentOwner) => backendFor(owner.id);
-import { CLOSE_ICON, COPY_ERROR_ICON } from "./icons.js";
+import { CLOSE_ICON, COPY_ERROR_ICON, PLAY_ICON } from "./icons.js";
 import {
   attachmentIdFromUrl,
   attachmentOwnerForSelection,
@@ -22,6 +22,13 @@ import { setComposerSendState } from "./composer/index.js";
 import { conversationUiState } from "./conversation-ui-state/store.js";
 import { previewTargetFor } from "./image-preview.js";
 import { setDrawingUploadCapture } from "./image-preview/drawing.js";
+import { scopedAttachmentMediaHref } from "./image-preview/inline.js";
+import {
+  isVideoFile,
+  isVideoFilename,
+  openVideoPopout,
+  type VideoPopoutHandle,
+} from "./video-player.js";
 
 // files.js registers the Files pane at import: a static import here would
 // evaluate it (via composer.ts) before diff.js and flip the pane rail
@@ -46,12 +53,19 @@ type UploadStatus = "uploading" | "failed" | "ready";
 interface StagedAttachment {
   url: string | null;
   isImage: boolean;
+  isVideo: boolean;
   filename: string;
   preview: string | null;
   file: File | null;
   resolveOwner: (() => Promise<AttachmentOwner>) | null;
   resolvedOwner: AttachmentOwner | null;
   status: UploadStatus;
+  progress: number | null;
+  xhr: XMLHttpRequest | null;
+  popout: VideoPopoutHandle | null;
+  progressFill: HTMLElement | null;
+  progressLabel: HTMLElement | null;
+  progressTrack: HTMLElement | null;
   attempt: number;
   discarded: boolean;
 }
@@ -122,11 +136,92 @@ function discard(entry: StagedAttachment): void {
   if (entry.discarded) return;
   entry.discarded = true;
   entry.attempt++;
+  if (entry.xhr) {
+    try {
+      entry.xhr.abort();
+    } catch {}
+    entry.xhr = null;
+  }
+  entry.popout?.close();
+  entry.popout = null;
   revokePreview(entry);
   if (entry.url && entry.resolvedOwner)
     releaseAttachmentUrl(entry.url, entry.resolvedOwner);
   entry.file = null;
   entry.resolveOwner = null;
+}
+
+function syncEntryProgressDom(entry: StagedAttachment): void {
+  const pct = entry.progress;
+  const rounded =
+    pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
+  if (entry.progressFill) {
+    entry.progressFill.style.width =
+      pct === null ? "35%" : `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
+  }
+  if (entry.progressTrack) {
+    entry.progressTrack.dataset.state =
+      pct === null ? "indeterminate" : "determinate";
+    if (rounded === null) entry.progressTrack.removeAttribute("aria-valuenow");
+    else entry.progressTrack.setAttribute("aria-valuenow", String(rounded));
+  }
+  if (entry.progressLabel) {
+    entry.progressLabel.textContent = rounded === null ? "…" : `${rounded}%`;
+  }
+  entry.popout?.updateProgress({
+    status: entry.status,
+    percent: entry.progress,
+  });
+}
+
+function videoPreviewSrc(entry: StagedAttachment): string | null {
+  if (entry.preview) return entry.preview;
+  if (entry.url && entry.resolvedOwner) {
+    const media = scopedAttachmentMediaHref(entry.url);
+    if (media) return resolveUrl(ownerBackend(entry.resolvedOwner), media);
+  }
+  return null;
+}
+
+function uploadFormDataWithProgress(
+  backend: ReturnType<typeof backendFor>,
+  path: string,
+  body: FormData,
+  onStart: (xhr: XMLHttpRequest) => void,
+  onProgress: (percent: number | null) => void,
+): Promise<{ ok: boolean; status: number; json: () => unknown }> {
+  const url = backend.url(path);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", url, true);
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener("progress", (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress((event.loaded / event.total) * 100);
+      } else {
+        onProgress(null);
+      }
+    });
+    xhr.addEventListener("load", () => {
+      if (
+        xhr.status === 401 &&
+        !backend.label &&
+        typeof window !== "undefined"
+      ) {
+        const expired = new Event("recurse:auth-expired", { cancelable: true });
+        if (window.dispatchEvent(expired)) window.location.reload();
+      }
+      resolve({
+        ok: xhr.status >= 200 && xhr.status < 300,
+        status: xhr.status,
+        json: () => JSON.parse(xhr.responseText || "{}"),
+      });
+    });
+    xhr.addEventListener("error", () => reject(new Error("upload failed")));
+    xhr.addEventListener("abort", () => reject(new Error("upload aborted")));
+    onStart(xhr);
+    xhr.send(body);
+  });
 }
 
 function disposeOwnerAttachments(ownerState: AttachmentOwnerState): void {
@@ -180,6 +275,9 @@ function renderAttachments(): void {
   }
   const ownerId = activeOwnerId;
   for (const entry of attachments(ownerId)) {
+    entry.progressFill = null;
+    entry.progressLabel = null;
+    entry.progressTrack = null;
     const chip = document.createElement("div");
     const progressClass = entry.status === "ready" ? "" : ` ${entry.status}`;
     if (entry.isImage) {
@@ -215,6 +313,47 @@ function renderAttachments(): void {
       } else {
         chip.appendChild(img);
       }
+    } else if (entry.isVideo) {
+      chip.className = `attach-chip video${progressClass}`;
+      const src = videoPreviewSrc(entry);
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "preview";
+      open.setAttribute("aria-label", `Preview ${entry.filename || "video"}`);
+      open.title =
+        entry.status === "uploading"
+          ? `Watch ${entry.filename || "video"} while uploading`
+          : `Preview ${entry.filename || "video"}`;
+      if (src) {
+        const vid = document.createElement("video");
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = "metadata";
+        vid.src = src;
+        vid.setAttribute("aria-hidden", "true");
+        open.appendChild(vid);
+      }
+      const play = document.createElement("span");
+      play.className = "attach-play";
+      play.innerHTML = PLAY_ICON;
+      play.setAttribute("aria-hidden", "true");
+      open.appendChild(play);
+      open.onclick = () => {
+        const playSrc = videoPreviewSrc(entry);
+        if (!playSrc) return;
+        entry.popout = openVideoPopout({
+          src: playSrc,
+          title: entry.filename || "Video",
+          progress:
+            entry.status === "uploading" || entry.status === "failed"
+              ? { status: entry.status, percent: entry.progress }
+              : undefined,
+          onClose: () => {
+            entry.popout = null;
+          },
+        });
+      };
+      chip.appendChild(open);
     } else {
       chip.className = `attach-chip file${progressClass}`;
       const name = document.createElement("span");
@@ -225,11 +364,31 @@ function renderAttachments(): void {
     if (entry.status === "uploading") {
       chip.setAttribute("aria-busy", "true");
       chip.title = "Uploading…";
-      const spinner = document.createElement("span");
-      spinner.className = "attach-spinner";
-      spinner.setAttribute("aria-hidden", "true");
-      if (entry.isImage) chip.appendChild(spinner);
-      else chip.prepend(spinner);
+      const track = document.createElement("div");
+      track.className = "attach-progress";
+      track.setAttribute("role", "progressbar");
+      track.setAttribute("aria-label", `Uploading ${entry.filename || "file"}`);
+      track.setAttribute("aria-valuemin", "0");
+      track.setAttribute("aria-valuemax", "100");
+      const fill = document.createElement("span");
+      fill.className = "attach-progress-fill";
+      track.appendChild(fill);
+      chip.appendChild(track);
+      entry.progressTrack = track;
+      entry.progressFill = fill;
+      if (entry.isVideo || !entry.isImage) {
+        const pct = document.createElement("span");
+        pct.className = "attach-progress-pct";
+        pct.setAttribute("aria-hidden", "true");
+        chip.appendChild(pct);
+        entry.progressLabel = pct;
+      } else {
+        const spinner = document.createElement("span");
+        spinner.className = "attach-spinner";
+        spinner.setAttribute("aria-hidden", "true");
+        chip.appendChild(spinner);
+      }
+      syncEntryProgressDom(entry);
     }
     if (entry.status === "failed") {
       const retry = document.createElement("button");
@@ -304,12 +463,19 @@ export function restoreStagedAttachments(
     ownerState.entries.push({
       url: item.url,
       isImage: item.isImage,
+      isVideo: !item.isImage && isVideoFilename(item.filename),
       filename: item.filename,
       preview: null,
       file: null,
       resolveOwner: null,
       resolvedOwner: { ...item.owner },
       status: "ready",
+      progress: 100,
+      xhr: null,
+      popout: null,
+      progressFill: null,
+      progressLabel: null,
+      progressTrack: null,
       attempt: 0,
       discarded: false,
     });
@@ -365,6 +531,7 @@ async function uploadEntry(
     return;
   const attempt = ++entry.attempt;
   entry.status = "uploading";
+  entry.progress = 0;
   rerenderEntry(ownerId, entry);
   let uploaded: { url: string; is_image?: boolean; filename?: string } | null =
     null;
@@ -376,12 +543,22 @@ async function uploadEntry(
     const body = new FormData();
     body.append("file", entry.file);
     body.append(owner.kind, parseConversationId(owner.id).cid);
-    const response = await ownerBackend(owner).api("/api/attachments", {
-      method: "POST",
+    const response = await uploadFormDataWithProgress(
+      ownerBackend(owner),
+      "/api/attachments",
       body,
-    });
+      (xhr) => {
+        entry.xhr = xhr;
+      },
+      (percent) => {
+        if (entry.discarded || attempt !== entry.attempt) return;
+        entry.progress = percent;
+        syncEntryProgressDom(entry);
+      },
+    );
+    entry.xhr = null;
     if (!response.ok) throw new Error("upload failed");
-    uploaded = (await response.json()) as {
+    uploaded = response.json() as {
       url: string;
       is_image?: boolean;
       filename?: string;
@@ -396,12 +573,23 @@ async function uploadEntry(
       entry.isImage = uploaded.is_image;
     if (uploaded.filename) entry.filename = uploaded.filename;
     entry.status = "ready";
+    entry.progress = 100;
     entry.file = null;
     entry.resolveOwner = null;
     if (owner?.kind === "owner") invalidateOwnedFiles(owner.id);
-    revokePreview(entry);
+    // Keep local blob preview for staged videos so clicking watches immediately
+    // with zero re-download until the message is sent or removed.
+    if (!entry.isVideo) revokePreview(entry);
+    entry.popout?.updateProgress({ status: "ready", percent: 100 });
   } catch {
-    if (!entry.discarded && attempt === entry.attempt) entry.status = "failed";
+    entry.xhr = null;
+    if (!entry.discarded && attempt === entry.attempt) {
+      entry.status = "failed";
+      entry.popout?.updateProgress({
+        status: "failed",
+        percent: entry.progress,
+      });
+    }
   } finally {
     rerenderEntry(ownerId, entry);
   }
@@ -443,11 +631,13 @@ function addFiles(files: FileList | File[] | null): boolean {
   for (const file of files) {
     if (!file) continue;
     const isImage = !!(file.type && file.type.startsWith("image/"));
+    const isVideo = !isImage && isVideoFile(file);
     const entry: StagedAttachment = {
       url: null,
       isImage,
+      isVideo,
       filename: file.name || "file",
-      preview: isImage ? URL.createObjectURL(file) : null,
+      preview: isImage || isVideo ? URL.createObjectURL(file) : null,
       file,
       resolveOwner: () =>
         attachmentOwnerForSelection(selection, () =>
@@ -455,6 +645,12 @@ function addFiles(files: FileList | File[] | null): boolean {
         ),
       resolvedOwner: null,
       status: "failed",
+      progress: 0,
+      xhr: null,
+      popout: null,
+      progressFill: null,
+      progressLabel: null,
+      progressTrack: null,
       attempt: 0,
       discarded: false,
     };
@@ -486,6 +682,8 @@ export function takeAttachmentsForSend(
   if (entries.length || (ownerState?.draftToken && inputEl.value.trim()))
     attachmentStates.take(activeOwnerId);
   for (const entry of entries) {
+    entry.popout?.close();
+    entry.popout = null;
     revokePreview(entry);
     entry.file = null;
     entry.resolveOwner = null;

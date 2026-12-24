@@ -144,3 +144,9 @@ export function scopedAttachmentPreviewHref(
 ): string | null {
   return href && isScopedAttachmentUrl(href) ? `${href}/thumbnail` : null;
 }
+
+export function scopedAttachmentMediaHref(
+  href: string | null | undefined,
+): string | null {
+  return href && isScopedAttachmentUrl(href) ? `${href}/preview` : null;
+}

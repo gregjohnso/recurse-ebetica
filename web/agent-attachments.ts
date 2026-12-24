@@ -3,6 +3,7 @@
 // and Markdown never enter this boundary.
 
 import { backendFor } from "./backends/backend.js";
+import { isVideoFilename } from "./video-player.js";
 import { endpoint } from "./working-folder-url.js";
 
 export function attachmentSize(bytes: number): string {
@@ -51,6 +52,17 @@ type AgentAttachmentView =
       downloadLabel: string;
     }
   | {
+      kind: "video";
+      id: string | null;
+      path: string | null;
+      href: string;
+      mediaHref: string;
+      name: string;
+      size: string;
+      downloadName: string;
+      downloadLabel: string;
+    }
+  | {
       kind: "file";
       id: string;
       href: string;
@@ -84,7 +96,23 @@ export function agentAttachmentView(
 ): AgentAttachmentView {
   const name = item.name || "File";
   const size = item.size && item.size > 0 ? attachmentSize(item.size) : "";
-  if (item.path)
+  if (item.path) {
+    if (item.inline_media_type?.startsWith("video/") || isVideoFilename(name)) {
+      return {
+        kind: "video",
+        id: item.id ?? null,
+        path: item.path,
+        href: endpoint(conversationId, "/raw", { path: item.path }),
+        mediaHref: endpoint(conversationId, "/raw", {
+          path: item.path,
+          media: "1",
+        }),
+        name,
+        size,
+        downloadName: item.name || "video",
+        downloadLabel: downloadLabel(item.name || "video", size),
+      };
+    }
     return {
       kind: "path",
       name,
@@ -96,6 +124,7 @@ export function agentAttachmentView(
           )
         : null,
     };
+  }
   if (!item.id || item.unavailable) {
     return {
       kind: "unavailable",
@@ -105,6 +134,22 @@ export function agentAttachmentView(
     };
   }
   const href = agentAttachmentHref(conversationId, item.id);
+  if (
+    item.inline_media_type?.startsWith("video/") ||
+    (!item.inline_media_type && isVideoFilename(name))
+  ) {
+    return {
+      kind: "video",
+      id: item.id,
+      path: null,
+      href,
+      mediaHref: `${href}/preview`,
+      name,
+      size,
+      downloadName: item.name || "video",
+      downloadLabel: downloadLabel(item.name || "video", size),
+    };
+  }
   if (item.inline_media_type) {
     const alt = item.name || "Attached image";
     return {

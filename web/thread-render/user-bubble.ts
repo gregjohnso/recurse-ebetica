@@ -6,8 +6,10 @@ import {
   INLINE_IMAGE_STYLE,
   isAllowedAttachmentHref,
   isAllowedInlineImageSrc,
+  scopedAttachmentMediaHref,
   scopedAttachmentPreviewHref,
 } from "../image-preview/inline.js";
+import { isVideoFilename, videoPlayerTemplate } from "../video-player.js";
 
 const PI_IMAGE_RESIZE_NOTE =
   /^\[Image: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+\.\d{2} to map to original image\.\]$/u;
@@ -24,16 +26,23 @@ interface UserBubbleFile {
   url: string;
 }
 
+interface UserBubbleVideo {
+  label: string;
+  url: string;
+  mediaUrl: string;
+}
+
 interface UserBubbleParts {
   text: string;
   images: UserBubbleImage[];
+  videos: UserBubbleVideo[];
   files: UserBubbleFile[];
 }
 
 /** Upload controls must stay visible even when the message prose folds. */
 export function hasUserAttachments(entry: { content: string }): boolean {
-  const { images, files } = userBubbleParts(entry.content);
-  return images.length > 0 || files.length > 0;
+  const { images, videos, files } = userBubbleParts(entry.content);
+  return images.length > 0 || videos.length > 0 || files.length > 0;
 }
 
 /** Remove only Pi's exact image coordinate note from operator-visible text. */
@@ -47,6 +56,7 @@ function stripPiImageResizeNotes(content: string): string {
 /** Split operator text into visible prose and safe upload controls. */
 export function userBubbleParts(content: string): UserBubbleParts {
   const images: UserBubbleImage[] = [];
+  const videos: UserBubbleVideo[] = [];
   const files: UserBubbleFile[] = [];
   const visibleLines: string[] = [];
   const lines = stripPiImageResizeNotes(content || "").split("\n");
@@ -88,7 +98,12 @@ export function userBubbleParts(content: string): UserBubbleParts {
           /\[([^\]]*)\]\(([^)\s]+)\)/g,
           (match, label: string, url: string) => {
             if (isAllowedAttachmentHref(url)) {
-              files.push({ label: label || "file", url });
+              const name = label || "file";
+              const mediaUrl = isVideoFilename(name)
+                ? scopedAttachmentMediaHref(url)
+                : null;
+              if (mediaUrl) videos.push({ label: name, url, mediaUrl });
+              else files.push({ label: name, url });
               return "";
             }
             return match;
@@ -97,7 +112,7 @@ export function userBubbleParts(content: string): UserBubbleParts {
     );
   }
   const text = visibleLines.join("\n");
-  return { text: text.trim(), images, files };
+  return { text: text.trim(), images, videos, files };
 }
 
 function fencedUserText(text: string): TemplateResult | typeof nothing {
@@ -121,7 +136,7 @@ export function userBubble(
   content: string,
   attachmentsOnly = false,
 ): TemplateResult {
-  const { text, images, files } = userBubbleParts(content);
+  const { text, images, videos, files } = userBubbleParts(content);
   const visibleText = attachmentsOnly ? nothing : fencedUserText(text);
   // Invariant: Keep the interpolations flush against each other: the bubble is
   // `white-space: pre-wrap`, so template whitespace would create a gap after
@@ -136,6 +151,20 @@ export function userBubble(
           decoding="async"
           style=${INLINE_IMAGE_STYLE}
         /><span class="image-filename">Image</span></span
+      >`,
+  )}${videos.map(
+    (v) =>
+      html`<span class="thread-video"
+        >${videoPlayerTemplate({
+          src: resolveUrl(renderingBackend(), v.mediaUrl),
+          label: v.label,
+        })}<a
+          class="thread-video-caption"
+          href=${resolveUrl(renderingBackend(), v.url)}
+          download=${v.label}
+          title=${v.label}
+          >${v.label}</a
+        ></span
       >`,
   )}${files.map(
     (f) =>

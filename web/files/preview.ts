@@ -9,6 +9,7 @@ import {
 import { openFileTab } from "../panes.js";
 import { mountPdf, releasePdfs } from "../pdf-view.js";
 import { state } from "../state.js";
+import { videoPlayerTemplate } from "../video-player.js";
 import {
   allFiles,
   cachedEntry,
@@ -130,14 +131,11 @@ export function previewTemplate(
           src=${media}
           aria-label=${file.name}
         ></audio>`
-      : html`<video
-          class="files-media"
-          controls
-          playsinline
-          preload="metadata"
-          src=${media}
-          aria-label=${file.name}
-        ></video>`;
+      : videoPlayerTemplate({
+          src: media,
+          label: file.name,
+          className: "files-media",
+        });
   const pdf = file.preview === "pdf" ? downloadHref(cid, file) : null;
   if (pdf)
     return detail
