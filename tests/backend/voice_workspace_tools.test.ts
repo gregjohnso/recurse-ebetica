@@ -1,4 +1,4 @@
-// Tests voice search_agents cross-workspace discovery and optional send_to_agent subscribe.
+// Tests read-only cross-workspace lookups, hosting-agent-only send_to_agent, and headset confirm signals.
 import { describe, expect, test } from "bun:test";
 import { registerVoiceRoutes } from "../../src/web/voice";
 import type {
@@ -10,11 +10,12 @@ import type {
 import { Router, jsonResponse } from "../../src/web/router";
 import { startServer } from "../../src/server";
 
-describe("voice search_agents and optional send_to_agent subscribe", () => {
-  test("search_agents finds workspaces by transcript content and send_to_agent honors subscribe=true/false", async () => {
+describe("voice read-only cross-agent tools and hosting-agent-only send_to_agent", () => {
+  test("search_agents/read_agent_reply read any workspace while send_to_agent targets only hosting agent", async () => {
     let emitBackend!: (ev: VoiceBackendEvent) => void;
     const toolResponses: VoiceToolResponse[] = [];
     const sentTexts: string[] = [];
+    const delivered: Array<{ cid: string; text: string }> = [];
     let cancelled = 0;
     const clientMessages: Record<string, unknown>[] = [];
     const subscribers = new Map<string, Set<() => void>>();
@@ -23,7 +24,7 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
       Array<{ id: number; role: string; text: string }>
     >([
       ["main", [{ id: 1, role: "user", text: "hi" }]],
-      ["reef", [{ id: 10, role: "assistant", text: "old reef message" }]],
+      ["reef", [{ id: 10, role: "assistant", text: "Reef camera tuned." }]],
     ]);
     const statusByCid = new Map<string, string>([
       ["main", "idle"],
@@ -109,7 +110,10 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
         set.add(fn);
         return () => set!.delete(fn);
       },
-      deliver: async () => "msg-1",
+      deliver: async (cid, text) => {
+        delivered.push({ cid, text });
+        return "msg-1";
+      },
       statusIntervalMs: 50,
     });
 
@@ -143,7 +147,7 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
         });
       });
 
-      // 1. search_agents finds "test PDF with GLM" when searching for "RNA folding"
+      // 1. Read-only search_agents & read_agent_reply work across other workspaces
       emitBackend({
         type: "toolCalls",
         calls: [
@@ -152,11 +156,15 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
             name: "search_agents",
             args: { query: "RNA folding" },
           },
+          {
+            id: "c_read",
+            name: "read_agent_reply",
+            args: { agent_id: "reef", limit: 2 },
+          },
         ],
       });
       await new Promise((r) => setTimeout(r, 80));
       const searchRes = toolResponses.find((r) => r.id === "c_search");
-      expect(searchRes?.response.ok).toBe(true);
       const matches = searchRes?.response.matches as
         | Array<{ id: string; title: string }>
         | undefined;
@@ -164,64 +172,51 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
         id: "rna",
         title: "test PDF with GLM",
       });
+      const readRes = toolResponses.find((r) => r.id === "c_read");
+      expect(
+        (readRes?.response.messages as Array<{ text: string }>)?.[0]?.text,
+      ).toContain("Reef camera tuned.");
 
-      // 2. Fire-and-forget cross-agent send (subscribe: false)
+      // 2. send_to_agent ALWAYS targets only the hosting agent ("main"), even if agent_id is supplied
+      statusByCid.set("main", "running");
       emitBackend({
         type: "toolCalls",
         calls: [
           {
-            id: "c_fire",
+            id: "c_send",
             name: "send_to_agent",
             args: {
               agent_id: "reef",
-              message: "kick off build",
-              subscribe: false,
+              message: "Check reef tank and tune lighting",
             },
           },
         ],
       });
       await new Promise((r) => setTimeout(r, 80));
-      const fireRes = toolResponses.find((r) => r.id === "c_fire");
-      expect(fireRes?.response.ok).toBe(true);
-      expect(fireRes?.response.subscribed).toBe(false);
-      expect(subscribers.get("reef")?.size ?? 0).toBe(0);
+      expect(delivered).toEqual([
+        {
+          cid: "main",
+          text: "[voice-work] Check reef tank and tune lighting",
+        },
+      ]);
+      expect(toolResponses.find((r) => r.id === "c_send")).toBeUndefined();
 
-      // 3. Subscribed cross-agent send (subscribe: true) defers until reply arrives
-      statusByCid.set("reef", "running");
-      emitBackend({
-        type: "toolCalls",
-        calls: [
-          {
-            id: "c_sub",
-            name: "send_to_agent",
-            args: {
-              agent_id: "reef",
-              message: "explain mask fix in detail",
-              subscribe: true,
-            },
-          },
-        ],
-      });
-      await new Promise((r) => setTimeout(r, 80));
-      expect(toolResponses.find((r) => r.id === "c_sub")).toBeUndefined();
-      expect(subscribers.get("reef")?.size).toBe(1);
-
-      messagesByCid.get("reef")!.push({
-        id: 11,
+      messagesByCid.get("main")!.push({
+        id: 2,
         role: "assistant",
-        text: "CountTokenEncoder injects the learned mask token and renormalizes weights.",
+        text: "Coordinated with reef tank and updated the lighting.",
       });
-      statusByCid.set("reef", "idle");
-      for (const fn of subscribers.get("reef") ?? []) fn();
+      statusByCid.set("main", "idle");
+      for (const fn of subscribers.get("main") ?? []) fn();
       await new Promise((r) => setTimeout(r, 120));
 
-      const subRes = toolResponses.find((r) => r.id === "c_sub");
-      expect(subRes?.response.ok).toBe(true);
-      expect(subRes?.response.agent_title).toBe("reef tank");
-      expect(String(subRes?.response.result)).toContain("CountTokenEncoder");
-      expect(subscribers.get("reef")?.size ?? 0).toBe(0);
+      const sendRes = toolResponses.find((r) => r.id === "c_send");
+      expect(sendRes?.response.ok).toBe(true);
+      expect(String(sendRes?.response.result)).toContain(
+        "Coordinated with reef tank",
+      );
 
-      // 4. request_confirmation arms client and headset signal routes confirm/cancel
+      // 3. request_confirmation + headset confirm/cancel signals
       emitBackend({
         type: "toolCalls",
         calls: [
@@ -238,8 +233,6 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
           (m) => m.type === "confirm_request" && m.prompt === "Deploy changes",
         ),
       ).toBe(true);
-      const confirmRes = toolResponses.find((r) => r.id === "c_confirm");
-      expect(confirmRes?.response.awaiting_headset).toBe(true);
 
       ws.send(JSON.stringify({ type: "signal", action: "confirm" }));
       ws.send(JSON.stringify({ type: "signal", action: "cancel" }));

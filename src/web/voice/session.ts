@@ -78,20 +78,6 @@ interface PendingToolCall {
   targetCid: string;
 }
 
-interface CrossAgentWatch {
-  cid: string;
-  title: string;
-  lastSeenEntryId: number;
-  runningSince: number | null;
-  lastWorkingSentAt: number;
-  unsubscribe: (() => void) | null;
-  wakeTimer: ReturnType<typeof setTimeout> | null;
-  pollTimer: ReturnType<typeof setTimeout> | null;
-  checkInFlight: boolean;
-  checkDirty: boolean;
-  lastWakeAt: number;
-}
-
 interface VoiceSession {
   ws: ServerWebSocket<VoiceSocketData>;
   connection: VoiceBackendConnection | null;
@@ -120,7 +106,6 @@ interface VoiceSession {
   statusTimer: ReturnType<typeof setTimeout> | null;
   wakeTimer: ReturnType<typeof setTimeout> | null;
   unsubscribeView: (() => void) | null;
-  watches: Map<string, CrossAgentWatch>;
   pendingAudio: string[];
 }
 
@@ -179,32 +164,6 @@ export function createVoiceSessionManager(
         session.unsubscribeView();
       } catch {}
       session.unsubscribeView = null;
-    }
-  };
-
-  const detachCrossWatch = (session: VoiceSession, cid: string) => {
-    const watch = session.watches.get(cid);
-    if (!watch) return;
-    session.watches.delete(cid);
-    if (watch.wakeTimer) {
-      clearTimeout(watch.wakeTimer);
-      watch.wakeTimer = null;
-    }
-    if (watch.pollTimer) {
-      clearTimeout(watch.pollTimer);
-      watch.pollTimer = null;
-    }
-    if (watch.unsubscribe) {
-      try {
-        watch.unsubscribe();
-      } catch {}
-      watch.unsubscribe = null;
-    }
-  };
-
-  const detachAllCrossWatches = (session: VoiceSession) => {
-    for (const cid of Array.from(session.watches.keys())) {
-      detachCrossWatch(session, cid);
     }
   };
 
@@ -358,7 +317,6 @@ export function createVoiceSessionManager(
     session.pendingToolCalls.length = 0;
     clearTimers(session);
     detachSubscription(session);
-    detachAllCrossWatches(session);
     if (session.connection) {
       const conn = session.connection;
       session.connection = null;
@@ -429,9 +387,7 @@ export function createVoiceSessionManager(
       clearTimeout(session.statusTimer);
       session.statusTimer = null;
     }
-    if (session.watches.size === 0) {
-      sendClient(session.ws, { type: "working_done" });
-    }
+    sendClient(session.ws, { type: "working_done" });
 
     const msgs = await deps
       .recentMessages(cid, POLL_RECENT_MESSAGES)
@@ -530,193 +486,6 @@ export function createVoiceSessionManager(
     );
   };
 
-  const checkCrossWatchOnce = async (
-    session: VoiceSession,
-    watch: CrossAgentWatch,
-  ): Promise<void> => {
-    if (session.closed || !session.ready || !session.watches.has(watch.cid)) {
-      return;
-    }
-    const cid = watch.cid;
-    const live = deps.liveState
-      ? await deps.liveState(cid).catch(() => null)
-      : null;
-    if (session.closed || !session.watches.has(cid)) return;
-
-    let status: string;
-    let activity: string | null = null;
-    if (live) {
-      status = live.status;
-      activity = live.activity ?? null;
-    } else {
-      const current = await deps.getAgent(cid).catch(() => null);
-      if (!current || session.closed || !session.watches.has(cid)) return;
-      status = current.status;
-      activity = current.activity ?? null;
-    }
-
-    if (status === "running") {
-      const now = Date.now();
-      if (watch.runningSince === null) watch.runningSince = now;
-      if (now - watch.lastWorkingSentAt >= statusInterval) {
-        watch.lastWorkingSentAt = now;
-        const elapsedSec = Math.floor((now - watch.runningSince) / 1000);
-        sendClient(session.ws, {
-          type: "working",
-          elapsedSec,
-          activity,
-          agent: watch.title,
-        });
-      }
-      if (watch.pollTimer) clearTimeout(watch.pollTimer);
-      watch.pollTimer = setTimeout(() => {
-        watch.pollTimer = null;
-        void runCrossWatchCheck(session, watch);
-      }, statusInterval);
-      return;
-    }
-
-    const msgs = await deps
-      .recentMessages(cid, POLL_RECENT_MESSAGES)
-      .catch(() => []);
-    if (session.closed || !session.watches.has(cid)) return;
-
-    const fresh = msgs.filter((m) => m.id > watch.lastSeenEntryId);
-    const reply = [...fresh]
-      .reverse()
-      .find((m) => m.role === "assistant" && !m.fromVoice && m.text.trim());
-    if (!reply) {
-      // Agent may not have started its run yet; re-poll briefly while subscribed.
-      if (!watch.pollTimer) {
-        watch.pollTimer = setTimeout(() => {
-          watch.pollTimer = null;
-          void runCrossWatchCheck(session, watch);
-        }, statusInterval);
-      }
-      return;
-    }
-
-    watch.lastSeenEntryId = Math.max(watch.lastSeenEntryId, maxEntryId(fresh));
-    detachCrossWatch(session, cid);
-    if (!session.wasRunning && session.watches.size === 0) {
-      sendClient(session.ws, { type: "working_done" });
-    }
-
-    const summary = trimSnippet(reply.text, MAX_SPEAK_CHARS);
-    if (!summary) return;
-    const shortUpdate = isShortAgentUpdate(reply.text);
-    const pending = takePendingToolCalls(session, cid);
-    if (pending.length > 0) {
-      deps.recordEvent("voice_speak", {
-        cid,
-        kind: shortUpdate ? "tool_result_short" : "tool_result",
-        chars: summary.length,
-      });
-      session.connection?.sendToolResponses(
-        pending.map((p) => ({
-          id: p.id,
-          name: p.name,
-          response: {
-            ok: true,
-            agent_id: cid,
-            agent_title: watch.title,
-            short: shortUpdate,
-            result: summary,
-          },
-        })),
-      );
-      return;
-    }
-    deps.recordEvent("voice_speak", {
-      cid,
-      kind: shortUpdate ? "agent_update_short" : "agent_update",
-      chars: summary.length,
-    });
-    session.connection?.sendText(
-      shortUpdate
-        ? `[AGENT_UPDATE_SHORT] Background work in "${watch.title}" finished with a short result (speak it directly in first person): ${summary}`
-        : `[AGENT_UPDATE] Background work in "${watch.title}" finished (give a crisp 1-2 sentence spoken summary): ${summary}`,
-    );
-  };
-
-  const runCrossWatchCheck = async (
-    session: VoiceSession,
-    watch: CrossAgentWatch,
-  ): Promise<void> => {
-    if (session.closed || !session.ready || !session.watches.has(watch.cid)) {
-      return;
-    }
-    if (watch.checkInFlight) {
-      watch.checkDirty = true;
-      return;
-    }
-    watch.checkInFlight = true;
-    try {
-      do {
-        watch.checkDirty = false;
-        if (session.closed || !session.ready || !session.watches.has(watch.cid))
-          break;
-        await checkCrossWatchOnce(session, watch);
-      } while (
-        watch.checkDirty &&
-        !session.closed &&
-        session.ready &&
-        session.watches.has(watch.cid)
-      );
-    } catch {
-    } finally {
-      watch.checkInFlight = false;
-    }
-  };
-
-  const startCrossWatch = (
-    session: VoiceSession,
-    cid: string,
-    title: string,
-    lastSeenEntryId: number,
-  ) => {
-    detachCrossWatch(session, cid);
-    const watch: CrossAgentWatch = {
-      cid,
-      title,
-      lastSeenEntryId,
-      runningSince: null,
-      lastWorkingSentAt: 0,
-      unsubscribe: null,
-      wakeTimer: null,
-      pollTimer: null,
-      checkInFlight: false,
-      checkDirty: false,
-      lastWakeAt: 0,
-    };
-    session.watches.set(cid, watch);
-    if (deps.subscribe) {
-      watch.unsubscribe = deps.subscribe(cid, () => {
-        if (session.closed || !session.ready || !session.watches.has(cid))
-          return;
-        const now = Date.now();
-        const elapsed = now - watch.lastWakeAt;
-        if (elapsed >= SUBSCRIBE_COALESCE_MS) {
-          watch.lastWakeAt = now;
-          if (watch.wakeTimer) {
-            clearTimeout(watch.wakeTimer);
-            watch.wakeTimer = null;
-          }
-          void runCrossWatchCheck(session, watch);
-          return;
-        }
-        if (!watch.wakeTimer) {
-          watch.wakeTimer = setTimeout(() => {
-            watch.wakeTimer = null;
-            watch.lastWakeAt = Date.now();
-            void runCrossWatchCheck(session, watch);
-          }, SUBSCRIBE_COALESCE_MS - elapsed);
-        }
-      });
-    }
-    void runCrossWatchCheck(session, watch);
-  };
-
   const handleLiveToolCalls = async (
     session: VoiceSession,
     calls: readonly VoiceToolCall[],
@@ -730,10 +499,9 @@ export function createVoiceSessionManager(
       deps.recordEvent("voice_tool", { cid: session.cid, tool: name });
       try {
         if (name === "send_to_agent") {
-          const targetCid =
-            typeof args.agent_id === "string" && args.agent_id.trim()
-              ? args.agent_id.trim()
-              : session.cid;
+          // Voice is strictly read-only across other workspaces and can only
+          // message the hosting (active) agent.
+          const targetCid = session.cid;
           const message =
             typeof args.message === "string" ? args.message.trim() : "";
           if (!targetCid || !message) {
@@ -742,32 +510,18 @@ export function createVoiceSessionManager(
               name,
               response: {
                 ok: false,
-                error: "target agent and message required",
+                error: "hosting agent and message required",
               },
             });
             continue;
           }
-          if (targetCid === session.cid && session.liveUserBuffer.trim()) {
+          if (session.liveUserBuffer.trim()) {
             await persistLiveUserOnly(session, targetCid);
           }
-          if (targetCid === session.cid && session.pendingContextLines.length) {
+          if (session.pendingContextLines.length) {
             await flushVoiceContext(session, targetCid);
           }
-          const subscribe =
-            typeof args.subscribe === "boolean"
-              ? args.subscribe
-              : targetCid === session.cid;
-          const isCrossAgent = targetCid !== session.cid;
-          const baselineEntryId =
-            subscribe && isCrossAgent
-              ? maxEntryId(
-                  await deps
-                    .recentMessages(targetCid, POLL_RECENT_MESSAGES)
-                    .catch(() => []),
-                )
-              : 0;
-          const deferResponse =
-            subscribe && session.thinkingLevel !== "minimal";
+          const deferResponse = session.thinkingLevel !== "minimal";
           const pendingEntry: PendingToolCall | null = deferResponse
             ? { id: call.id, name, targetCid }
             : null;
@@ -784,7 +538,7 @@ export function createVoiceSessionManager(
           deps.recordEvent("voice_sent", {
             cid: targetCid,
             chars: message.length,
-            subscribed: subscribe,
+            subscribed: true,
           });
           const info = await deps.getAgent(targetCid).catch(() => null);
           const agentTitle = info?.title || targetCid;
@@ -793,13 +547,7 @@ export function createVoiceSessionManager(
             agent: agentTitle,
             message: trimSnippet(message, 140),
           });
-          if (subscribe) {
-            if (isCrossAgent) {
-              startCrossWatch(session, targetCid, agentTitle, baselineEntryId);
-            } else {
-              void runCheck(session);
-            }
-          }
+          void runCheck(session);
           if (!deferResponse) {
             responses.push({
               id: call.id,
@@ -809,8 +557,7 @@ export function createVoiceSessionManager(
                 agent_id: targetCid,
                 agent_title: agentTitle,
                 sent: true,
-                subscribed: subscribe,
-                ...(subscribe ? { queued: true } : {}),
+                queued: true,
               },
             });
           }
@@ -1256,7 +1003,6 @@ export function createVoiceSessionManager(
         statusTimer: null,
         wakeTimer: null,
         unsubscribeView: null,
-        watches: new Map(),
         pendingAudio: [],
       };
       sessions.set(ws, session);
@@ -1383,7 +1129,6 @@ export function createVoiceSessionManager(
           );
         }
         clearTimers(session);
-        detachCrossWatch(session, nextCid);
         session.wasRunning = false;
         session.runningSince = null;
         session.lastWorkingSentAt = 0;

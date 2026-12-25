@@ -1042,7 +1042,6 @@ test("minimal blocking immediate toolResponse, switch resolving pending tool cal
           agent_id: "agent-1",
           agent_title: "Alpha",
           sent: true,
-          subscribed: true,
           queued: true,
         },
       },

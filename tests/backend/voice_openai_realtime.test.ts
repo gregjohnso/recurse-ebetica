@@ -182,8 +182,8 @@ describe("OpenAI Realtime voice provider", () => {
         "string",
       );
       expect(
-        update.session.tools[0]?.parameters.properties.subscribe?.type,
-      ).toBe("boolean");
+        Object.keys(update.session.tools[0]?.parameters.properties ?? {}),
+      ).toEqual(["message"]);
       expect(update.session.tools[1]?.parameters.properties.query?.type).toBe(
         "string",
       );
