@@ -14,9 +14,9 @@ import {
 } from "./bar.js";
 
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
-const AMBIENT_START_DELAY_MS = 1200;
-const USER_SPEECH_AMBIENT_SUPPRESS_MS = 2500;
-const VOICE_THINKING_HINT_DELAY_MS = 850;
+const AMBIENT_START_DELAY_MS = 450;
+const USER_SPEECH_AMBIENT_SUPPRESS_MS = 700;
+const VOICE_THINKING_HINT_DELAY_MS = 700;
 const BUILDING_ACTIVITY_RE =
   /\b(?:command|build|running|editing|writing|patching)\b/i;
 
@@ -35,6 +35,8 @@ export function installVoiceComms(): void {
   let thinkingHintTimer: ReturnType<typeof setTimeout> | null = null;
   let ambientActive = false;
   let pendingAmbientMode: "thinking" | "building" = "thinking";
+  let backgroundWorkActive = false;
+  let backgroundWorkLabel = "Working";
   let lastUserSpeechAt = 0;
   let ws: WebSocket | null = null;
   let boundCid = "";
@@ -73,7 +75,14 @@ export function installVoiceComms(): void {
       if (phase !== "speaking") setPhase("speaking");
     },
     onPlaybackIdle() {
-      if (phase === "speaking") setPhase("listening");
+      if (phase === "speaking") {
+        if (backgroundWorkActive) {
+          setPhase("tool", backgroundWorkLabel);
+          requestAmbient(pendingAmbientMode);
+        } else {
+          setPhase("listening");
+        }
+      }
     },
     onBargeIn() {
       lastUserSpeechAt = Date.now();
@@ -114,23 +123,24 @@ export function installVoiceComms(): void {
   };
 
   const requestAmbient = (mode: "thinking" | "building") => {
-    if (Date.now() - lastUserSpeechAt < USER_SPEECH_AMBIENT_SUPPRESS_MS) return;
     pendingAmbientMode = mode;
     if (ambientActive) {
       audio.setAmbient(mode);
       return;
     }
     if (ambientDelayTimer) return;
+    const sinceUserSpeech = Date.now() - lastUserSpeechAt;
+    const waitMs = Math.max(
+      AMBIENT_START_DELAY_MS,
+      USER_SPEECH_AMBIENT_SUPPRESS_MS - sinceUserSpeech,
+    );
     ambientDelayTimer = setTimeout(() => {
       ambientDelayTimer = null;
-      if (
-        phase === "tool" &&
-        Date.now() - lastUserSpeechAt >= USER_SPEECH_AMBIENT_SUPPRESS_MS
-      ) {
+      if (phase === "tool" && !audio.isPlaying()) {
         ambientActive = true;
         audio.setAmbient(pendingAmbientMode);
       }
-    }, AMBIENT_START_DELAY_MS);
+    }, waitMs);
   };
 
   const setPhase = (next: VoicePhase, label?: string) => {
@@ -147,6 +157,8 @@ export function installVoiceComms(): void {
     clearAmbientDelay();
     clearThinkingHint();
     ambientActive = false;
+    backgroundWorkActive = false;
+    backgroundWorkLabel = "Working";
     lastUserSpeechAt = 0;
     bar.clearStreaming();
     if (ws) {
@@ -244,16 +256,20 @@ export function installVoiceComms(): void {
           setPhase("listening");
           syncActiveAgent();
         } else if (s === "tool") {
-          setPhase(
-            "tool",
+          const label =
             msg.detail === "thinking"
               ? "Thinking"
               : msg.detail === "send_to_agent"
                 ? "Working"
                 : msg.detail === "read_agent_reply"
                   ? "Reading workspace"
-                  : "Checking workspaces",
-          );
+                  : "Checking workspaces";
+          if (phase !== "speaking") {
+            setPhase("tool", label);
+            if (msg.detail === "thinking" || msg.detail === "send_to_agent") {
+              requestAmbient("thinking");
+            }
+          }
         } else if (s === "error") {
           if (msg.recoverable === true) return;
           fatalError = true;
@@ -263,13 +279,20 @@ export function installVoiceComms(): void {
       } else if (msg.type === "switched") {
         const title =
           typeof msg.title === "string" && msg.title ? msg.title : "";
+        backgroundWorkActive = false;
         if (phase === "speaking" || phase === "tool") setPhase("listening");
         bar.setCaption(title ? `Switched to ${title}` : "");
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
         lastUserSpeechAt = 0;
+        backgroundWorkActive = true;
+        backgroundWorkLabel = "Working";
+        pendingAmbientMode = "thinking";
         audio.playChime();
-        setPhase("tool", "Working");
+        if (phase !== "speaking") {
+          setPhase("tool", "Working");
+          requestAmbient("thinking");
+        }
         bar.setCaption(`Sent to ${agent}: ${msg.message}`);
       } else if (msg.type === "working") {
         const sec =
@@ -283,14 +306,20 @@ export function installVoiceComms(): void {
         const label = activity
           ? `${activity[0]!.toUpperCase()}${activity.slice(1)}${sec}`
           : `Working${sec}`;
+        const mode =
+          activity && BUILDING_ACTIVITY_RE.test(activity)
+            ? "building"
+            : "thinking";
+        backgroundWorkActive = true;
+        backgroundWorkLabel = label;
+        pendingAmbientMode = mode;
         if (phase !== "speaking") {
           setPhase("tool", label);
-          requestAmbient(
-            activity && BUILDING_ACTIVITY_RE.test(activity)
-              ? "building"
-              : "thinking",
-          );
+          requestAmbient(mode);
         }
+      } else if (msg.type === "working_done") {
+        backgroundWorkActive = false;
+        if (phase === "tool") setPhase("listening");
       } else if (msg.type === "audio" && typeof msg.data === "string") {
         const rate =
           typeof msg.sampleRate === "number" ? msg.sampleRate : undefined;
@@ -304,7 +333,10 @@ export function installVoiceComms(): void {
         clearThinkingHint();
         if (msg.idle === false) {
           bar.markAssistantSpace();
-          if (phase !== "speaking") setPhase("tool", "Thinking");
+          if (phase !== "speaking") {
+            setPhase("tool", "Thinking");
+            requestAmbient("thinking");
+          }
         } else {
           bar.finishStreaming(turnId, refreshVoiceRows);
         }
@@ -313,7 +345,12 @@ export function installVoiceComms(): void {
           !audio.isPlaying() &&
           (phase === "speaking" || phase === "tool")
         ) {
-          setPhase("listening");
+          if (backgroundWorkActive) {
+            setPhase("tool", backgroundWorkLabel);
+            requestAmbient(pendingAmbientMode);
+          } else {
+            setPhase("listening");
+          }
         }
       } else if (
         msg.type === "transcript" &&
@@ -328,6 +365,7 @@ export function installVoiceComms(): void {
             thinkingHintTimer = null;
             if (phase === "listening" && !audio.isPlaying()) {
               setPhase("tool", "Thinking");
+              requestAmbient("thinking");
             }
           }, VOICE_THINKING_HINT_DELAY_MS);
           if (!boundCid && state.selectedId === DRAFT) {

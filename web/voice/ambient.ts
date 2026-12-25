@@ -10,11 +10,11 @@ export interface AmbientController {
   destroy(): void;
 }
 
-const MASTER_GAIN = 0.036;
-const FADE_IN_SEC = 0.9;
-const FADE_OUT_SEC = 0.35;
-const CROSSFADE_SEC = 0.6;
-const LOWPASS_HZ = 650;
+const MASTER_GAIN = 0.14;
+const FADE_IN_SEC = 0.45;
+const FADE_OUT_SEC = 0.22;
+const CROSSFADE_SEC = 0.5;
+const LOWPASS_HZ = 1250;
 const DELAY_SEC = 0.45;
 const DELAY_FEEDBACK = 0.36;
 const DELAY_WET = 0.32;
@@ -25,7 +25,7 @@ const THINKING_NOTES = [
 ] as const;
 // Incommensurate loop intervals (ms) so overlapping swells drift asynchronously
 const THINKING_LOOPS_MS = [4200, 6100, 8300] as const;
-const THINKING_STAGGER_MS = [0, 1100, 2400] as const;
+const THINKING_STAGGER_MS = [0, 350, 1400] as const;
 
 // Apollo-inspired gentle Fmaj9 arpeggio motif (Hz, null = soft rest)
 const BUILDING_MOTIF: readonly (number | null)[] = [
@@ -156,9 +156,9 @@ export function createAmbientBed(
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(0.24, now + 1.8);
-    env.gain.setValueAtTime(0.24, now + 3.4);
-    env.gain.exponentialRampToValueAtTime(0.0001, now + 6.6);
+    env.gain.linearRampToValueAtTime(0.38, now + 0.6);
+    env.gain.setValueAtTime(0.38, now + 3.0);
+    env.gain.exponentialRampToValueAtTime(0.0001, now + 6.2);
     env.connect(thinkingBus);
     activeNodes.add(env);
 

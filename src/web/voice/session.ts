@@ -82,6 +82,8 @@ interface CrossAgentWatch {
   cid: string;
   title: string;
   lastSeenEntryId: number;
+  runningSince: number | null;
+  lastWorkingSentAt: number;
   unsubscribe: (() => void) | null;
   wakeTimer: ReturnType<typeof setTimeout> | null;
   pollTimer: ReturnType<typeof setTimeout> | null;
@@ -201,7 +203,7 @@ export function createVoiceSessionManager(
   };
 
   const detachAllCrossWatches = (session: VoiceSession) => {
-    for (const cid of [...session.watches.keys()]) {
+    for (const cid of Array.from(session.watches.keys())) {
       detachCrossWatch(session, cid);
     }
   };
@@ -427,6 +429,9 @@ export function createVoiceSessionManager(
       clearTimeout(session.statusTimer);
       session.statusTimer = null;
     }
+    if (session.watches.size === 0) {
+      sendClient(session.ws, { type: "working_done" });
+    }
 
     const msgs = await deps
       .recentMessages(cid, POLL_RECENT_MESSAGES)
@@ -539,15 +544,30 @@ export function createVoiceSessionManager(
     if (session.closed || !session.watches.has(cid)) return;
 
     let status: string;
+    let activity: string | null = null;
     if (live) {
       status = live.status;
+      activity = live.activity ?? null;
     } else {
       const current = await deps.getAgent(cid).catch(() => null);
       if (!current || session.closed || !session.watches.has(cid)) return;
       status = current.status;
+      activity = current.activity ?? null;
     }
 
     if (status === "running") {
+      const now = Date.now();
+      if (watch.runningSince === null) watch.runningSince = now;
+      if (now - watch.lastWorkingSentAt >= statusInterval) {
+        watch.lastWorkingSentAt = now;
+        const elapsedSec = Math.floor((now - watch.runningSince) / 1000);
+        sendClient(session.ws, {
+          type: "working",
+          elapsedSec,
+          activity,
+          agent: watch.title,
+        });
+      }
       if (watch.pollTimer) clearTimeout(watch.pollTimer);
       watch.pollTimer = setTimeout(() => {
         watch.pollTimer = null;
@@ -578,6 +598,9 @@ export function createVoiceSessionManager(
 
     watch.lastSeenEntryId = Math.max(watch.lastSeenEntryId, maxEntryId(fresh));
     detachCrossWatch(session, cid);
+    if (!session.wasRunning && session.watches.size === 0) {
+      sendClient(session.ws, { type: "working_done" });
+    }
 
     const summary = trimSnippet(reply.text, MAX_SPEAK_CHARS);
     if (!summary) return;
@@ -657,6 +680,8 @@ export function createVoiceSessionManager(
       cid,
       title,
       lastSeenEntryId,
+      runningSince: null,
+      lastWorkingSentAt: 0,
       unsubscribe: null,
       wakeTimer: null,
       pollTimer: null,
