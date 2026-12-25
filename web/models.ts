@@ -211,11 +211,13 @@ function reachabilityFor(level: number): LadderReachability | null {
   return ladder?.reachability[String(level)] ?? null;
 }
 
-// Unknown legacy model names and the picker's model list load once per backend.
+// Unknown legacy model names and the picker's model list load once per backend
+// and revalidate when the menu reopens after LADDER_REFRESH_MS.
 let listed: Map<string, LadderModel> | null = null;
 let listRequested = false;
-function loadCatalog(): void {
-  if (listRequested) return;
+let catalogLoadedAt = 0;
+function loadCatalog(force = false): void {
+  if (listRequested && !force) return;
   listRequested = true;
   const label = ladderLabel;
   void backendFor(conversationId(label, "models"))
@@ -230,6 +232,7 @@ function loadCatalog(): void {
         } | null,
       ) => {
         if (label !== ladderLabel) return;
+        catalogLoadedAt = Date.now();
         const models = Array.isArray(body?.models) ? body.models : [];
         catalog = models;
         shownIds = Array.isArray(body?.shown) ? new Set(body.shown) : null;
@@ -772,6 +775,7 @@ menu.addEventListener("toggle", () => {
     if (mode === "draft" || conv) render();
     return;
   }
+  if (Date.now() - catalogLoadedAt >= LADDER_REFRESH_MS) loadCatalog(true);
   positionMenu();
   if (!keepComposerFocus) menu.focus({ preventScroll: true });
 });

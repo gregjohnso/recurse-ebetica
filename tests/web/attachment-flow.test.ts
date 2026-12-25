@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   attachmentIdFromUrl,
   attachmentOwnerForSelection,
+  conversationCreationBody,
 } from "../../web/attachment-flow.js";
 
 describe("attachment ownership", () => {
@@ -29,5 +30,29 @@ describe("attachment ownership", () => {
     expect(
       attachmentIdFromUrl("/api/conversations/cid/attachments/a?x=1"),
     ).toBeNull();
+  });
+
+  test("conversationCreationBody never sends both model and level", () => {
+    expect(
+      conversationCreationBody({
+        parent: null,
+        model: "anthropic/claude-opus-5-6",
+        effort: "high",
+        level: 2,
+      }),
+    ).toEqual({
+      parent: null,
+      model: "anthropic/claude-opus-5-6",
+      effort: "high",
+    });
+    expect(
+      conversationCreationBody({
+        parent: null,
+        level: 2,
+      }),
+    ).toEqual({
+      parent: null,
+      level: 2,
+    });
   });
 });

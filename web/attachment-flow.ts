@@ -96,9 +96,15 @@ export function conversationCreationBody(
 ): Record<string, unknown> {
   const body: Record<string, unknown> = { parent: spec.parent };
   if (spec.tags?.length) body.tags = spec.tags;
-  if (spec.model) body.model = spec.model;
-  if (spec.effort) body.effort = spec.effort;
-  if (typeof spec.level === "number") body.level = spec.level;
+  // Invariant: POST /api/conversations rejects payloads with both model and level.
+  if (spec.model) {
+    body.model = spec.model;
+    if (spec.effort) body.effort = spec.effort;
+  } else if (typeof spec.level === "number") {
+    body.level = spec.level;
+  } else if (spec.effort) {
+    body.effort = spec.effort;
+  }
   if (spec.attachmentDraft) body.attachment_draft = spec.attachmentDraft;
   // Invariant: All browser creation affordances snapshot the same strict
   // preference. Keep it on the initial create transaction so no report can
