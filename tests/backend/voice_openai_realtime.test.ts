@@ -175,6 +175,7 @@ describe("OpenAI Realtime voice provider", () => {
         "search_agents",
         "read_agent_reply",
         "list_agents",
+        "request_confirmation",
       ]);
       expect(update.session.tools[0]?.parameters.type).toBe("object");
       expect(update.session.tools[0]?.parameters.properties.message?.type).toBe(

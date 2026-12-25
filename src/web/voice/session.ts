@@ -886,6 +886,26 @@ export function createVoiceSessionManager(
               agents: deps.listAgents().slice(0, 20),
             },
           });
+        } else if (name === "request_confirmation") {
+          const prompt =
+            typeof args.prompt === "string" ? args.prompt.trim() : "";
+          sendClient(session.ws, {
+            type: "confirm_request",
+            prompt,
+          });
+          deps.recordEvent("voice_confirm_request", {
+            cid: session.cid,
+            prompt: prompt.slice(0, 120),
+          });
+          responses.push({
+            id: call.id,
+            name,
+            response: {
+              ok: true,
+              awaiting_headset: true,
+              prompt,
+            },
+          });
         } else {
           responses.push({
             id: call.id,
@@ -1282,6 +1302,25 @@ export function createVoiceSessionManager(
         session.connection?.cancelResponse?.();
         if (session.liveUserBuffer || session.liveAssistantBuffer) {
           void persistLiveTurn(session);
+        }
+      } else if (
+        msg.type === "signal" &&
+        (msg.action === "confirm" || msg.action === "cancel")
+      ) {
+        if (!session.ready) return;
+        deps.recordEvent("voice_signal", {
+          cid: session.cid,
+          action: msg.action,
+        });
+        if (msg.action === "cancel") {
+          session.connection?.cancelResponse?.();
+          session.connection?.sendText(
+            "[HEADSET_SIGNAL] The operator cancelled via headset double-tap. Do not proceed and acknowledge briefly.",
+          );
+        } else {
+          session.connection?.sendText(
+            "[HEADSET_SIGNAL] The operator confirmed via headset button press. Proceed now.",
+          );
         }
       } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;

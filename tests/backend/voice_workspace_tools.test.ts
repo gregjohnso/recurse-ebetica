@@ -14,6 +14,9 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
   test("search_agents finds workspaces by transcript content and send_to_agent honors subscribe=true/false", async () => {
     let emitBackend!: (ev: VoiceBackendEvent) => void;
     const toolResponses: VoiceToolResponse[] = [];
+    const sentTexts: string[] = [];
+    let cancelled = 0;
+    const clientMessages: Record<string, unknown>[] = [];
     const subscribers = new Map<string, Set<() => void>>();
     const messagesByCid = new Map<
       string,
@@ -43,7 +46,12 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
         setTimeout(() => onEvent({ type: "ready" }), 10);
         return {
           sendAudio() {},
-          sendText() {},
+          sendText(text) {
+            sentTexts.push(text);
+          },
+          cancelResponse() {
+            cancelled += 1;
+          },
           sendToolResponses(res) {
             toolResponses.push(...res);
           },
@@ -126,7 +134,8 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
       await new Promise<void>((resolve, reject) => {
         const t = setTimeout(() => reject(new Error("timeout")), 5000);
         ws.addEventListener("message", (ev) => {
-          const m = JSON.parse(String(ev.data));
+          const m = JSON.parse(String(ev.data)) as Record<string, unknown>;
+          clientMessages.push(m);
           if (m.type === "state" && m.state === "ready") {
             clearTimeout(t);
             resolve();
@@ -148,11 +157,13 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
       await new Promise((r) => setTimeout(r, 80));
       const searchRes = toolResponses.find((r) => r.id === "c_search");
       expect(searchRes?.response.ok).toBe(true);
-      expect(
-        (
-          searchRes?.response.matches as Array<{ id: string; title: string }>
-        )[0],
-      ).toMatchObject({ id: "rna", title: "test PDF with GLM" });
+      const matches = searchRes?.response.matches as
+        | Array<{ id: string; title: string }>
+        | undefined;
+      expect(matches?.[0]).toMatchObject({
+        id: "rna",
+        title: "test PDF with GLM",
+      });
 
       // 2. Fire-and-forget cross-agent send (subscribe: false)
       emitBackend({
@@ -209,6 +220,41 @@ describe("voice search_agents and optional send_to_agent subscribe", () => {
       expect(subRes?.response.agent_title).toBe("reef tank");
       expect(String(subRes?.response.result)).toContain("CountTokenEncoder");
       expect(subscribers.get("reef")?.size ?? 0).toBe(0);
+
+      // 4. request_confirmation arms client and headset signal routes confirm/cancel
+      emitBackend({
+        type: "toolCalls",
+        calls: [
+          {
+            id: "c_confirm",
+            name: "request_confirmation",
+            args: { prompt: "Deploy changes" },
+          },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        clientMessages.some(
+          (m) => m.type === "confirm_request" && m.prompt === "Deploy changes",
+        ),
+      ).toBe(true);
+      const confirmRes = toolResponses.find((r) => r.id === "c_confirm");
+      expect(confirmRes?.response.awaiting_headset).toBe(true);
+
+      ws.send(JSON.stringify({ type: "signal", action: "confirm" }));
+      ws.send(JSON.stringify({ type: "signal", action: "cancel" }));
+      await new Promise((r) => setTimeout(r, 80));
+      expect(
+        sentTexts.some(
+          (t) => t.includes("[HEADSET_SIGNAL]") && t.includes("confirmed"),
+        ),
+      ).toBe(true);
+      expect(
+        sentTexts.some(
+          (t) => t.includes("[HEADSET_SIGNAL]") && t.includes("cancelled"),
+        ),
+      ).toBe(true);
+      expect(cancelled).toBeGreaterThanOrEqual(1);
 
       ws.close();
     } finally {

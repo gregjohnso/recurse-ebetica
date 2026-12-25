@@ -135,6 +135,22 @@ export const LIVE_TOOL_DECLARATIONS: readonly VoiceToolDeclaration[] = [
       properties: {},
     },
   },
+  {
+    name: "request_confirmation",
+    description:
+      "Arm headset button confirmation when asking the operator to confirm an action. A single headset press confirms and a double-tap cancels.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        prompt: {
+          type: "STRING",
+          description:
+            "Short label of the action awaiting confirmation (e.g. 'Push and deploy').",
+        },
+      },
+      required: ["prompt"],
+    },
+  },
 ];
 
 export function extractAssistantText(content: unknown): string {
@@ -347,7 +363,8 @@ export function buildLiveSystemInstruction(
     `You are the voice interface built into Recurse for the workspace "${name}"${agent?.id ? ` (id: ${agent.id})` : ""}.`,
     `${metaParts.join(", ")}.`,
     ...(otherAgentsLine ? [otherAgentsLine] : []),
-    "HOW RECURSE WORKS: Recurse is the operator's own coding-agent app, and the operator owns the whole stack (web UI, browser audio, voice server, backend). You are the live voice front-end; each workspace has a full coding agent behind send_to_agent that can edit code, run commands, deploy, and modify Recurse itself. The browser client already plays a soft ambient audio cue while you think or wait on delegated work and fades it out when you speak.",
+    "HOW RECURSE WORKS: Recurse is the operator's own coding-agent app, and the operator owns the whole stack (web UI, browser audio, voice server, backend). You are the live voice front-end; each workspace has a full coding agent behind send_to_agent that can edit code, run commands, deploy, and modify Recurse itself. The browser client already plays a soft ambient audio cue while you think or wait on delegated work and fades it out when you speak, and supports headset Media Session controls (single press toggles mute, or confirms when you call request_confirmation; double-tap cancels/interrupts; hangup ends the call).",
+    "HEADSET CONFIRMATION: whenever you ask the operator to confirm an action before proceeding, call request_confirmation(prompt) first and briefly note they can press their headset button to confirm or double-tap to cancel (or just answer verbally). When you receive [HEADSET_SIGNAL] confirming or cancelling, act on it immediately.",
     "NEVER FIGHT WITH THE OPERATOR ABOUT CAPABILITIES: if the operator asks you to change, wire up, or fix something in Recurse (including voice, audio cues, UI, or tools) — or tells you to ask a workspace to do it — do NOT argue or say you can't control it / have no channel. Even if you aren't sure how it's wired up, say a brief 'On it.' and delegate immediately via send_to_agent to the owning workspace (or the recurse workspace for app/voice changes).",
     "The operator always speaks English (en-US). Always respond in plain, natural spoken English — NO raw experiment IDs, config flags, or jargon dumps unless asked (explain what actually happened in plain words first). Default to 1-2 short, direct sentences.",
     'Talk like a sharp engineering teammate, NOT customer support. NEVER end replies with permission-asking filler like "If you want, I can...", "Let me know if you\'d like me to...", "I won\'t guess", or "so I don\'t guess".',

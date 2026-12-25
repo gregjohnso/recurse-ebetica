@@ -113,10 +113,13 @@ export interface VoiceAudioOptions {
   onBargeIn?(): void;
 }
 
+export type VoiceCueKind = "mute" | "unmute" | "confirm" | "cancel";
+
 export interface VoiceAudioController {
   start(): Promise<void>;
   playPcm(b64: string, sampleRate?: number): void;
   playChime(): void;
+  playCue(kind: VoiceCueKind): void;
   stopPlayback(): void;
   setAmbient(mode: AmbientMode): void;
   setMuted(muted: boolean): void;
@@ -529,10 +532,52 @@ export function createVoiceAudio(
     } catch {}
   };
 
+  const playCue = (kind: VoiceCueKind) => {
+    if (!audioCtx || !playBus || closed) return;
+    try {
+      ensureOutputRunning();
+      const now = audioCtx.currentTime;
+      const tones: ReadonlyArray<[number, number, number]> =
+        kind === "mute"
+          ? [
+              [520, 0, 0.055],
+              [380, 0.055, 0.065],
+            ]
+          : kind === "unmute"
+            ? [
+                [380, 0, 0.055],
+                [560, 0.055, 0.065],
+              ]
+            : kind === "confirm"
+              ? [
+                  [523.25, 0, 0.055],
+                  [659.25, 0.055, 0.08],
+                ]
+              : [
+                  [420, 0, 0.055],
+                  [310, 0.06, 0.08],
+                ];
+      for (const [freq, offset, dur] of tones) {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + offset);
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.085, now + offset + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+        osc.connect(gain);
+        gain.connect(playBus);
+        osc.start(now + offset);
+        osc.stop(now + offset + dur + 0.01);
+      }
+    } catch {}
+  };
+
   return {
     start,
     playPcm,
     playChime,
+    playCue,
     stopPlayback,
     setAmbient(mode: AmbientMode) {
       ambient?.setMode(mode);

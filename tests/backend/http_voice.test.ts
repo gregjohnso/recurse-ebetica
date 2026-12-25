@@ -436,7 +436,13 @@ test("event-driven EntryId Live session: delayed NON_BLOCKING send_to_agent, mid
     });
     expect(
       setupMsg?.tools?.[0]?.functionDeclarations?.map((d) => d.behavior),
-    ).toEqual(["NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING", "NON_BLOCKING"]);
+    ).toEqual([
+      "NON_BLOCKING",
+      "NON_BLOCKING",
+      "NON_BLOCKING",
+      "NON_BLOCKING",
+      "NON_BLOCKING",
+    ]);
     const sysText = setupMsg?.systemInstruction?.parts?.[0]?.text ?? "";
     expect(sysText).toContain("Always run pytest before pushing.");
     expect(sysText).toContain("use copyfile backend on NFS.");
