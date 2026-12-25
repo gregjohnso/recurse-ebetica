@@ -25,7 +25,7 @@ const MIC_RELEASE = 0.22;
 // VPIO AEC natively on AudioContext.destination, whereas a local loopback
 // RTCPeerConnection from MediaStreamAudioDestinationNode frequently goes silent
 // across Bluetooth HFP sample-rate switches on iOS.
-function isIOSWebKit(): boolean {
+export function isIOSWebKit(): boolean {
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent || "";
   const isIOS =
@@ -123,6 +123,7 @@ export interface VoiceAudioController {
   stopPlayback(): void;
   setAmbient(mode: AmbientMode): void;
   setMuted(muted: boolean): void;
+  micTrack(): MediaStreamTrack | null;
   isActive(): boolean;
   isPlaying(): boolean;
   destroy(): void;
@@ -588,6 +589,9 @@ export function createVoiceAudio(
         smoothedMicLevel = 0;
         options.onMicLevel?.(0);
       }
+    },
+    micTrack() {
+      return stream?.getAudioTracks()[0] ?? null;
     },
     isActive() {
       return Boolean(stream && audioCtx && !closed);

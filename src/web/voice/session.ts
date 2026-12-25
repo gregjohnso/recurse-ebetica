@@ -1322,6 +1322,29 @@ export function createVoiceSessionManager(
             "[HEADSET_SIGNAL] The operator confirmed via headset button press. Proceed now.",
           );
         }
+      } else if (msg.type === "client_event" && typeof msg.event === "string") {
+        const name = msg.event.trim().slice(0, 64);
+        if (!name) return;
+        const safeDetail: Record<string, string | number | boolean> = {};
+        if (
+          msg.detail &&
+          typeof msg.detail === "object" &&
+          !Array.isArray(msg.detail)
+        ) {
+          for (const [k, v] of Object.entries(
+            msg.detail as Record<string, unknown>,
+          ).slice(0, 8)) {
+            if (typeof v === "string")
+              safeDetail[k.slice(0, 32)] = v.slice(0, 120);
+            else if (typeof v === "number" || typeof v === "boolean")
+              safeDetail[k.slice(0, 32)] = v;
+          }
+        }
+        deps.recordEvent("voice_client_event", {
+          cid: session.cid,
+          name,
+          ...safeDetail,
+        });
       } else if (msg.type === "speak" && typeof msg.text === "string") {
         if (!session.ready) return;
         const clean = trimSnippet(msg.text, MAX_SPEAK_CHARS);

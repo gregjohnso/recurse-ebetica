@@ -6,12 +6,21 @@ import { ensureActiveConversation } from "../composer.js";
 import { $ } from "../dom.js";
 import { refreshConv } from "../conversation/index.js";
 import { DRAFT, embedded, state } from "../state.js";
-import { createVoiceAudio, type VoiceAudioController } from "./audio.js";
+import {
+  createVoiceAudio,
+  isIOSWebKit,
+  type VoiceAudioController,
+} from "./audio.js";
 import {
   createVoiceBar,
   type VoicePhase,
   type VoiceProviderStatus,
 } from "./bar.js";
+import {
+  attachHeadsetControls,
+  type HeadsetControlsHandle,
+  type VoiceControlAction,
+} from "./controls.js";
 
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000] as const;
 const AMBIENT_START_DELAY_MS = 450;
@@ -20,13 +29,6 @@ const VOICE_THINKING_HINT_DELAY_MS = 700;
 const CONFIRM_TIMEOUT_MS = 30_000;
 const BUILDING_ACTIVITY_RE =
   /\b(?:command|build|running|editing|writing|patching)\b/i;
-const MEDIA_SESSION_ACTIONS: readonly MediaSessionAction[] = [
-  "togglemicrophone" as MediaSessionAction,
-  "play",
-  "pause",
-  "nexttrack",
-  "hangup" as MediaSessionAction,
-];
 
 export function installVoiceComms(): void {
   if (embedded) return;
@@ -46,6 +48,7 @@ export function installVoiceComms(): void {
   let backgroundWorkActive = false;
   let backgroundWorkLabel = "Working";
   let muted = false;
+  let headsetControls: HeadsetControlsHandle | null = null;
   let pendingConfirm: {
     prompt: string;
     timer: ReturnType<typeof setTimeout>;
@@ -57,30 +60,32 @@ export function installVoiceComms(): void {
   const activeAgentId = (): string =>
     state.selectedId && state.selectedId !== DRAFT ? state.selectedId : "";
 
-  const clearPendingConfirm = () => {
-    if (!pendingConfirm) return;
-    clearTimeout(pendingConfirm.timer);
-    pendingConfirm = null;
+  const logClientEvent = (event: string, detail?: Record<string, unknown>) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "client_event", event, detail }));
+    }
   };
 
-  const syncMediaSessionMic = () => {
-    const ms = navigator.mediaSession as
-      | (MediaSession & { setMicrophoneActive?: (active: boolean) => void })
-      | undefined;
-    try {
-      ms?.setMicrophoneActive?.(!muted);
-    } catch {}
+  const clearPendingConfirm = () => {
+    if (pendingConfirm) {
+      clearTimeout(pendingConfirm.timer);
+      pendingConfirm = null;
+    }
+    bar.clearConfirmPending();
   };
 
   const setMutedState = (nextMuted: boolean, withCue: boolean) => {
     muted = nextMuted;
     bar.setMuted(muted);
     audio.setMuted(muted);
-    syncMediaSessionMic();
+    headsetControls?.syncMicActive(!muted);
     if (withCue) audio.playCue(muted ? "mute" : "unmute");
   };
 
-  const sendHeadsetSignal = (action: "confirm" | "cancel") => {
+  const sendHeadsetSignal = (
+    action: "confirm" | "cancel",
+    via: "headset" | "ui" = "headset",
+  ) => {
     clearPendingConfirm();
     audio.playCue(action);
     if (action === "cancel") {
@@ -89,86 +94,51 @@ export function installVoiceComms(): void {
       setPhase("listening");
     }
     bar.setCaption(
-      action === "confirm" ? "Confirmed via headset" : "Cancelled via headset",
+      action === "confirm"
+        ? via === "ui"
+          ? "Confirmed"
+          : "Confirmed via headset"
+        : via === "ui"
+          ? "Cancelled"
+          : "Cancelled via headset",
     );
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: "signal", action }));
     }
   };
 
-  const handleHeadsetSinglePress = () => {
+  const handleControlAction = (action: VoiceControlAction) => {
     if (phase === "idle" || phase === "error") return;
-    if (pendingConfirm) {
-      sendHeadsetSignal("confirm");
-    } else {
-      setMutedState(!muted, true);
+    switch (action.type) {
+      case "mute_set":
+        // Hardware mute (e.g. AirPods Pro 2 stem press) already plays the OS tone.
+        setMutedState(action.muted, action.source !== "hardware");
+        return;
+      case "mute_toggle":
+        setMutedState(!muted, true);
+        return;
+      case "confirm":
+        if (pendingConfirm) sendHeadsetSignal("confirm", "headset");
+        return;
+      case "cancel":
+        if (pendingConfirm) {
+          sendHeadsetSignal("cancel", "headset");
+          return;
+        }
+        lastUserSpeechAt = Date.now();
+        fadeOutAmbient();
+        audio.stopPlayback();
+        audio.playCue("cancel");
+        bar.finishStreaming(null, refreshVoiceRows);
+        setPhase("listening");
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "interrupt" }));
+        }
+        return;
+      case "hangup":
+        teardown(false);
+        return;
     }
-    try {
-      if (navigator.mediaSession) {
-        navigator.mediaSession.playbackState = "playing";
-      }
-    } catch {}
-  };
-
-  const handleHeadsetDoubleTap = () => {
-    if (phase === "idle" || phase === "error") return;
-    if (pendingConfirm) {
-      sendHeadsetSignal("cancel");
-      return;
-    }
-    lastUserSpeechAt = Date.now();
-    fadeOutAmbient();
-    audio.stopPlayback();
-    audio.playCue("cancel");
-    bar.finishStreaming(null, refreshVoiceRows);
-    setPhase("listening");
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "interrupt" }));
-    }
-  };
-
-  const installMediaSession = () => {
-    const ms = navigator.mediaSession;
-    if (!ms) return;
-    try {
-      if (typeof MediaMetadata !== "undefined") {
-        ms.metadata = new MediaMetadata({
-          title: "Recurse Voice",
-          artist: "Live session",
-        });
-      }
-      ms.playbackState = "playing";
-    } catch {}
-    syncMediaSessionMic();
-    const bind = (action: MediaSessionAction, fn: () => void) => {
-      try {
-        ms.setActionHandler(action, fn);
-      } catch {}
-    };
-    bind("togglemicrophone" as MediaSessionAction, handleHeadsetSinglePress);
-    bind("play", handleHeadsetSinglePress);
-    bind("pause", handleHeadsetSinglePress);
-    bind("nexttrack", handleHeadsetDoubleTap);
-    bind("hangup" as MediaSessionAction, () => teardown(false));
-  };
-
-  const clearMediaSession = () => {
-    const ms = navigator.mediaSession as
-      | (MediaSession & { setMicrophoneActive?: (active: boolean) => void })
-      | undefined;
-    if (!ms) return;
-    for (const action of MEDIA_SESSION_ACTIONS) {
-      try {
-        ms.setActionHandler(action, null);
-      } catch {}
-    }
-    try {
-      ms.setMicrophoneActive?.(false);
-    } catch {}
-    try {
-      ms.metadata = null;
-      ms.playbackState = "none";
-    } catch {}
   };
 
   const bar = createVoiceBar(btn, shell, {
@@ -182,7 +152,7 @@ export function installVoiceComms(): void {
     onToggleMute(nextMuted) {
       muted = nextMuted;
       audio.setMuted(nextMuted);
-      syncMediaSessionMic();
+      headsetControls?.syncMicActive(!nextMuted);
     },
     onSettingsChanged() {
       if (phase !== "idle" && phase !== "error") {
@@ -286,7 +256,8 @@ export function installVoiceComms(): void {
     clearAmbientDelay();
     clearThinkingHint();
     clearPendingConfirm();
-    clearMediaSession();
+    headsetControls?.detach();
+    headsetControls = null;
     ambientActive = false;
     backgroundWorkActive = false;
     backgroundWorkLabel = "Working";
@@ -387,6 +358,12 @@ export function installVoiceComms(): void {
           reconnectAttempt = 0;
           setPhase("listening");
           syncActiveAgent();
+          const track = audio.micTrack();
+          logClientEvent("headset_ready", {
+            profile: headsetControls?.profileId ?? "none",
+            micLabel: track?.label?.slice(0, 80) ?? "",
+            micMuted: Boolean(track?.muted),
+          });
         } else if (s === "tool") {
           const label =
             msg.detail === "thinking"
@@ -424,14 +401,15 @@ export function installVoiceComms(): void {
         pendingConfirm = {
           prompt,
           timer: setTimeout(() => {
-            pendingConfirm = null;
+            clearPendingConfirm();
           }, CONFIRM_TIMEOUT_MS),
         };
-        bar.setCaption(
-          prompt
-            ? `Confirm (${prompt}): press headset · 2× cancel`
-            : "Confirm: press headset · 2× cancel",
+        bar.setConfirmPending(
+          prompt,
+          () => sendHeadsetSignal("confirm", "ui"),
+          () => sendHeadsetSignal("cancel", "ui"),
         );
+        bar.setCaption(prompt ? `Confirm: ${prompt}` : "Confirm action");
       } else if (msg.type === "sent" && typeof msg.message === "string") {
         const agent = typeof msg.agent === "string" ? msg.agent : "agent";
         lastUserSpeechAt = 0;
@@ -562,7 +540,18 @@ export function installVoiceComms(): void {
     try {
       await audio.start();
       if (userClosing) return;
-      installMediaSession();
+      const track = audio.micTrack();
+      headsetControls?.detach();
+      headsetControls = attachHeadsetControls(
+        { ios: isIOSWebKit(), micLabel: track?.label ?? "" },
+        {
+          micTrack: track,
+          isConfirmPending: () => pendingConfirm !== null,
+          emit: handleControlAction,
+          log: logClientEvent,
+        },
+      );
+      headsetControls.syncMicActive(!muted);
       if (state.selectedId === DRAFT) {
         await ensureActiveConversation();
         if (userClosing) return;

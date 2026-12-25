@@ -80,6 +80,12 @@ export interface VoiceBarController {
   appendCaption(role: "user" | "assistant", chunk: string): void;
   clearCaption(): void;
   setMuted(muted: boolean): void;
+  setConfirmPending(
+    prompt: string,
+    onConfirm: () => void,
+    onCancel: () => void,
+  ): void;
+  clearConfirmPending(): void;
   setButtonHidden(hidden: boolean): void;
   applyProviders(
     providers: VoiceProviderStatus[],
@@ -377,9 +383,52 @@ export function createVoiceBar(
     );
   };
 
+  const confirmWrap = document.createElement("div");
+  confirmWrap.className = "voice-confirm-actions";
+  confirmWrap.hidden = true;
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.type = "button";
+  confirmBtn.className = "voice-confirm-btn confirm";
+  confirmBtn.textContent = "Confirm";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "voice-confirm-btn cancel";
+  cancelBtn.textContent = "Cancel";
+
+  let confirmHandlers: { onConfirm: () => void; onCancel: () => void } | null =
+    null;
+  confirmBtn.addEventListener("click", () => {
+    const fn = confirmHandlers?.onConfirm;
+    clearConfirmPending();
+    fn?.();
+  });
+  cancelBtn.addEventListener("click", () => {
+    const fn = confirmHandlers?.onCancel;
+    clearConfirmPending();
+    fn?.();
+  });
+  confirmWrap.append(confirmBtn, cancelBtn);
+
+  const clearConfirmPending = () => {
+    confirmHandlers = null;
+    confirmWrap.hidden = true;
+  };
+
+  const setConfirmPending = (
+    prompt: string,
+    onConfirm: () => void,
+    onCancel: () => void,
+  ) => {
+    confirmHandlers = { onConfirm, onCancel };
+    confirmBtn.title = prompt ? `Confirm: ${prompt}` : "Confirm";
+    confirmWrap.hidden = false;
+  };
+
   renderOptionsMenu();
 
-  actions.append(optionsBtn);
+  actions.append(confirmWrap, optionsBtn);
   bar.append(dot, copy, actions);
   shell.prepend(optionsMenu, bar);
 
@@ -579,6 +628,8 @@ export function createVoiceBar(
       captionEl.textContent = "";
     },
     setMuted,
+    setConfirmPending,
+    clearConfirmPending,
     setButtonHidden(hidden: boolean) {
       btn.hidden = hidden;
     },
