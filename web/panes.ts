@@ -2,11 +2,18 @@
 // Desktop restores the saved window grid independently of pane data. Built-in
 // panes can close once unavailable; file tabs keep their own loading and errors.
 // Embedded apps never schedule discovery, including reads settling after parking.
-import { currentUiOwnerId, DRAFT, embedded, state } from "./state.js";
+import {
+  currentUiOwnerId,
+  DRAFT,
+  embedded,
+  isGuestMode,
+  state,
+} from "./state.js";
 import { isTextEditorTarget } from "../src/keyboard_target.js";
 import { phoneListEntry, openLinkedPhonePane } from "./phone-nav.js";
 import {
   DELETE_ICON,
+  LOCK_ICON,
   SHARE_ICON,
   TAKE_CONTROL_ICON,
   UP_ICON,
@@ -49,6 +56,7 @@ export { setPaneLoading } from "./panes/index.js";
 
 for (const [id, icon] of [
   ["trash-btn", DELETE_ICON],
+  ["visibility-btn", LOCK_ICON],
   ["takeover-btn", TAKE_CONTROL_ICON],
   ["share-link-btn", SHARE_ICON],
   ["up-top", UP_ICON],
@@ -569,8 +577,11 @@ function usableFocusOrigin(
   );
 }
 
+const GUEST_BLOCKED_PANES = new Set(["terminal", "explorer"]);
+
 export function openPane(id: string, options: OpenPaneOptions = {}): boolean {
   if (!state.selectedId && paneVisitAgentId) return false;
+  if (isGuestMode() && GUEST_BLOCKED_PANES.has(id)) return false;
   if (id === "chat") {
     if (isMobile() && !guardLeaveComments(() => openPane(id, options)))
       return false;
@@ -1164,16 +1175,18 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
     $("#trash-btn")!,
     $("#takeover-btn")!,
     $("#share-link-btn")!,
+    $("#visibility-btn")!,
   ];
   // Spec: Delete sits last, apart from routine actions: after a line in
-  // the phone More menu, at the foot of the desktop rail.
+  // the phone More menu, at the foot of the desktop rail; visibility toggle
+  // sits just above Delete with a slight gap.
   if (actions[0].parentElement !== (mobile ? menuEl : railEl)) {
     if (mobile) {
-      $("#pane-menu-divider")!.before(actions[2], actions[1]);
+      $("#pane-menu-divider")!.before(actions[2], actions[1], actions[3]);
       $("#pane-menu-divider")!.after(actions[0]);
     } else {
       railEl.prepend(actions[2], actions[1]);
-      railEl.append(actions[0]);
+      railEl.append(actions[3], actions[0]);
     }
     for (const action of actions) {
       if (mobile) action.setAttribute("role", "menuitem");
@@ -1222,18 +1235,32 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
   for (const [index, p] of (mobile ? avail : [CHAT_PANE, ...avail]).entries()) {
     const b = document.createElement("button");
     const attention = attentive.includes(p);
+    const guestDisabled = isGuestMode() && GUEST_BLOCKED_PANES.has(p.id);
     b.className =
       "rail-btn" +
-      (paneOpen(p.id) ? " active" : "") +
-      (attention ? " attention" : "");
+      (paneOpen(p.id) && !guestDisabled ? " active" : "") +
+      (attention && !guestDisabled ? " attention" : "");
     b.dataset.pane = p.id;
-    const badge = badges.get(p.id) || "";
+    const badge = guestDisabled ? "" : badges.get(p.id) || "";
     const baseLabel = p.title || p.id;
     const counted = badge ? `${baseLabel} (${badge})` : baseLabel;
-    const label = attention ? `${counted} available` : counted;
-    b.title = index < 9 ? `${baseLabel} (g${index + 1})` : label;
+    const label = guestDisabled
+      ? `${baseLabel} (sign in required)`
+      : attention
+        ? `${counted} available`
+        : counted;
+    b.title = guestDisabled
+      ? `${baseLabel} — sign in required`
+      : index < 9
+        ? `${baseLabel} (g${index + 1})`
+        : label;
     b.setAttribute("aria-label", label);
-    b.setAttribute("aria-expanded", paneOpen(p.id) ? "true" : "false");
+    b.setAttribute(
+      "aria-expanded",
+      paneOpen(p.id) && !guestDisabled ? "true" : "false",
+    );
+    b.disabled = guestDisabled;
+    if (guestDisabled) b.setAttribute("aria-disabled", "true");
     b.innerHTML = p.icon || `<span>${(p.title || "?").slice(0, 1)}</span>`;
     if (badge) {
       const count = document.createElement("span");
@@ -1242,15 +1269,31 @@ function renderRail(avail: PaneDef[], ctx = buildCtx()): void {
       count.setAttribute("aria-hidden", "true");
       b.appendChild(count);
     }
-    b.onclick = () => togglePane(p.id);
+    b.onclick = () => {
+      if (!guestDisabled) togglePane(p.id);
+    };
     railPanels.appendChild(b);
     if (p.id === focusedPane) b.focus({ preventScroll: true });
   }
 
-  paneMenu.renderItems(avail, badges, attentive, open, (id) =>
-    openPane(id, { focusEntry: true }),
+  paneMenu.renderItems(
+    isGuestMode() ? avail.filter((p) => !GUEST_BLOCKED_PANES.has(p.id)) : avail,
+    badges,
+    attentive,
+    open,
+    (id) => openPane(id, { focusEntry: true }),
   );
 }
+
+window.addEventListener("recurse:auth-mode-changed", () => {
+  if (isGuestMode()) {
+    for (const id of GUEST_BLOCKED_PANES) {
+      if (open.has(id)) closePane(id, false);
+    }
+  }
+  railHash = "";
+  syncPanes();
+});
 
 const paneMenu = createPaneMenu({
   fab: fabEl,

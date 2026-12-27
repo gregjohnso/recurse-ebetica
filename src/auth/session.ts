@@ -530,6 +530,8 @@ const LOGIN_HTML = `<!doctype html><html><head><meta charset="utf-8">
   button { background:var(--accent, AccentColor); border:0; border-radius:10px; padding:10px;
     font:inherit; font-weight:600; color:var(--text-on-accent, AccentColorText); cursor:pointer; }
   button:hover { background:var(--accent-hover, AccentColor); }
+  .back { display:block; text-align:center; font-size:13px; color:var(--muted, GrayText); text-decoration:none; }
+  .back:hover { color:var(--text, CanvasText); text-decoration:underline; }
   .err { color:var(--danger, CanvasText); font-size:13.5px; text-align:center; min-height:1.2em; margin:0; }
 </style><style id="theme">__THEME__</style></head><body>
 <form method="post" action="/login">
@@ -537,6 +539,7 @@ const LOGIN_HTML = `<!doctype html><html><head><meta charset="utf-8">
   <label>Password<input type="password" name="password" value="__VALUE__" placeholder="Password" autofocus autocomplete="current-password"></label>
   __CODE__
   <button>Sign in</button>
+  <a class="back" href="/">Back to public view</a>
   <p class="err">__ERROR__</p>
 </form>
 <script>

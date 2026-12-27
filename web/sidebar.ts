@@ -20,15 +20,18 @@ import {
   DRAFT,
   LAST_AGENT_KEY,
   embedded,
+  isGuestMode,
 } from "./state.js";
 import { $, listEl, titleEl, inputEl } from "./dom.js";
 import {
+  LOCK_ICON,
   MESSAGE_ICON,
   NEW_ICON,
   SAFETY_OFF_ICON,
   STATUS_DOT_SVG,
   STATUS_RING_STATES,
   TAKEN_OVER_ICON,
+  UNLOCK_ICON,
   statusMarkSvg,
 } from "./icons.js";
 import { relTime, kidsBadge } from "./util.js";
@@ -477,7 +480,7 @@ function rowT(
     data-id=${n.id}
     data-agent-id=${open ? n.id : nothing}
     role=${open ? nothing : "treeitem"}
-    draggable=${open || parseConversationId(n.id).label ? nothing : "true"}
+    draggable=${open || isGuestMode() || parseConversationId(n.id).label ? nothing : "true"}
     aria-selected=${open ? nothing : n.id === state.cursorId ? "true" : "false"}
     aria-current=${n.id === state.selectedId ? "page" : nothing}
     aria-level=${open ? nothing : e.depth + 1}
@@ -490,6 +493,17 @@ function rowT(
     @dblclick=${open ? nothing : onDbl}
   >
     <div class="row1">
+      ${
+        !isGuestMode() && n.visibility === "private"
+          ? html`<span
+              class="private-mark"
+              role="img"
+              aria-label="Private session"
+              title="Private session"
+              >${unsafeHTML(LOCK_ICON)}</span
+            >`
+          : nothing
+      }
       <span
         class="agent-state ${stateKey}${takenOver ? " held" : ""}${isUnread ? " unread" : ""}"
         role="img"
@@ -1396,6 +1410,63 @@ trashBtn.onclick = () => {
   }
 };
 
+const visibilityBtn = $<HTMLButtonElement>("#visibility-btn");
+const visibilityLabel = $<HTMLElement>("#visibility-label");
+let visibilityInFlight = false;
+
+function syncVisibilityBtn(savedAgent: boolean): void {
+  if (!visibilityBtn) return;
+  const node = savedAgent ? state.nodes[state.selectedId] : null;
+  const isRemote =
+    savedAgent && Boolean(parseConversationId(state.selectedId).label);
+  const show = Boolean(savedAgent && node && !isRemote && !isGuestMode());
+  visibilityBtn.classList.toggle("on", show);
+  if (!show || !node) return;
+  const isPrivate = node.visibility === "private";
+  visibilityBtn.classList.toggle("is-private", isPrivate);
+  visibilityBtn.setAttribute("aria-pressed", String(isPrivate));
+  const title = isPrivate
+    ? "Private — click to make public"
+    : "Public — click to make private";
+  visibilityBtn.title = title;
+  visibilityBtn.setAttribute("aria-label", title);
+  if (visibilityLabel) {
+    visibilityLabel.textContent = isPrivate ? "Make public" : "Make private";
+  }
+  const svg = visibilityBtn.querySelector("svg");
+  const nextIcon = isPrivate ? LOCK_ICON : UNLOCK_ICON;
+  if (svg) svg.outerHTML = nextIcon;
+  else visibilityBtn.insertAdjacentHTML("afterbegin", nextIcon);
+}
+
+if (visibilityBtn) {
+  visibilityBtn.onclick = async () => {
+    if (visibilityInFlight || isGuestMode()) return;
+    const cid = state.selectedId;
+    const node = cid && cid !== DRAFT ? state.nodes[cid] : null;
+    if (!node || parseConversationId(cid).label) return;
+    const next: "public" | "private" =
+      node.visibility === "private" ? "public" : "private";
+    visibilityInFlight = true;
+    visibilityBtn.disabled = true;
+    try {
+      const r = await backendFor(cid).jpost(
+        `/api/conversations/${encodeURIComponent(cid)}/visibility`,
+        { visibility: next },
+      );
+      if (r.ok) {
+        const data = (await r.json()) as { visibility?: "public" | "private" };
+        node.visibility = data.visibility ?? next;
+        syncVisibilityBtn(true);
+        renderSidebar();
+      }
+    } finally {
+      visibilityInFlight = false;
+      visibilityBtn.disabled = false;
+    }
+  };
+}
+
 export function refreshUpBtn(authoritativeTree = false): void {
   if (authoritativeTree) treeSnapshotKnown = true;
   const hasParent = currentParent() !== null;
@@ -1409,9 +1480,11 @@ export function refreshUpBtn(authoritativeTree = false): void {
       // lands, only its own rows keep it visible.
       !treeSnapshotKnown);
 
-  shareBtn.hidden = !savedAgent;
-  trashBtn.classList.toggle("on", savedAgent);
+  const guest = isGuestMode();
+  shareBtn.hidden = !savedAgent || guest;
+  trashBtn.classList.toggle("on", savedAgent && !guest);
   trashHold.sync();
+  syncVisibilityBtn(savedAgent);
 }
 
 // The phone list is a screen, not a dismissible drawer.
@@ -1579,7 +1652,7 @@ export async function renameConversation(
 }
 
 export function startRename(id: string): void {
-  if (renaming) return;
+  if (renaming || isGuestMode()) return;
   const n = id && id !== DRAFT ? state.nodes[id] : null;
   if (!n) return;
   const row = listEl.querySelector(`.agent[data-id="${CSS.escape(id)}"]`);

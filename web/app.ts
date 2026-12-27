@@ -283,6 +283,97 @@ window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
 syncVisibleHeight();
 
+// Guest (read-only public) mode UI controls:
+// - Upper-left Recurse brand navigates to /login when not signed in.
+// - Interactive controls (menu/settings, + new agent, main composer, voice,
+//   model/safety pickers) are disabled & grayed out; embedded /btw stays active.
+function syncGuestUi(): void {
+  const guest = document.documentElement.hasAttribute("data-guest");
+  const brand = $("#brand");
+  if (brand) {
+    if (guest) {
+      brand.setAttribute("role", "link");
+      brand.setAttribute("tabindex", "0");
+      brand.title = "Sign in to Recurse";
+      brand.setAttribute("aria-label", "Sign in to Recurse");
+    } else {
+      brand.removeAttribute("role");
+      brand.removeAttribute("tabindex");
+      brand.removeAttribute("title");
+      brand.removeAttribute("aria-label");
+    }
+  }
+  const settingsBtn = $<HTMLButtonElement>("#settings-btn");
+  if (settingsBtn) {
+    settingsBtn.disabled = false;
+    settingsBtn.removeAttribute("aria-disabled");
+    settingsBtn.title = guest ? "Sign in to Recurse" : "Settings";
+    settingsBtn.setAttribute(
+      "aria-label",
+      guest ? "Sign in to Recurse" : "Settings",
+    );
+  }
+  const disableIds = [
+    "#new-side",
+    "#new-top",
+    "#new-list",
+    "#trash-btn",
+    "#takeover-btn",
+    "#share-link-btn",
+    "#visibility-btn",
+  ];
+  for (const sel of disableIds) {
+    const el = $<HTMLButtonElement>(sel);
+    if (!el) continue;
+    el.disabled = guest;
+    if (guest) el.setAttribute("aria-disabled", "true");
+    else el.removeAttribute("aria-disabled");
+  }
+  if (!embedded) {
+    const composerControls = [
+      "#input",
+      "#send",
+      "#attach",
+      "#voice-btn",
+      "#model-trigger",
+      "#safety-btn",
+    ];
+    for (const sel of composerControls) {
+      const el = $<HTMLButtonElement | HTMLTextAreaElement>(sel);
+      if (!el) continue;
+      el.disabled = guest;
+      if (guest) el.setAttribute("aria-disabled", "true");
+      else el.removeAttribute("aria-disabled");
+    }
+    const input = $<HTMLTextAreaElement>("#input");
+    if (input) {
+      input.placeholder = guest
+        ? "Read-only public view — use /btw to ask a side question"
+        : "Message…";
+    }
+  }
+  refreshUpBtn();
+  renderSidebar();
+}
+
+const brandEl = $("#brand");
+if (brandEl) {
+  brandEl.addEventListener("click", (event) => {
+    if (!document.documentElement.hasAttribute("data-guest")) return;
+    if ((event.target as Element | null)?.closest("button")) return;
+    window.location.assign("/login");
+  });
+  brandEl.addEventListener("keydown", (event) => {
+    if (!document.documentElement.hasAttribute("data-guest")) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      window.location.assign("/login");
+    }
+  });
+}
+window.addEventListener("recurse:auth-mode-changed", syncGuestUi);
+syncGuestUi();
+
 configureAgentFinderNavigation(function openFound(id: string): boolean {
   if (!state.nodes[id]) return false;
   if (id !== state.selectedId && !guardLeaveComments(() => openFound(id)))

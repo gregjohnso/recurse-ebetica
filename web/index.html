@@ -1,252 +1,608 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="">
-<!-- Fonts and fetches stay on this origin: the drawing editor's CDN font
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="theme-color" content="" />
+    <!-- Fonts and fetches stay on this origin: the drawing editor's CDN font
      fallback (esm.sh) is unreachable. -->
-<meta http-equiv="Content-Security-Policy" content="font-src 'self' data:; connect-src 'self' ws: wss: data: blob:">
-<title>__APP__</title>
-<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
-<link rel="icon" href="/static/brand/favicon-32.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: light)">
-<link rel="icon" href="/static/brand/favicon-dark-32.png" type="image/png" sizes="32x32" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/static/brand/favicon.svg" type="image/svg+xml" sizes="any">
-<link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png" sizes="180x180">
-<!-- frontend styles are served as static assets under /static -->
-<link rel="stylesheet" href="/static/app.css?v=__VERSION__">
-<style id="theme">__THEME__</style>
-<link rel="stylesheet" href="/static/katex.css?v=__VERSION__">
-<script type="importmap">{"imports":{"/static/app.js":"/static/app.js?v=__VERSION__"}}</script>
-<link rel="modulepreload" href="/static/__WINDOWS_CHUNK__" media="(min-width: 701px)">
-<link rel="preload" as="style" href="/static/dockview.css?v=__VERSION__" media="(min-width: 701px)">
-</head>
-<body data-version="__VERSION__">
-
-<aside id="sidebar" tabindex="-1">
-  <div id="brand"><img src="/static/brand/mark.svg" width="24" height="24" alt=""><span id="brand-name">__APP__</span>
-    <div id="agent-list-actions">
-      <button id="new-list" class="icon-btn lg" title="New top-level agent" aria-label="New top-level agent"></button>
-    </div>
-  </div>
-  <div id="sidebar-script-notice" hidden></div>
-  <nav id="agent-list" aria-label="Agent tree" role="tree"></nav>
-  <div id="sidebar-foot">
-    <details id="shortcut-pane">
-      <summary>Keyboard shortcuts</summary>
-      <div id="shortcut-groups"></div>
-    </details>
-  </div>
-  <div id="agent-list-foot">
-    <button id="new-side" title="New top-level agent" aria-label="New top-level agent" data-key-hint="tt">
-      <svg data-icon="NEW_ICON"></svg>
-    </button>
-    <button id="settings-btn" title="Settings" aria-label="Settings">
-      <span class="settings-icon" aria-hidden="true"><svg data-icon="SETTINGS_ICON"></svg></span>
-      <span class="settings-label">Settings</span>
-    </button>
-  </div>
-</aside>
-
-<div id="settings-overlay">
-  <div id="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-    <button class="icon-btn lg" id="settings-close" title="Close"
-      aria-label="Close settings"><svg data-icon="CLOSE_ICON"></svg></button>
-    <aside class="settings-side">
-      <header class="settings-head">
-        <h2 id="settings-title">Settings</h2>
-        <select id="settings-backend" class="text-field sm" aria-label="Recurse these settings change" hidden></select>
-      </header>
-      <nav id="settings-nav" aria-label="Settings categories"></nav>
-      <div id="update-status" aria-live="polite"></div>
-      <footer id="settings-release"></footer>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="font-src 'self' data:; connect-src 'self' ws: wss: data: blob:"
+    />
+    <title>__APP__</title>
+    <link
+      rel="manifest"
+      href="/manifest.webmanifest"
+      crossorigin="use-credentials"
+    />
+    <link
+      rel="icon"
+      href="/static/brand/favicon-32.png"
+      type="image/png"
+      sizes="32x32"
+      media="(prefers-color-scheme: light)"
+    />
+    <link
+      rel="icon"
+      href="/static/brand/favicon-dark-32.png"
+      type="image/png"
+      sizes="32x32"
+      media="(prefers-color-scheme: dark)"
+    />
+    <link
+      rel="icon"
+      href="/static/brand/favicon.svg"
+      type="image/svg+xml"
+      sizes="any"
+    />
+    <link
+      rel="apple-touch-icon"
+      href="/static/brand/apple-touch-icon.png"
+      sizes="180x180"
+    />
+    <!-- frontend styles are served as static assets under /static -->
+    <link rel="stylesheet" href="/static/app.css?v=__VERSION__" />
+    <style id="theme">
+      __THEME__
+    </style>
+    <link rel="stylesheet" href="/static/katex.css?v=__VERSION__" />
+    <script type="importmap">
+      { "imports": { "/static/app.js": "/static/app.js?v=__VERSION__" } }
+    </script>
+    <link
+      rel="modulepreload"
+      href="/static/__WINDOWS_CHUNK__"
+      media="(min-width: 701px)"
+    />
+    <link
+      rel="preload"
+      as="style"
+      href="/static/dockview.css?v=__VERSION__"
+      media="(min-width: 701px)"
+    />
+  </head>
+  <body data-version="__VERSION__">
+    <aside id="sidebar" tabindex="-1">
+      <div id="brand">
+        <img src="/static/brand/mark.svg" width="24" height="24" alt="" /><span
+          id="brand-name"
+          >__APP__</span
+        >
+        <div id="agent-list-actions">
+          <button
+            id="new-list"
+            class="icon-btn lg"
+            title="New top-level agent"
+            aria-label="New top-level agent"
+          ></button>
+        </div>
+      </div>
+      <div id="sidebar-script-notice" hidden></div>
+      <nav id="agent-list" aria-label="Agent tree" role="tree"></nav>
+      <div id="sidebar-foot">
+        <details id="shortcut-pane">
+          <summary>Keyboard shortcuts</summary>
+          <div id="shortcut-groups"></div>
+        </details>
+      </div>
+      <div id="agent-list-foot">
+        <button
+          id="new-side"
+          title="New top-level agent"
+          aria-label="New top-level agent"
+          data-key-hint="tt"
+        >
+          <svg data-icon="NEW_ICON"></svg>
+        </button>
+        <button id="settings-btn" title="Settings" aria-label="Settings">
+          <span class="settings-icon" aria-hidden="true"
+            ><svg data-icon="SETTINGS_ICON"></svg
+          ></span>
+          <span class="settings-label">Settings</span>
+        </button>
+      </div>
     </aside>
-    <div id="settings-sections"></div>
-  </div>
-</div>
 
-<!-- The "no hidden prompts" inspector: the full prompt the model sees for an
+    <div id="settings-overlay">
+      <div
+        id="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+      >
+        <button
+          class="icon-btn lg"
+          id="settings-close"
+          title="Close"
+          aria-label="Close settings"
+        >
+          <svg data-icon="CLOSE_ICON"></svg>
+        </button>
+        <aside class="settings-side">
+          <header class="settings-head">
+            <h2 id="settings-title">Settings</h2>
+            <select
+              id="settings-backend"
+              class="text-field sm"
+              aria-label="Recurse these settings change"
+              hidden
+            ></select>
+          </header>
+          <nav id="settings-nav" aria-label="Settings categories"></nav>
+          <div id="update-status" aria-live="polite"></div>
+          <footer id="settings-release"></footer>
+        </aside>
+        <div id="settings-sections"></div>
+      </div>
+    </div>
+
+    <!-- The "no hidden prompts" inspector: the full prompt the model sees for an
      agent (system prompt + operator digest), opened from a message's eye button
      or the top-of-thread hidden-context banner. Filled by prompt.ts. -->
-<div id="prompt-overlay">
-  <div id="prompt-modal" class="dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
-    <div class="prompt-modal-head"><h2 id="prompt-title">Message details</h2>
-      <button class="icon-btn lg" id="prompt-close"
-      type="button" title="Close" aria-label="Close message inspector"><svg data-icon="CLOSE_ICON"></svg></button></div>
-    <div id="prompt-body"></div>
-  </div>
-</div>
-
-<!-- Counts-only context detail is fetched for the selected owner only when this
-     dialog opens. It never contains prompt, message, or tool payload text. -->
-<div id="context-overlay" hidden>
-  <section id="context-surface" class="dialog" role="dialog" aria-modal="true"
-    aria-labelledby="context-title">
-    <div class="context-surface-head">
-      <h2 id="context-title">Context window</h2>
-      <button id="context-close" class="icon-btn lg" type="button" title="Close"
-        aria-label="Close context details"><svg data-icon="CLOSE_ICON"></svg></button>
+    <div id="prompt-overlay">
+      <div
+        id="prompt-modal"
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="prompt-title"
+      >
+        <div class="prompt-modal-head">
+          <h2 id="prompt-title">Message details</h2>
+          <button
+            class="icon-btn lg"
+            id="prompt-close"
+            type="button"
+            title="Close"
+            aria-label="Close message inspector"
+          >
+            <svg data-icon="CLOSE_ICON"></svg>
+          </button>
+        </div>
+        <div id="prompt-body"></div>
+      </div>
     </div>
-    <div id="context-body"></div>
-  </section>
-</div>
 
-<!-- Live background-shell details are rendered here only while the selected
+    <!-- Counts-only context detail is fetched for the selected owner only when this
+     dialog opens. It never contains prompt, message, or tool payload text. -->
+    <div id="context-overlay" hidden>
+      <section
+        id="context-surface"
+        class="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="context-title"
+      >
+        <div class="context-surface-head">
+          <h2 id="context-title">Context window</h2>
+          <button
+            id="context-close"
+            class="icon-btn lg"
+            type="button"
+            title="Close"
+            aria-label="Close context details"
+          >
+            <svg data-icon="CLOSE_ICON"></svg>
+          </button>
+        </div>
+        <div id="context-body"></div>
+      </section>
+    </div>
+
+    <!-- Live background-shell details are rendered here only while the selected
      agent's compact shell chip is open. Keeping this outside the thread avoids
      pushing the composer or leaving command cards in the closed layout. -->
-<div id="shell-overlay"></div>
+    <div id="shell-overlay"></div>
 
-<main id="main">
-  <div id="connection-status" data-state="connecting">
-    <span class="connection-symbol" aria-hidden="true">!</span>
-    <span class="connection-label">Disconnected</span>
-    <button class="btn sm" type="button">Retry now</button>
-  </div>
-  <span id="connection-announcement" class="sr-only" role="status"
-    aria-live="polite" aria-atomic="true"></span>
-  <span id="tree-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></span>
-  <div id="topbar">
-    <button id="menu-btn" type="button" title="Open agent list" aria-label="Open agent list"
-      aria-controls="sidebar" aria-expanded="false"><svg data-icon="MENU_ICON"></svg></button>
-    <div id="conv-titlebar">
-      <button id="up-top" title="Up to parent agent" aria-label="Up to parent agent"></button>
-      <span class="status" id="conv-status" title="Working"></span>
-      <!-- Refresh dots have a fixed slot below the title. -->
-      <span id="conv-freshness" role="status" aria-live="polite">
-        <i aria-hidden="true"></i><i aria-hidden="true"></i><i aria-hidden="true"></i>
-        <span class="sr-only"></span>
-      </span>
-      <span id="conv-title">Agents</span>
-      <span id="conv-cwd" role="note" hidden></span>
-      <span id="title-copied" aria-live="polite">Copied ID</span>
-      <span class="chip badge accent" id="chip-kids"></span>
-      <span class="chip badge warn" id="chip-queued" role="img">
-        <span class="queue-count" aria-hidden="true"></span>
-        <svg data-icon="MESSAGE_ICON"></svg>
-      </span>
-      <span class="chip badge warn" id="chip-state" role="img"><svg data-icon="ALERT_ICON"></svg></span>
-    </div>
-    <span id="key-mode" role="status" aria-live="polite">Normal</span>
-    <div id="top-actions" role="group" aria-label="Agent actions">
-      <button class="top-act" id="new-top" title="New top-level agent" data-key-hint="tt">
-        <span class="lbl">New</span>
-      </button>
-      <button id="pane-fab" title="More actions" aria-label="More actions" aria-haspopup="menu"
-        aria-controls="pane-menu" aria-expanded="false"></button>
-    </div>
-  </div>
-  <div id="window-load-error" hidden>
-    <span role="status">Windows could not load. Wait for Chat to finish loading before reloading.</span>
-    <button class="btn sm" type="button" disabled>Reload page</button>
-  </div>
-  <div id="shared-tree-status" class="menu-note" role="status" hidden></div>
-  <div id="share-link-status" class="menu-note" role="status" hidden></div>
-  <!-- Shown while opening an agent whose thread hasn't been read yet: the
+    <main id="main">
+      <div id="connection-status" data-state="connecting">
+        <span class="connection-symbol" aria-hidden="true">!</span>
+        <span class="connection-label">Disconnected</span>
+        <button class="btn sm" type="button">Retry now</button>
+      </div>
+      <span
+        id="connection-announcement"
+        class="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      ></span>
+      <span
+        id="tree-announcer"
+        class="sr-only"
+        aria-live="polite"
+        aria-atomic="true"
+      ></span>
+      <div id="topbar">
+        <button
+          id="menu-btn"
+          type="button"
+          title="Open agent list"
+          aria-label="Open agent list"
+          aria-controls="sidebar"
+          aria-expanded="false"
+        >
+          <svg data-icon="MENU_ICON"></svg>
+        </button>
+        <div id="conv-titlebar">
+          <button
+            id="up-top"
+            title="Up to parent agent"
+            aria-label="Up to parent agent"
+          ></button>
+          <span class="status" id="conv-status" title="Working"></span>
+          <!-- Refresh dots have a fixed slot below the title. -->
+          <span id="conv-freshness" role="status" aria-live="polite">
+            <i aria-hidden="true"></i><i aria-hidden="true"></i
+            ><i aria-hidden="true"></i>
+            <span class="sr-only"></span>
+          </span>
+          <span id="conv-title">Agents</span>
+          <span id="conv-cwd" role="note" hidden></span>
+          <span id="title-copied" aria-live="polite">Copied ID</span>
+          <span class="chip badge accent" id="chip-kids"></span>
+          <span class="chip badge warn" id="chip-queued" role="img">
+            <span class="queue-count" aria-hidden="true"></span>
+            <svg data-icon="MESSAGE_ICON"></svg>
+          </span>
+          <span class="chip badge warn" id="chip-state" role="img"
+            ><svg data-icon="ALERT_ICON"></svg
+          ></span>
+        </div>
+        <span id="key-mode" role="status" aria-live="polite">Normal</span>
+        <div id="top-actions" role="group" aria-label="Agent actions">
+          <button
+            class="top-act"
+            id="new-top"
+            title="New top-level agent"
+            data-key-hint="tt"
+          >
+            <span class="lbl">New</span>
+          </button>
+          <button
+            id="pane-fab"
+            title="More actions"
+            aria-label="More actions"
+            aria-haspopup="menu"
+            aria-controls="pane-menu"
+            aria-expanded="false"
+          ></button>
+        </div>
+      </div>
+      <div id="window-load-error" hidden>
+        <span role="status"
+          >Windows could not load. Wait for Chat to finish loading before
+          reloading.</span
+        >
+        <button class="btn sm" type="button" disabled>Reload page</button>
+      </div>
+      <div id="shared-tree-status" class="menu-note" role="status" hidden></div>
+      <div id="share-link-status" class="menu-note" role="status" hidden></div>
+      <!-- Shown while opening an agent whose thread hasn't been read yet: the
        previous agent's messages stay on screen, dimmed and inert, purely so the
        page doesn't blink empty. Fixed, like #connection-status, so appearing
        never moves the thread. -->
-  <div id="thread-loading" role="status" aria-live="polite"></div>
-  <div id="scroll"><div id="messages"></div></div>
-  <div id="composer-wrap">
-    <button id="scroll-btn" aria-label="Scroll to latest">
-      <svg data-icon="SCROLL_DOWN_ICON"></svg>
-    </button>
-    <div id="attachments"></div>
-    <div id="composer-card">
-      <div id="status-bar" role="group" aria-label="Status bar" hidden></div>
-      <div id="composer-shell">
-        <div id="pane-finder" class="menu composer-popup" data-pane-finder role="group" aria-label="Pane finder">
-          <label class="sr-only" for="pane-finder-query">Open a pane</label>
-          <input id="pane-finder-query" class="text-field" type="text" role="combobox" autocomplete="off" placeholder="Open a pane"
-            maxlength="96" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-controls="pane-finder-menu" aria-expanded="false">
-          <div id="pane-finder-menu" role="listbox" aria-label="Panes"></div>
-          <div id="pane-finder-status" class="menu-note" role="status" aria-live="polite" hidden>No matching panes</div>
-        </div>
-        <div id="agent-finder" class="menu composer-popup" data-agent-finder role="group" aria-label="Agent finder">
-          <label class="sr-only" for="agent-finder-query">Find an agent</label>
-          <input id="agent-finder-query" class="text-field" type="text" role="combobox" autocomplete="off" placeholder="Find an agent…"
-            maxlength="96" autocapitalize="off" spellcheck="false" aria-autocomplete="list" aria-controls="agent-menu"
-            aria-expanded="false" hidden>
-          <div id="agent-menu" role="listbox" aria-label="Agents"></div>
-          <div id="agent-finder-status" class="menu-note" role="status" aria-live="polite" hidden></div>
-        </div>
-        <div id="composer" class="composer-box">
-          <div id="skill-menu" class="menu composer-popup" role="listbox" aria-label="Commands and skills"></div>
-          <input id="file-input" type="file" multiple hidden>
-          <textarea id="input" rows="1" maxlength="100000" autocomplete="off" placeholder="Message this agent…" class="composer-input"
-            aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false"></textarea>
-          <button id="attach" class="btn quiet" type="button" title="Attach file" aria-label="Attach file">
-            <svg data-icon="ATTACH_ICON"></svg>
-          </button>
-          <button id="voice-btn" class="btn quiet" type="button" title="Start voice comms" aria-label="Start voice comms" aria-pressed="false">
-            <svg data-icon="VOICE_ICON"></svg>
-          </button>
-          <button id="send" class="btn primary composer-send" type="button" title="Send" aria-controls="send-menu" disabled>
-            <svg data-icon="SEND_ICON"></svg>
-          </button>
-          <div id="send-menu" class="menu" popover="manual" role="menu" aria-label="Send options">
-            <button id="send-btw" class="menu-item" type="button" role="menuitem" aria-labelledby="send-btw-label" aria-describedby="send-btw-description">
-              <span id="send-btw-label">Ask in side chat</span>
-              <span id="send-btw-description" hidden></span>
-            </button>
-          </div>
-        </div>
-      </div>
-      <div id="conv-controls">
-        <button id="safety-warning" type="button" popovertarget="model-menu" aria-haspopup="dialog" hidden>
-          <svg data-icon="SAFETY_OFF_ICON"></svg>
+      <div id="thread-loading" role="status" aria-live="polite"></div>
+      <div id="scroll"><div id="messages"></div></div>
+      <div id="composer-wrap">
+        <button id="scroll-btn" aria-label="Scroll to latest">
+          <svg data-icon="SCROLL_DOWN_ICON"></svg>
         </button>
-        <button id="downgrade-chip" type="button" popovertarget="downgrade-popover" aria-label="Model downgraded — details" title="Model downgraded — details" hidden><span aria-hidden="true">!</span></button>
-        <div id="downgrade-popover" class="menu form" popover="auto" tabindex="-1" role="dialog" aria-label="Provider model downgrade"></div>
-        <div id="model-controls">
-          <div id="context-control">
-            <span id="context-mini" role="meter" aria-valuemin="0"></span>
-            <button id="context-indicator" type="button" aria-haspopup="dialog"
-              aria-controls="context-surface" aria-expanded="false" aria-keyshortcuts="Shift+C" disabled></button>
-          </div>
-          <div id="model-row">
-            <button id="model-trigger" type="button" popovertarget="model-menu" aria-keyshortcuts="e Shift+M"
-              aria-expanded="false" title="Choose effort level (e or Shift+M)" aria-label="Choose effort level"><span class="model-name"></span></button>
-            <div id="model-menu" class="menu" popover="auto" tabindex="-1" role="dialog" aria-label="Effort level">
-              <div id="effort-slider"><input id="effort-range" type="range" step="1" aria-label="Effort level"></div>
-              <p id="effort-model" role="status" aria-live="polite"></p>
-              <div id="safety-row">
-                <button id="safety-btn" type="button" role="switch" aria-checked="true" aria-label="Safety review, on">
-                  <span class="track"><span class="knob"></span></span>
-                  <span class="lbl">Safety review</span>
+        <div id="attachments"></div>
+        <div id="composer-card">
+          <div
+            id="status-bar"
+            role="group"
+            aria-label="Status bar"
+            hidden
+          ></div>
+          <div id="composer-shell">
+            <div
+              id="pane-finder"
+              class="menu composer-popup"
+              data-pane-finder
+              role="group"
+              aria-label="Pane finder"
+            >
+              <label class="sr-only" for="pane-finder-query">Open a pane</label>
+              <input
+                id="pane-finder-query"
+                class="text-field"
+                type="text"
+                role="combobox"
+                autocomplete="off"
+                placeholder="Open a pane"
+                maxlength="96"
+                autocapitalize="off"
+                spellcheck="false"
+                aria-autocomplete="list"
+                aria-controls="pane-finder-menu"
+                aria-expanded="false"
+              />
+              <div
+                id="pane-finder-menu"
+                role="listbox"
+                aria-label="Panes"
+              ></div>
+              <div
+                id="pane-finder-status"
+                class="menu-note"
+                role="status"
+                aria-live="polite"
+                hidden
+              >
+                No matching panes
+              </div>
+            </div>
+            <div
+              id="agent-finder"
+              class="menu composer-popup"
+              data-agent-finder
+              role="group"
+              aria-label="Agent finder"
+            >
+              <label class="sr-only" for="agent-finder-query"
+                >Find an agent</label
+              >
+              <input
+                id="agent-finder-query"
+                class="text-field"
+                type="text"
+                role="combobox"
+                autocomplete="off"
+                placeholder="Find an agent…"
+                maxlength="96"
+                autocapitalize="off"
+                spellcheck="false"
+                aria-autocomplete="list"
+                aria-controls="agent-menu"
+                aria-expanded="false"
+                hidden
+              />
+              <div id="agent-menu" role="listbox" aria-label="Agents"></div>
+              <div
+                id="agent-finder-status"
+                class="menu-note"
+                role="status"
+                aria-live="polite"
+                hidden
+              ></div>
+            </div>
+            <div id="composer" class="composer-box">
+              <div
+                id="skill-menu"
+                class="menu composer-popup"
+                role="listbox"
+                aria-label="Commands and skills"
+              ></div>
+              <input id="file-input" type="file" multiple hidden />
+              <textarea
+                id="input"
+                rows="1"
+                maxlength="100000"
+                autocomplete="off"
+                placeholder="Message this agent…"
+                class="composer-input"
+                aria-autocomplete="list"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+              ></textarea>
+              <button
+                id="attach"
+                class="btn quiet"
+                type="button"
+                title="Attach file"
+                aria-label="Attach file"
+              >
+                <svg data-icon="ATTACH_ICON"></svg>
+              </button>
+              <button
+                id="voice-btn"
+                class="btn quiet"
+                type="button"
+                title="Start voice comms"
+                aria-label="Start voice comms"
+                aria-pressed="false"
+              >
+                <svg data-icon="VOICE_ICON"></svg>
+              </button>
+              <button
+                id="send"
+                class="btn primary composer-send"
+                type="button"
+                title="Send"
+                aria-controls="send-menu"
+                disabled
+              >
+                <svg data-icon="SEND_ICON"></svg>
+              </button>
+              <div
+                id="send-menu"
+                class="menu"
+                popover="manual"
+                role="menu"
+                aria-label="Send options"
+              >
+                <button
+                  id="send-btw"
+                  class="menu-item"
+                  type="button"
+                  role="menuitem"
+                  aria-labelledby="send-btw-label"
+                  aria-describedby="send-btw-description"
+                >
+                  <span id="send-btw-label">Ask in side chat</span>
+                  <span id="send-btw-description" hidden></span>
                 </button>
-                <p id="safety-reason" hidden></p>
+              </div>
+            </div>
+          </div>
+          <div id="conv-controls">
+            <button
+              id="safety-warning"
+              type="button"
+              popovertarget="model-menu"
+              aria-haspopup="dialog"
+              hidden
+            >
+              <svg data-icon="SAFETY_OFF_ICON"></svg>
+            </button>
+            <button
+              id="downgrade-chip"
+              type="button"
+              popovertarget="downgrade-popover"
+              aria-label="Model downgraded — details"
+              title="Model downgraded — details"
+              hidden
+            >
+              <span aria-hidden="true">!</span>
+            </button>
+            <div
+              id="downgrade-popover"
+              class="menu form"
+              popover="auto"
+              tabindex="-1"
+              role="dialog"
+              aria-label="Provider model downgrade"
+            ></div>
+            <div id="model-controls">
+              <div id="context-control">
+                <span id="context-mini" role="meter" aria-valuemin="0"></span>
+                <button
+                  id="context-indicator"
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-controls="context-surface"
+                  aria-expanded="false"
+                  aria-keyshortcuts="Shift+C"
+                  disabled
+                ></button>
+              </div>
+              <div id="model-row">
+                <button
+                  id="model-trigger"
+                  type="button"
+                  popovertarget="model-menu"
+                  aria-keyshortcuts="e Shift+M"
+                  aria-expanded="false"
+                  title="Choose effort level (e or Shift+M)"
+                  aria-label="Choose effort level"
+                >
+                  <span class="model-name"></span>
+                </button>
+                <div
+                  id="model-menu"
+                  class="menu"
+                  popover="auto"
+                  tabindex="-1"
+                  role="dialog"
+                  aria-label="Effort level"
+                >
+                  <div id="effort-slider">
+                    <input
+                      id="effort-range"
+                      type="range"
+                      step="1"
+                      aria-label="Effort level"
+                    />
+                  </div>
+                  <p id="effort-model" role="status" aria-live="polite"></p>
+                  <div id="safety-row">
+                    <button
+                      id="safety-btn"
+                      type="button"
+                      role="switch"
+                      aria-checked="true"
+                      aria-label="Safety review, on"
+                    >
+                      <span class="track"><span class="knob"></span></span>
+                      <span class="lbl">Safety review</span>
+                    </button>
+                    <p id="safety-reason" hidden></p>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </div>
+        <button
+          id="send-status"
+          type="button"
+          aria-live="polite"
+          disabled
+        ></button>
       </div>
-    </div>
-    <button id="send-status" type="button" aria-live="polite" disabled></button>
-  </div>
-</main>
+    </main>
 
-<!-- side panels: feature views that open to the right of the chat. The rail
+    <!-- side panels: feature views that open to the right of the chat. The rail
      shows one button per available panel; everything here stays hidden until a
      panel is registered and offered for the open agent. -->
-<div id="panes"></div>
-<div id="pane-rail"><div id="pane-rail-panels"></div></div>
-<div id="pane-menu" class="menu" role="menu" aria-label="Conversation actions and panels">
-  <div id="pane-menu-panels" role="none"></div>
-  <button id="share-link-btn" class="menu-item pane-menu-item" role="menuitem" title="Share link" aria-label="Share link" hidden><span>Share link</span></button>
-  <button id="takeover-btn" class="menu-item pane-menu-item" role="menuitem" title="Take over" aria-label="Take over" aria-pressed="false">
-    <span>Take control</span>
-  </button>
-  <div id="pane-menu-divider" role="separator"></div>
-  <button id="trash-btn" class="menu-item pane-menu-item" role="menuitem" aria-labelledby="trash-label">
-    <span id="trash-label" class="action-label">Delete agent</span>
-  </button>
-</div>
-<div id="pane-backdrop"></div>
-<div id="pane-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <div id="panes"></div>
+    <div id="pane-rail"><div id="pane-rail-panels"></div></div>
+    <div
+      id="pane-menu"
+      class="menu"
+      role="menu"
+      aria-label="Conversation actions and panels"
+    >
+      <div id="pane-menu-panels" role="none"></div>
+      <button
+        id="share-link-btn"
+        class="menu-item pane-menu-item"
+        role="menuitem"
+        title="Share link"
+        aria-label="Share link"
+        hidden
+      >
+        <span>Share link</span>
+      </button>
+      <button
+        id="takeover-btn"
+        class="menu-item pane-menu-item"
+        role="menuitem"
+        title="Take over"
+        aria-label="Take over"
+        aria-pressed="false"
+      >
+        <span>Take control</span>
+      </button>
+      <button
+        id="visibility-btn"
+        class="menu-item pane-menu-item"
+        role="menuitem"
+        title="Private session"
+        aria-label="Toggle public or private"
+        aria-pressed="false"
+      >
+        <span id="visibility-label" class="action-label">Private</span>
+      </button>
+      <div id="pane-menu-divider" role="separator"></div>
+      <button
+        id="trash-btn"
+        class="menu-item pane-menu-item"
+        role="menuitem"
+        aria-labelledby="trash-label"
+      >
+        <span id="trash-label" class="action-label">Delete agent</span>
+      </button>
+    </div>
+    <div id="pane-backdrop"></div>
+    <div
+      id="pane-announcer"
+      class="sr-only"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
 
-<script type="module" src="/static/app.js?v=__VERSION__"></script>
-</body>
+    <script type="module" src="/static/app.js?v=__VERSION__"></script>
+  </body>
 </html>

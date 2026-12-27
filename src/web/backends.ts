@@ -49,6 +49,7 @@ export function registerBackendRoutes(
   };
   const requireOperator = requireBackendOperator;
   router.get("/api/backends", async (ex) => {
+    if (authMethod(ex) === "guest") return jsonResponse([]);
     if (!requester(ex)) requireOperator(ex);
     return jsonResponse(store.listForAgents(agents.title));
   });

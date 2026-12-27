@@ -29,6 +29,7 @@ export interface StatePaths {
   TOOLS_DIR: string | null;
   MAXIMUM_CONTEXT_WINDOW_FILE: string;
   SHOWN_MODELS_FILE: string;
+  PUBLIC_ACCESS_FILE: string;
   DELETED_AGENT_HISTORY_FILE: string;
   DEFAULT_EFFORTS_FILE: string;
   MODEL_PROVIDERS_FILE: string;
@@ -239,6 +240,7 @@ export function statePaths(
     TOOLS_DIR: toolsDir,
     MAXIMUM_CONTEXT_WINDOW_FILE: path("config/maximum-context-window.json"),
     SHOWN_MODELS_FILE: path("config/shown-models.json"),
+    PUBLIC_ACCESS_FILE: path("config/public-access.json"),
     DELETED_AGENT_HISTORY_FILE: path("config/deleted-agent-history.json"),
     DEFAULT_EFFORTS_FILE: path("config/default-efforts.json"),
     MODEL_PROVIDERS_FILE: path("config/model-providers.json"),

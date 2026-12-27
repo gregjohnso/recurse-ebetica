@@ -19,6 +19,7 @@ export interface TreeNode {
   status_reason?: string | null;
   workdir?: string | null;
   effort?: number | null;
+  visibility?: "public" | "private";
   error?: boolean;
   prs?: import("../src/sidebar_script/index.js").SidebarRow["prs"];
   branch?: string;

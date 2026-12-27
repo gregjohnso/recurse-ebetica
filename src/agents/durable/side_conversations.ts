@@ -36,6 +36,8 @@ export const RETURN_TO_MAIN = "return_to_main";
 
 export const SIDE_INSTRUCTIONS = `This is a read-only side conversation, forked from the main conversation above. Answer the operator's side questions. Of the tools above only read, grep and find run here; any other tool call is refused. Nothing here reaches the main conversation unless the operator explicitly asks you to return or send something to it: only then call ${RETURN_TO_MAIN} once, with self-contained instructions for the main conversation distilled from this side conversation. Never call it otherwise.`;
 
+export const GUEST_SIDE_INSTRUCTIONS = `This is a read-only guest side conversation, forked from a shared public conversation above. Answer the visitor's questions strictly from the conversation context above. No tools run here; every tool call is refused, and nothing reaches the main conversation.`;
+
 export const PROMOTED_INSTRUCTIONS = `This conversation began as a read-only side conversation forked from the main conversation above, and the operator has promoted it to a subagent of that conversation. The read-only note no longer applies: every tool above runs here. When a run ends, your final message is reported to the main conversation, which is now your parent; ${RETURN_TO_MAIN} also sends it a message.`;
 
 /**
@@ -45,14 +47,17 @@ export const PROMOTED_INSTRUCTIONS = `This conversation began as a read-only sid
 export function sideExtension(
   send: (conversation: ConversationId, message: string) => Promise<string>,
   isSide: (conversation: ConversationId) => boolean,
+  isGuestSide: (conversation: ConversationId) => boolean = () => false,
 ) {
   return defineExtension({
     name: "recurse-side-conversation",
     sections: [
       section("side_conversation", (input) =>
-        isSide(input.conversationId)
-          ? SIDE_INSTRUCTIONS
-          : PROMOTED_INSTRUCTIONS,
+        isGuestSide(input.conversationId)
+          ? GUEST_SIDE_INSTRUCTIONS
+          : isSide(input.conversationId)
+            ? SIDE_INSTRUCTIONS
+            : PROMOTED_INSTRUCTIONS,
       ),
     ],
     tools: [
@@ -68,6 +73,10 @@ export function sideExtension(
           }),
         }),
         async execute(args, api) {
+          if (isGuestSide(api.conversationId))
+            throw new Error(
+              "return_to_main is refused in guest side conversations",
+            );
           const id = await send(api.conversationId, args.message);
           return {
             output: [
@@ -86,20 +95,30 @@ export function sideExtension(
 
 /**
  * Refuse tools outside SIDE_TOOLS/return_to_main before safety or codemode.
+ * Guest side conversations refuse every tool call (pure transcript Q&A).
  */
-export function sideGuard(isSide: (conversation: ConversationId) => boolean) {
+export function sideGuard(
+  isSide: (conversation: ConversationId) => boolean,
+  isGuestSide: (conversation: ConversationId) => boolean = () => false,
+) {
   return defineExtension({
     name: "recurse-side-guard",
     hooks: [
       hook(ToolTask, {
-        beforeTool: (call, api) =>
-          !isSide(api.conversationId) ||
-          SIDE_TOOLS.has(call.name) ||
-          call.name === RETURN_TO_MAIN
+        beforeTool: (call, api) => {
+          if (isGuestSide(api.conversationId)) {
+            return {
+              block: `${call.name} is refused: guest side conversations have no tools.`,
+            };
+          }
+          return !isSide(api.conversationId) ||
+            SIDE_TOOLS.has(call.name) ||
+            call.name === RETURN_TO_MAIN
             ? undefined
             : {
                 block: `${call.name} is refused: this is a read-only side conversation, where only read, grep, find and ${RETURN_TO_MAIN} run.`,
-              },
+              };
+        },
       }),
     ],
   });

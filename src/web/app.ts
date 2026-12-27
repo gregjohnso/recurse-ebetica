@@ -87,7 +87,15 @@ import {
   publishLoopbackToken,
   requestAuth,
 } from "./request_auth";
-import { HttpError, Router, type Handler } from "./router";
+import { authMethod, jsonDictBody } from "./request";
+import {
+  guestSessionOf,
+  isGuestOwnedSide,
+  isGuestReadable,
+  parseVisibility,
+  resolveConversationVisibility,
+} from "./public_access";
+import { HttpError, jsonResponse, Router, type Handler } from "./router";
 import { registerSettingsRoutes } from "./settings";
 import { registerNotificationRoutes } from "./notifications";
 import { registerHooksRoutes } from "./hooks_settings";
@@ -338,6 +346,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
     throttle: new LoginThrottle(),
     logger: web,
     backendKeys,
+    allowGetLogin: true,
   };
   registerTwoFactorRoutes(router, loginDeps);
   registerLoginRoutes(router, loginDeps);
@@ -417,6 +426,39 @@ export async function buildApp(options: AppOptions): Promise<App> {
     options.env.RECURSE_SLEEP_CHECK_URL || undefined,
   );
   const release = await readRelease();
+  const loadVisibilityRecord = (cid: string) =>
+    conversations.load(cid, {
+      withPending: false,
+      fields: [
+        "id",
+        "parent",
+        "side_of",
+        "visibility",
+        "guest_side",
+        "guest_session",
+      ],
+    });
+  const visibilityOf = (cid: string) =>
+    resolveConversationVisibility(
+      cid,
+      loadVisibilityRecord,
+      config.publicDefaultVisibility(),
+    );
+  const guestCanRead = (cid: string, guestSession: string | null) =>
+    isGuestReadable(
+      cid,
+      guestSession,
+      loadVisibilityRecord,
+      config.publicDefaultVisibility(),
+    );
+  const guestOwnsSide = (cid: string, guestSession: string | null) =>
+    isGuestOwnedSide(
+      cid,
+      guestSession,
+      loadVisibilityRecord,
+      config.publicDefaultVisibility(),
+    );
+
   registerStaticRoutes(router, {
     frontend,
     staticDir,
@@ -425,17 +467,27 @@ export async function buildApp(options: AppOptions): Promise<App> {
     release,
     readinessSnapshot: () => lifecycle.readinessSnapshot(),
     sleepCheckUrl: options.env.RECURSE_SLEEP_CHECK_URL || undefined,
+    authEnabled: () => operator.enabled(),
   });
   registerTreeRoutes(router, {
     ...stopDeps,
     requireActionReady,
-    tree: async () => {
-      const rows = instance.sidebarRows();
+    tree: async (ex) => {
+      const isGuest = ex !== undefined && authMethod(ex) === "guest";
+      const guestSession = ex ? guestSessionOf(ex) : null;
+      const rows = instance.sidebarRows().filter((row) => {
+        const id = String(row.id);
+        if (isGuest) return guestCanRead(id, guestSession);
+        // Hide ephemeral guest /btw sides from the operator's sidebar tree.
+        if (loadVisibilityRecord(id)?.guest_side === true) return false;
+        return true;
+      });
       const revisions = await artifactRevisions.snapshot(
         rows.map((row) => String(row.id)),
       );
       return rows.map((row) => ({
         ...row,
+        visibility: visibilityOf(String(row.id)),
         artifacts_revision: revisions.get(String(row.id)) ?? null,
       }));
     },
@@ -510,6 +562,7 @@ export async function buildApp(options: AppOptions): Promise<App> {
     recurseUpdates,
     mcpChecks: instance.mcpChecks,
     promptCacheWarmingChanged: () => instance.durable.reconcileCacheWarmers(),
+    onPublicAccessChanged: () => void instance.treeView.rebuildAll(),
     anthropic: instance.anthropic,
     codex: instance.codex,
     muse,
@@ -547,7 +600,12 @@ export async function buildApp(options: AppOptions): Promise<App> {
     owns: (conv) => durable.owns(conv),
     clearing: (cid) =>
       instance.durable.metadata(cid).pending_actions.includes("clear"),
-    create: (parent) => instance.create.create({ parent, side: true }),
+    create: (parent, opts) =>
+      instance.create.create({
+        parent,
+        side: true,
+        guestSession: opts?.guestSession,
+      }),
     fork: async (cid) => void (await instance.durable.open(cid)),
     reap: (cid) => instance.reap.requestReap(cid),
     deliver: async (cid, content) => {
@@ -979,6 +1037,29 @@ export async function buildApp(options: AppOptions): Promise<App> {
     signal: instance.shutdownController.signal,
   });
 
+  router.post("/api/conversations/{cid}/visibility", async (ex) => {
+    requireActionReady();
+    const cid = ex.params.cid!;
+    const body = await jsonDictBody(ex);
+    const next = parseVisibility(body.visibility);
+    if (!next)
+      throw new HttpError(422, "visibility must be 'public' or 'private'");
+    let updated = false;
+    await instance.configActions.withConfigurationMetadataGuard(
+      cid,
+      async (token) => {
+        const conv = conversations.load(cid, { withPending: false });
+        if (!conv || typeof conv.side_of === "string") return;
+        conv.visibility = next;
+        await conversations.save(conv, token);
+        updated = true;
+      },
+    );
+    if (!updated) throw new HttpError(404);
+    await instance.treeView.refresh(cid);
+    return jsonResponse({ id: cid, visibility: visibilityOf(cid) });
+  });
+
   const websocket = {
     open(ws: Parameters<typeof terminal.websocket.open>[0]) {
       const data = ws.data as { kind?: string } | undefined;
@@ -1043,6 +1124,10 @@ export async function buildApp(options: AppOptions): Promise<App> {
         connectedBackends.callbackLabel(authorization),
       operatorSeen: (origin) => connectedBackends.noteOperator(origin),
       homeSeen: () => connectedBackends.noteHome(),
+      guest: {
+        canRead: guestCanRead,
+        ownsSide: guestOwnsSide,
+      },
     }),
   });
 

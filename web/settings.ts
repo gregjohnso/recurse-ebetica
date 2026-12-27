@@ -3,7 +3,7 @@
 // errors. Do not expose implementation names. Each section or list item has at
 // most one primary button for its main action.
 import { $ } from "./dom.js";
-import { jpost as homeJpost } from "./api.js";
+import { api as homeApi, jpost as homeJpost } from "./api.js";
 import { setSettingsLabel, settingsClient } from "./settings/target.js";
 import { backends } from "./backends/backend.js";
 import {
@@ -96,6 +96,7 @@ const homeSections = [
   section("Name and icon", "appearance", buildBrandingSection),
   section("Sidebar", "appearance", buildSidebarSection),
   section("Connected remotes", "remotes", buildConnectedBackends),
+  section("Public access", "account", buildPublicAccessSection),
   section("Change password", "account", buildPasswordSection),
   section("Two-factor sign-in", "account", buildTwoFactorSection),
   section("Session", "account", buildSessionSection),
@@ -302,14 +303,86 @@ export function closeSettings(): boolean {
 export function settingsOpen(): boolean {
   return settingsOverlay.classList.contains("on");
 }
-$("#settings-btn")!.onclick = () => openSettings();
-window.addEventListener("recurse:open-settings", (event) =>
-  openSettings((event as CustomEvent<Category>).detail),
-);
+$("#settings-btn")!.onclick = () => {
+  if (document.documentElement.hasAttribute("data-guest")) {
+    window.location.assign("/login");
+    return;
+  }
+  openSettings();
+};
+window.addEventListener("recurse:open-settings", (event) => {
+  if (document.documentElement.hasAttribute("data-guest")) return;
+  openSettings((event as CustomEvent<Category>).detail);
+});
 $("#settings-close")!.onclick = closeSettings;
 settingsOverlay.addEventListener("click", (e) => {
   if (e.target === settingsOverlay) closeSettings();
 });
+function buildPublicAccessSection(body: HTMLElement): void {
+  let defaultVis: "public" | "private" = "private";
+  let loaded = false;
+  body.innerHTML = `
+    <div class="group">
+      <label class="item field">Default session visibility
+        <select name="default_visibility" class="text-field sm" disabled>
+          <option value="private">Private by default</option>
+          <option value="public">Public by default</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint">Visitors who aren't signed in can view public sessions read-only and use /btw. Toggle individual sessions with the lock button in the lower right rail.</p>
+    <p class="msg" role="status"></p>`;
+  const detail = settingsDetail(body, "Public access", () =>
+    loaded
+      ? defaultVis === "public"
+        ? "Public by default"
+        : "Private by default"
+      : "Loading…",
+  );
+  const select = body.querySelector<HTMLSelectElement>(
+    'select[name="default_visibility"]',
+  )!;
+  const msg = body.querySelector<HTMLElement>(".msg")!;
+  void homeApi("/api/settings/public-access")
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data: { default_visibility?: "public" | "private" } | null) => {
+      if (!data) return;
+      defaultVis = data.default_visibility === "public" ? "public" : "private";
+      loaded = true;
+      select.value = defaultVis;
+      select.disabled = false;
+      detail.refresh();
+    })
+    .catch(() => {
+      msg.className = "msg err";
+      msg.textContent = "Could not load public access settings.";
+    });
+  select.addEventListener("change", async () => {
+    const next = select.value === "public" ? "public" : "private";
+    select.disabled = true;
+    msg.className = "msg";
+    msg.textContent = "";
+    try {
+      const r = await homeJpost("/api/settings/public-access", {
+        default_visibility: next,
+      });
+      if (!r.ok) throw new Error();
+      defaultVis = next;
+      detail.refresh();
+      msg.className = "msg ok";
+      msg.textContent =
+        next === "public"
+          ? "New and unset sessions are now public by default."
+          : "New and unset sessions are now private by default.";
+    } catch {
+      select.value = defaultVis;
+      msg.className = "msg err";
+      msg.textContent = "Could not save public access setting.";
+    } finally {
+      select.disabled = false;
+    }
+  });
+}
 function buildPasswordSection(body: HTMLElement): void {
   body.dataset.themeProtected = "change-password";
   body.innerHTML = `

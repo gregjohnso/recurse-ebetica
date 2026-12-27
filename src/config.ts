@@ -87,6 +87,7 @@ export class Config {
         this.paths.DELETED_AGENT_HISTORY_FILE,
         this.paths.MAXIMUM_CONTEXT_WINDOW_FILE,
         this.paths.SHOWN_MODELS_FILE,
+        this.paths.PUBLIC_ACCESS_FILE,
         join(this.paths.CONFIG_DIR, "prompt-cache-warming.json"),
         join(this.paths.CONFIG_DIR, "idle-compaction.json"),
         join(this.paths.CONFIG_DIR, "run-hooks.json"),
@@ -229,6 +230,25 @@ export class Config {
       models,
     });
     return models;
+  }
+
+  /** Default visibility for conversations without an explicit override. */
+  publicDefaultVisibility(): "public" | "private" {
+    const data = this.settingsFiles.json(this.paths.PUBLIC_ACCESS_FILE);
+    return isObject(data) && data.default_visibility === "public"
+      ? "public"
+      : "private";
+  }
+
+  async setPublicDefaultVisibility(
+    value: unknown,
+  ): Promise<"public" | "private"> {
+    if (value !== "public" && value !== "private")
+      throw valueError("Default visibility must be 'public' or 'private'");
+    await this.settingsFiles.writeJson(this.paths.PUBLIC_ACCESS_FILE, {
+      default_visibility: value,
+    });
+    return value;
   }
 
   maximumContextWindow(): number {

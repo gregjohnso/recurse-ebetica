@@ -7,6 +7,7 @@ type AuthMethod =
   | "service"
   | "tailscale"
   | "cookie"
+  | "guest"
   | "loopback"
   | "local";
 

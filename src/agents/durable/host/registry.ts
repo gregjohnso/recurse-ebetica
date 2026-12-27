@@ -198,8 +198,15 @@ export async function installTools(
   };
   // Invariant: Each Harness owns its Registry; safety hooks resolve their
   // conversation only from the Harness where the extension is installed.
+  const isGuestSide = (id: Conversation["id"]): boolean => {
+    const owned = owner(target, id);
+    if (owned === cid) return false;
+    return host.deps.load(owned, ["guest_side"])?.guest_side === true;
+  };
   const registry = rt.createRegistry();
-  registry.install(rt.sideGuard((id) => owner(target, id) !== cid));
+  registry.install(
+    rt.sideGuard((id) => owner(target, id) !== cid, isGuestSide),
+  );
   const fileTools = [
     rt.createReadTool({ images: await host.imageService() }),
     rt.createWriteTool(),
@@ -668,6 +675,7 @@ export function installHooks(
       return sent;
     },
     (id) => owner(target, id) !== cid,
+    isGuestSide,
   );
   registry.install(side);
   const runHooks = {

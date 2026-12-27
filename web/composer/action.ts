@@ -2,7 +2,7 @@
 import { sendEl, titleEl } from "../dom.js";
 import { attachHoldTip } from "../hold-tip.js";
 import { SEND_ICON, STOP_ICON } from "../icons.js";
-import { primaryPointerIsCoarse } from "../state.js";
+import { embedded, isGuestMode, primaryPointerIsCoarse } from "../state.js";
 import { refreshSendMenu } from "./send-menu.js";
 import {
   activateComposerControlState,
@@ -91,10 +91,12 @@ function paintComposerControl(): void {
     "error",
     !voiceStopMode && stopMode && stopStatus === "error",
   );
+  const guestLocked = !embedded && isGuestMode();
   const disabled =
+    guestLocked ||
     preparingStop ||
     (controlState.hasPayload ? !controlState.sendable : !stopMode);
-  const hasMenu = !stopMode && primaryPointerIsCoarse();
+  const hasMenu = !guestLocked && !stopMode && primaryPointerIsCoarse();
   // A disabled Send action can still explain why btw is unavailable.
   sendEl.disabled = disabled && !hasMenu;
   if (hasMenu && disabled) sendEl.setAttribute("aria-disabled", "true");

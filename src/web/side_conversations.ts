@@ -2,13 +2,20 @@
 // Commit before replying; an optional question is the first operator message.
 // Keep at most MAX_SIDES, deleting oldest even if running; refuse during clear.
 // Promotion to a subagent only starts its durable job (202) or says why not.
-import { jsonDictBody } from "./request";
+import { authMethod, jsonDictBody } from "./request";
+import { secureCookie } from "./login";
+import {
+  guestCookieHeader,
+  guestSessionOf,
+  newGuestSessionId,
+} from "./public_access";
 import { agentMarked } from "./request_auth";
 import { HttpError, jsonResponse, type Router } from "./router";
 
 type Rec = Record<string, unknown>;
 
 const MAX_SIDES = 20;
+const MAX_GUEST_SIDES = 30;
 const SIDE_QUESTION_MAX_CHARS = 20_000;
 
 interface SideRoutesDeps {
@@ -18,7 +25,7 @@ interface SideRoutesDeps {
   owns(conv: Rec): boolean;
   /** A clear is pending: its rotation would retire a new fork. */
   clearing(cid: string): boolean;
-  create(parent: string): Promise<Rec>;
+  create(parent: string, opts?: { guestSession?: string | null }): Promise<Rec>;
   /** Open the side conversation, which forks its parent. */
   fork(cid: string): Promise<void>;
   reap(cid: string): Promise<unknown>;
@@ -50,9 +57,17 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
       throw new HttpError(422, "question must be text");
     if ([...question].length > SIDE_QUESTION_MAX_CHARS)
       throw new HttpError(413, "question too long");
+    const isGuest = authMethod(ex) === "guest";
+    const existingGuest = isGuest ? guestSessionOf(ex) : null;
+    const guestSession = isGuest
+      ? (existingGuest ?? newGuestSessionId())
+      : null;
     let side: Rec;
     try {
-      side = await deps.create(parent);
+      side = await deps.create(
+        parent,
+        guestSession ? { guestSession } : undefined,
+      );
     } catch (error) {
       throw new HttpError(
         422,
@@ -71,9 +86,15 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
     }
     const sides = deps
       .all()
-      .filter((row) => row.side_of === parent && !row.reap_deferred)
+      .filter(
+        (row) =>
+          row.side_of === parent &&
+          !row.reap_deferred &&
+          Boolean(row.guest_side) === isGuest,
+      )
       .sort((a, b) => Number(a.created ?? 0) - Number(b.created ?? 0));
-    for (const old of sides.slice(0, Math.max(0, sides.length - MAX_SIDES)))
+    const cap = isGuest ? MAX_GUEST_SIDES : MAX_SIDES;
+    for (const old of sides.slice(0, Math.max(0, sides.length - cap)))
       if (old.id !== cid)
         await deps.reap(String(old.id)).catch((error: unknown) =>
           deps.log("side_conversation_cap_reap_failed", {
@@ -83,7 +104,14 @@ export function registerSideRoutes(router: Router, deps: SideRoutesDeps) {
         );
     const text = question.trim();
     const message = text ? await deps.deliver(cid, text) : null;
-    return jsonResponse({ id: cid, message_id: message }, 201);
+    const response = jsonResponse({ id: cid, message_id: message }, 201);
+    if (guestSession && !existingGuest) {
+      response.headers.append(
+        "set-cookie",
+        guestCookieHeader(guestSession, secureCookie(ex)),
+      );
+    }
+    return response;
   });
 
   router.post("/api/conversations/{cid}/promote", async (ex) => {

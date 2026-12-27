@@ -168,6 +168,8 @@ export interface CreateOptions {
   revivedFrom?: string | null;
   /** Read-only fork of `parent`, hidden from the tree. */
   side?: boolean;
+  /** Isolated zero-tool guest /btw session id. */
+  guestSession?: string | null;
 }
 
 interface ServiceCreateOptions {
@@ -532,6 +534,10 @@ export class SupervisorCreate {
     if (o.side) {
       if (!parent) throw new ValueError("a side conversation needs a parent");
       conv.side_of = parent;
+      if (o.guestSession) {
+        conv.guest_side = true;
+        conv.guest_session = o.guestSession;
+      }
       // Invariant: A side fork's tools start in the parent's chdir directory,
       // so its record (and PR links) names it too, while that folder exists.
       const cwd = parentConv?.cwd;

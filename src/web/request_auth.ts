@@ -38,6 +38,7 @@ import {
 import { parsePythonJson } from "../utils/python-json";
 import type { Middleware } from "../server";
 import { authMethod } from "./request";
+import { classifyGuestRoute, readGuestSession } from "./public_access";
 import { HttpError, jsonResponse, type Exchange } from "./router";
 import { loopbackAudience } from "./route_audience";
 
@@ -395,6 +396,11 @@ interface RequestAuthDeps {
   readonly operatorSeen?: (origin: string | null) => void;
   /** A connected home's request other than a relay poll or its result. */
   readonly homeSeen?: () => void;
+  /** Read-only guest visibility policy when operator auth is enabled. */
+  readonly guest?: {
+    canRead(cid: string, guestSession: string | null): boolean;
+    ownsSide(cid: string, guestSession: string | null): boolean;
+  };
 }
 
 export { authMethod } from "./request";
@@ -426,7 +432,7 @@ export function agentMarked(ex: Exchange): boolean {
 }
 
 function operatorConversationPath(path: string): boolean {
-  return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote|path-image|unread)$/.test(
+  return /^\/api\/conversations\/[^/]+\/(safety|take-over|pin|promote|path-image|unread|visibility)$/.test(
     path.replace(/\/+$/, ""),
   );
 }
@@ -669,6 +675,32 @@ export function requestAuth(deps: RequestAuthDeps): Middleware {
     }
     const authed = await cookieAuthed(ex, deps.operator);
     if (ex.path !== "/login" && !mintKey && !authed) {
+      if (deps.guest) {
+        const guestSession = readGuestSession(headers.get("cookie"));
+        const guestPath = ex.path.replace(/\/+$/, "") || "/";
+        const match = classifyGuestRoute(ex.request.method, guestPath);
+        if (match !== null) {
+          if (match.kind === "artifact-read") {
+            const owner = ex.url.searchParams.get("agent")?.trim() ?? "";
+            if (!owner || !deps.guest.canRead(owner, guestSession))
+              return jsonResponse({ detail: "Not Found" }, 404);
+          } else if (
+            match.kind === "conv-read" ||
+            match.kind === "conv-side-create"
+          ) {
+            if (!match.cid || !deps.guest.canRead(match.cid, guestSession))
+              return jsonResponse({ detail: "Not Found" }, 404);
+          } else if (match.kind === "conv-side-write") {
+            if (!match.cid || !deps.guest.ownsSide(match.cid, guestSession))
+              return jsonResponse({ detail: "operator sign-in required" }, 403);
+          }
+          ex.state.auth_method = "guest";
+          if (guestSession) ex.state.guest_session = guestSession;
+          return next(ex);
+        }
+        if (ex.path.startsWith("/api/"))
+          return jsonResponse({ detail: "operator sign-in required" }, 403);
+      }
       if (ex.path.startsWith("/api/"))
         return jsonResponse({ detail: "unauthorized" }, 401);
       return htmlResponse(await deps.operator.loginPage(), 401);

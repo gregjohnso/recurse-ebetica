@@ -28,6 +28,7 @@ import {
   conditionalJson,
   ifNoneMatchMatches,
 } from "./caching";
+import { authMethod } from "./request";
 import { HttpError, jsonResponse, type Handler, type Router } from "./router";
 import { API_MAJOR, API_REVISION } from "./api_v1/schema";
 
@@ -664,6 +665,7 @@ interface StaticRoutesDeps {
   /** supervisor.readiness_snapshot: the one readiness authority. */
   readinessSnapshot(): unknown;
   sleepCheckUrl?: string;
+  authEnabled?: () => Promise<boolean>;
 }
 
 export function registerStaticRoutes(
@@ -678,16 +680,19 @@ export function registerStaticRoutes(
       await readBrand(brandingFile(dirname(deps.themesFile))),
       deps.displayName,
     );
-    // Invariant: `?embed=1` (the Side pane's frame) is marked before first
-    // paint, so the app chrome never flashes inside the frame.
+    // Invariant: `?embed=1` (the Side pane's frame) and guest mode are marked
+    // before first paint, so the app chrome/theme never flashes.
     const embed = ex.url.searchParams.get("embed") === "1";
+    const isGuest = authMethod(ex) === "guest";
+    const htmlFlags =
+      (embed ? "data-embed " : "") + (isGuest ? 'data-guest="true" ' : "");
     const tokens: Record<string, string> = {
       __APP__: htmlEscape(brand.name),
       __VERSION__: version,
       __THEME__: theme.css,
     };
     const page = shell
-      .replace("<html ", embed ? "<html data-embed " : "<html ")
+      .replace("<html ", `<html ${htmlFlags}`)
       .replace(
         'id="brand-name"',
         brand.custom_name ? 'id="brand-name"' : 'id="brand-name" hidden',
@@ -752,7 +757,11 @@ export function registerStaticRoutes(
 
   router.get("/api/version", async (ex) => {
     const [, , version] = await deps.frontend.snapshot();
-    return conditionalJson(ex.request, {
+    const method = authMethod(ex);
+    const enabled = deps.authEnabled ? await deps.authEnabled() : false;
+    const authMode =
+      method === "guest" ? "guest" : enabled ? "operator" : "open";
+    const payload = {
       version,
       api: API_MAJOR,
       api_revision: API_REVISION,
@@ -761,8 +770,12 @@ export function registerStaticRoutes(
         deps.displayName,
       release: deps.release,
       theme: (await readTheme(deps.themesFile)).version,
+      ...(deps.authEnabled ? { auth_mode: authMode } : {}),
       ...(deps.sleepCheckUrl ? { check_url: deps.sleepCheckUrl } : {}),
-    });
+    };
+    return enabled
+      ? jsonResponse(payload, 200, { "cache-control": "private, no-store" })
+      : conditionalJson(ex.request, payload);
   });
 
   router.get("/api/status", async () => {

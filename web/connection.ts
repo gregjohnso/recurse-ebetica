@@ -3,7 +3,7 @@
 // Generation checks wait for the tree and any open conversation, not a draft
 // or empty selection. Unsent work defers updates in Settings until cleared.
 import { homeBackend } from "./backends/backend.js";
-import { embeddedFrameHidden } from "./state.js";
+import { embeddedFrameHidden, state } from "./state.js";
 import { apiJson, connectionHealth } from "./api.js";
 import { refreshTheme } from "./settings/themes.js";
 import {
@@ -61,8 +61,10 @@ export function startConnectionMonitoring(
     if (!updateStatus) return;
     updateStatus.textContent = "";
     updateStatus.classList.remove("on");
-    settingsButton?.setAttribute("title", "Settings");
-    settingsButton?.setAttribute("aria-label", "Settings");
+    const label =
+      state.authMode === "guest" ? "Sign in to Recurse" : "Settings";
+    settingsButton?.setAttribute("title", label);
+    settingsButton?.setAttribute("aria-label", label);
   };
 
   const showUpdateStatus = (message: string, target: string) => {
@@ -113,6 +115,7 @@ export function startConnectionMonitoring(
         version?: string;
         api?: number;
         theme?: string;
+        auth_mode?: "operator" | "guest" | "open";
       }>(
         "/api/version",
         { cache: "no-store", signal },
@@ -120,6 +123,19 @@ export function startConnectionMonitoring(
       );
       if (!response.ok) return false;
       homeBackend.apiVersion = data.api ?? null;
+      if (
+        data.auth_mode === "guest" ||
+        data.auth_mode === "operator" ||
+        data.auth_mode === "open"
+      ) {
+        const changed = state.authMode !== data.auth_mode;
+        state.authMode = data.auth_mode;
+        if (data.auth_mode === "guest")
+          document.documentElement.setAttribute("data-guest", "true");
+        else document.documentElement.removeAttribute("data-guest");
+        if (changed)
+          window.dispatchEvent(new CustomEvent("recurse:auth-mode-changed"));
+      }
       void refreshTheme(data.theme, signal).catch(() => {});
       const current = data.version || "";
       // Invariant: Recovery wiring starts at boot, but stale-shell navigation

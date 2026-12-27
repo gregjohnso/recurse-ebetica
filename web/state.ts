@@ -39,6 +39,7 @@ interface AppState {
   pendingStops: Record<string, boolean>;
   // Only the browser's Stop POST is in flight; /view owns run status.
   stopPostInFlightId: string | null;
+  authMode: "operator" | "guest" | "open";
 }
 
 export const state: AppState = {
@@ -56,7 +57,16 @@ export const state: AppState = {
   pendingSafety: {},
   pendingStops: {},
   stopPostInFlightId: null,
+  authMode:
+    typeof document !== "undefined" &&
+    document.documentElement.hasAttribute("data-guest")
+      ? "guest"
+      : "open",
 };
+
+export function isGuestMode(): boolean {
+  return state.authMode === "guest";
+}
 
 // Only own tree keys are selectable; inherited constructor/prototype keys from
 // reader-controlled ids must never pass as real agents.

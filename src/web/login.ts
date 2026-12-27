@@ -41,6 +41,8 @@ export interface LoginDeps {
   readonly logger: RuntimeLogger;
   /** asyncio.sleep; tests pass a fake. */
   readonly sleep?: (seconds: number) => Promise<void>;
+  /** Serve the themed login page on GET /login (for guest-mode sign-in link). */
+  readonly allowGetLogin?: boolean;
 }
 
 const codePoints = (text: string) => [...text].length;
@@ -170,6 +172,14 @@ function redirectHome(extra: Record<string, string> = {}): Response {
 export function registerLoginRoutes(router: Router, deps: LoginDeps): void {
   const sleep = deps.sleep ?? ((seconds: number) => Bun.sleep(seconds * 1000));
   const { operator, throttle } = deps;
+
+  if (deps.allowGetLogin) {
+    router.get("/login", async (ex) => {
+      if (!(await operator.enabled())) return redirectHome();
+      if (await operator.checkToken(sessionCookie(ex))) return redirectHome();
+      return htmlResponse(await operator.loginPage(), 200);
+    });
+  }
 
   router.post("/login", async (ex) => {
     const { password, code } = await formFields(ex);

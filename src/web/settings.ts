@@ -136,6 +136,7 @@ function logicalProviderAuthed(
 interface SettingsRoutesDeps {
   readonly config: Config;
   promptCacheWarmingChanged?(): void;
+  onPublicAccessChanged?(): void;
   readonly modelUpdates: Pick<PiModelUpdater, "start" | "status">;
   readonly recurseUpdates: Pick<RecurseUpdates, "apply" | "status">;
   readonly mcpChecks?: Pick<McpChecks, "start" | "statuses" | "resolve">;
@@ -621,6 +622,21 @@ export function registerSettingsRoutes(
     return json({
       shown: await mutate(() => config.setShownModels(field(body, "shown"))),
     });
+  });
+
+  router.get("/api/settings/public-access", async () =>
+    json({
+      default_visibility: config.publicDefaultVisibility(),
+    }),
+  );
+
+  router.post("/api/settings/public-access", async (ex) => {
+    const body = await jsonDictBody(ex);
+    const defaultVisibility = await mutate(() =>
+      config.setPublicDefaultVisibility(field(body, "default_visibility")),
+    );
+    deps.onPublicAccessChanged?.();
+    return json({ default_visibility: defaultVisibility });
   });
 
   router.get("/api/settings/effort-levels", async (ex) => {

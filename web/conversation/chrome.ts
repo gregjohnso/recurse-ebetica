@@ -33,7 +33,7 @@ import { deriveSafetyView, noteSafetyReply } from "../safety-view.js";
 import { updateScrollBtn } from "../thread-scroll/index.js";
 import { closeAgentSurface, closeShellSurface } from "./shell-surface.js";
 import { refreshSidebarTree, renderAgentList } from "../sidebar/index.js";
-import { state } from "../state.js";
+import { embedded, isGuestMode, state } from "../state.js";
 import { resetVEye, takeToolDetailConversation } from "./thread.js";
 import { paintComposerRunState, selectedCanStop } from "./stop-view.js";
 import { userBubble } from "../thread-render/index.js";
@@ -481,8 +481,11 @@ function clearConversationChrome(id: string): void {
   $("#chip-state")!.classList.remove("on");
   state.selectedRunning = selectedCanStop();
   paintComposerRunState(null, false);
-  inputEl.disabled = false;
-  inputEl.placeholder = "Message this agent…";
+  const guestMain = !embedded && isGuestMode();
+  inputEl.disabled = guestMain;
+  inputEl.placeholder = guestMain
+    ? "Read-only public view — use /btw to ask a side question"
+    : "Message this agent…";
 }
 
 // Called by selectAgent with whether showCached painted this agent's thread.
@@ -508,7 +511,7 @@ export function renderColdOutbox(id: string): void {
     return;
   }
   render(html`<div data-cold-outbox>${outboxBubbles(id)}</div>`, msgsEl);
-  inputEl.disabled = false;
+  inputEl.disabled = !embedded && isGuestMode();
   applyFreshness();
 }
 
@@ -560,10 +563,13 @@ export function updateChrome(conv: Conversation): void {
   }
   state.selectedRunning = selectedCanStop(conv);
   paintComposerRunState(conv);
-  inputEl.disabled = false;
+  const guestMain = !embedded && isGuestMode();
+  inputEl.disabled = guestMain;
   // Invariant: The composer stays available while working and interrupting.
   // Messages accepted during the abort are queued for the next run.
-  inputEl.placeholder = "Message this agent…";
+  inputEl.placeholder = guestMain
+    ? "Read-only public view — use /btw to ask a side question"
+    : "Message this agent…";
 }
 
 // Finish the chrome of a thread that was painted before its tree node arrived,

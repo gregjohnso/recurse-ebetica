@@ -1,7 +1,7 @@
 // Browser-only attachments share the composer's bounded owner lifecycle.
 // Navigation changes rendering; promotion transfers; send takes; eviction
 // disposes. Before the first composer owner, uploads report visible failure.
-import { state } from "./state.js";
+import { embedded, isGuestMode, state } from "./state.js";
 import { $, inputEl } from "./dom.js";
 import { backendFor, resolveUrl } from "./backends/backend.js";
 import {
@@ -505,7 +505,8 @@ export function refreshAttachmentSendState(): void {
 }
 
 function refreshAttachmentInputAvailability(): void {
-  const unavailable = attachmentInputBlocked || !activeOwnerId;
+  const unavailable =
+    attachmentInputBlocked || !activeOwnerId || (!embedded && isGuestMode());
   attachButton.disabled = unavailable;
   fileInput.disabled = unavailable;
   document.dispatchEvent(new Event("recurse:attachment-availability"));

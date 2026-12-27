@@ -12,7 +12,7 @@ import {
 } from "../observability/runtime_logging";
 import type { TranscriptQuery } from "../agents/durable/transcript";
 import { conditionalJson } from "./caching";
-import { jsonDictBody } from "./request";
+import { authMethod, jsonDictBody } from "./request";
 import { TEMP_ID_RE } from "./conversations";
 import { ReviveRefused } from "../agents/supervisor/revive";
 import { clientIp, isOperator } from "./request_auth";
@@ -130,7 +130,7 @@ export interface TreeRoutesDeps extends DeliverStopDeps {
   /** 503 `service_storage_unavailable` + Retry-After until action-ready. */
   requireActionReady(): void;
   /** supervisor.tree. */
-  tree(): Promise<unknown>;
+  tree(ex?: Exchange): Promise<unknown>;
   /** The loopback tool token on a loopback peer, for /api only. */
   loopbackAuthenticated(ex: Exchange): boolean;
   /** conversation_store.projection_ready. */
@@ -383,7 +383,10 @@ export function registerTreeRoutes(router: Router, deps: TreeRoutesDeps): void {
     // Invariant: Until the startup replay applies, an empty tree would read as
     // a fresh install: refuse with the loading signal instead.
     deps.requireActionReady();
-    const rows = await deps.tree();
+    const rows = await deps.tree(ex);
+    if (authMethod(ex) === "guest") {
+      return jsonResponse(rows, 200, { "cache-control": "private, no-store" });
+    }
     const base = ex.request.headers.get("x-recurse-tree-base");
     return base !== null && Array.isArray(rows)
       ? history.respond(ex.request, rows, base)

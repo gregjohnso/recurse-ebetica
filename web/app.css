@@ -865,18 +865,29 @@ mark.report-cmark[role="button"]:focus-visible,
 #pane-menu .pane-menu-item[data-pane="tips"] {
   display: none;
 }
-#pane-rail > :is(#takeover-btn, #share-link-btn, #trash-btn) {
+#pane-rail > :is(#takeover-btn, #share-link-btn, #visibility-btn, #trash-btn) {
   display: none;
 }
-#pane-rail > :is(#takeover-btn, #trash-btn).on,
+#pane-rail > :is(#takeover-btn, #visibility-btn, #trash-btn).on,
 #pane-rail > #share-link-btn:not([hidden]) {
   display: flex;
+}
+/* Visibility lock sits in the lower right rail with a slight gap above Delete. */
+#pane-rail > #visibility-btn {
+  margin-top: auto;
+  color: var(--muted);
+}
+#pane-rail > #visibility-btn.is-private {
+  color: var(--accent);
 }
 /* Delete stays at the rail's foot, matching the muted rail icons at rest
    and turning danger red on hover or when armed. */
 #pane-rail > #trash-btn {
   margin-top: auto;
   color: var(--muted);
+}
+#pane-rail:has(> #visibility-btn.on) > #trash-btn {
+  margin-top: var(--space-3);
 }
 #pane-rail > #trash-btn.armed {
   color: var(--danger);
@@ -927,7 +938,14 @@ mark.report-cmark[role="button"]:focus-visible,
    engaged control) adds the accent ring and tint. The count badge overlaps
    the circle's lower end edge in every state. */
 #pane-rail
-  :where(.rail-btn, #new-top, #takeover-btn, #share-link-btn, #trash-btn) {
+  :where(
+    .rail-btn,
+    #new-top,
+    #takeover-btn,
+    #share-link-btn,
+    #visibility-btn,
+    #trash-btn
+  ) {
   box-sizing: border-box;
   flex: none;
   width: 38px;
@@ -947,18 +965,25 @@ mark.report-cmark[role="button"]:focus-visible,
   justify-content: center;
 }
 #pane-rail
-  :where(.rail-btn, #new-top, #takeover-btn, #share-link-btn):is(
-    :focus-visible,
-    :active
-  ):not(:disabled) {
+  :where(
+    .rail-btn,
+    #new-top,
+    #takeover-btn,
+    #share-link-btn,
+    #visibility-btn
+  ):is(:focus-visible, :active):not(:disabled) {
   background: var(--row-hover);
   color: var(--text);
 }
 @media (hover: hover) {
   #pane-rail
-    :where(.rail-btn, #new-top, #takeover-btn, #share-link-btn):hover:not(
-      :disabled
-    ) {
+    :where(
+      .rail-btn,
+      #new-top,
+      #takeover-btn,
+      #share-link-btn,
+      #visibility-btn
+    ):hover:not(:disabled) {
     background: var(--row-hover);
     color: var(--text);
   }
@@ -1212,7 +1237,7 @@ html:dir(rtl) #pane-menu {
 }
 /* Existing controls keep their own availability and confirmation state inside
    the shared overflow, not a second row of icon-only actions. */
-#pane-menu :is(#trash-btn, #takeover-btn) {
+#pane-menu :is(#trash-btn, #takeover-btn, #visibility-btn) {
   display: none;
   width: 100%;
   height: auto;
@@ -1223,14 +1248,18 @@ html:dir(rtl) #pane-menu {
   background: none;
   line-height: 1.35;
 }
-#pane-menu :is(#trash-btn, #takeover-btn).on {
+#pane-menu :is(#trash-btn, #takeover-btn, #visibility-btn).on {
   display: flex;
 }
-#pane-menu :is(#trash-btn, #takeover-btn):not(.armed):is(:focus-visible, .hot) {
+#pane-menu
+  :is(#trash-btn, #takeover-btn, #visibility-btn):not(.armed):is(
+    :focus-visible,
+    .hot
+  ) {
   background: var(--panel-2);
 }
 @media (hover: hover) {
-  #pane-menu :is(#trash-btn, #takeover-btn):not(.armed):hover {
+  #pane-menu :is(#trash-btn, #takeover-btn, #visibility-btn):not(.armed):hover {
     background: var(--panel-2);
   }
 }
@@ -1351,6 +1380,58 @@ html:dir(rtl) #pane-menu {
 html[data-embed]
   :is(#sidebar, #topbar, #panes, #pane-rail, #pane-menu, #pane-backdrop) {
   display: none !important;
+}
+
+/* Read-only public (guest) mode: subtly shifted palette (no variable cycles) and muted disabled chrome. */
+html[data-guest="true"] body {
+  background: color-mix(in srgb, var(--bg) 92%, var(--accent) 8%);
+}
+html[data-guest="true"] #sidebar,
+html[data-guest="true"] #pane-rail {
+  background: color-mix(in srgb, var(--panel) 91%, var(--accent) 9%);
+}
+html[data-guest="true"] #main {
+  background: color-mix(in srgb, var(--bg) 95%, var(--accent) 5%);
+}
+html[data-guest="true"] #brand {
+  cursor: pointer;
+}
+@media (hover: hover) {
+  html[data-guest="true"] #brand:hover {
+    opacity: 0.85;
+  }
+}
+html[data-guest="true"]
+  :is(
+    #new-side,
+    #new-top,
+    #new-list,
+    #pane-rail .rail-btn:disabled,
+    #trash-btn,
+    #takeover-btn,
+    #share-link-btn,
+    #visibility-btn
+  ) {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+html[data-guest="true"]:not([data-embed])
+  #composer-wrap
+  :is(
+    #composer,
+    #input,
+    #send,
+    #attach,
+    #voice-btn,
+    #model-trigger,
+    #safety-btn
+  ) {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+html[data-guest="true"]:not([data-embed]) .report-comment-popover,
+html[data-guest="true"]:not([data-embed]) .doc-review-actions {
+  display: none;
 }
 
 /* ---------- Artifacts panel ---------- */
@@ -2410,7 +2491,7 @@ mark.report-cmark {
   html:dir(rtl) #pane-menu {
     inset-inline-end: max(var(--space-3), env(safe-area-inset-left));
   }
-  #pane-menu :is(.pane-menu-item, #trash-btn, #takeover-btn) {
+  #pane-menu :is(.pane-menu-item, #trash-btn, #takeover-btn, #visibility-btn) {
     min-height: 48px;
     padding: var(--space-3) var(--space-5);
     border-radius: 0;
