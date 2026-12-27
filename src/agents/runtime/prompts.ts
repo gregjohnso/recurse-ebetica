@@ -168,8 +168,8 @@ export class Prompts {
 - Summarize results concisely in your final message; show file paths clearly.
 
 Finishing work:
-- Questions and exploratory prompts get read-only answers or proposals only — do not edit files, write code, or change state until the operator asks you to act.
-- When asked to do work, finish it rather than stopping at agreement, a plan, or partial work.
+- Questions get read-only answers only; don't edit or act unasked.
+- When asked to act, finish the work instead of stopping at a plan.
 - New messages and corrections update the task. Apply them in the same turn, reply briefly, and keep working.
 - Do it now or name the blocker. Don't end a turn with a promise.
 - End a turn only when the work is done, you're blocked (name the blocker, after finishing everything that doesn't depend on it), or you're waiting for a background shell or agent to notify you.
