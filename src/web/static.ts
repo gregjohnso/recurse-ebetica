@@ -136,15 +136,19 @@ export async function fillIconSlots(
   shell: string,
   iconsPath: string,
 ): Promise<string> {
-  if (!shell.includes('<svg data-icon="')) return shell;
+  if (!/data-icon="/.test(shell)) return shell;
   const info = await stat(iconsPath);
   const url = `${iconsPath}?v=${info.mtimeMs}-${info.size}`;
   const icons: Record<string, unknown> = await import(url);
-  return shell.replace(/<svg data-icon="(\w+)"><\/svg>/g, (_, name: string) => {
-    const icon = icons[name];
-    if (typeof icon !== "string") throw new Error(`unknown icon slot ${name}`);
-    return icon;
-  });
+  return shell.replace(
+    /<svg\s+data-icon="(\w+)"\s*><\/svg\s*>/g,
+    (_, name: string) => {
+      const icon = icons[name];
+      if (typeof icon !== "string")
+        throw new Error(`unknown icon slot ${name}`);
+      return icon;
+    },
+  );
 }
 
 const brotliCompress = promisify(zlib.brotliCompress);
