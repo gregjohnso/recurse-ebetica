@@ -111,6 +111,7 @@ export interface Tools {
   warmer: ReturnType<Runtime["createCacheWarm"]>;
   /** Model-bound copies of messages: the clock, then Codex replay cleanup. */
   transforms: ReturnType<Runtime["createModelClock"]>;
+  isGuestSide: (id: Conversation["id"]) => boolean;
   /** The cwd and tool environment of the conversation's next tool call. */
   scope(): Promise<{
     cwd: string;
@@ -454,6 +455,7 @@ export async function installTools(
     reviewCaptures: createCaptures(true),
     warmer,
     transforms,
+    isGuestSide,
     scope,
     hookScope,
     release: async (shellStop) => {
@@ -480,7 +482,7 @@ export function installHooks(
   tools: Tools,
 ) {
   const { cid, conv, cwd, env: baseEnv } = target;
-  const { registry, mcp, sandbox, scope, hookScope } = tools;
+  const { registry, mcp, sandbox, scope, hookScope, isGuestSide } = tools;
   const trusted = Object.freeze({
     modelPolicy: baseEnv.RECURSE_MODEL_POLICY,
     workspaceRoot: baseEnv.RECURSE_WORKSPACE_ROOT,
