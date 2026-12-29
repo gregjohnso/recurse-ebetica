@@ -72,6 +72,9 @@
 
 #takeover-btn:disabled.on { cursor: wait; opacity: .65; }
 #share-link-btn[hidden], #new-top[hidden] { display: none; }
+@media (max-width: 700px) {
+  #topbar #new-top { display: none; }
+}
 /* Hold-to-confirm tooltip for Stop. One
    hidden div per button, fixed-positioned so showing it never shifts
    layout, shown and hidden instantly — no transitions, so nothing animates
