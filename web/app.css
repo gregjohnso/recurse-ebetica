@@ -2205,6 +2205,26 @@ mark.report-cmark {
 .artifact-image-frame[data-box-image] {
   cursor: zoom-in;
 }
+.thread-box-frame {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.thread-box-frame > img {
+  -webkit-user-drag: none;
+}
+.agent-attachment-preview .thread-box-frame,
+.thread-image .thread-box-frame {
+  cursor: zoom-in;
+}
+mark.report-cbox {
+  position: absolute;
+  pointer-events: none;
+}
 .report-comment-crop {
   display: block;
   max-width: 100%;

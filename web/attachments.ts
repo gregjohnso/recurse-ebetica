@@ -606,15 +606,17 @@ setDrawingUploadCapture(() => {
   };
 });
 
-function addFiles(files: FileList | File[] | null): boolean {
-  if (!files?.length) return false;
+function enqueueFiles(
+  files: FileList | File[] | null,
+): Promise<boolean>[] | null {
+  if (!files?.length) return null;
   if (!activeOwnerId) {
     attachmentError =
       "File not attached: the conversation was not ready. Please attach it again.";
     renderAttachments();
-    return false;
+    return null;
   }
-  if (attachmentInputBlocked) return false;
+  if (attachmentInputBlocked) return null;
   attachmentError = "";
   const ownerId = activeOwnerId;
   // Invariant: Capture the saved id or live draft object once. Retrying later
@@ -627,8 +629,9 @@ function addFiles(files: FileList | File[] | null): boolean {
   let ownerState = attachmentStates.get(ownerId);
   if (!ownerState) {
     ownerState = { entries: [], draftToken: null };
-    if (!attachmentStates.set(ownerId, ownerState)) return false;
+    if (!attachmentStates.set(ownerId, ownerState)) return null;
   }
+  const uploads: Promise<boolean>[] = [];
   for (const file of files) {
     if (!file) continue;
     const isImage = !!(file.type && file.type.startsWith("image/"));
@@ -656,10 +659,28 @@ function addFiles(files: FileList | File[] | null): boolean {
       discarded: false,
     };
     ownerState.entries.push(entry);
-    void uploadEntry(ownerId, entry);
+    uploads.push(
+      uploadEntry(ownerId, entry).then(
+        () => !entry.discarded && entry.status === "ready",
+      ),
+    );
   }
   rerenderOwner(ownerId);
-  return true;
+  return uploads;
+}
+
+function addFiles(files: FileList | File[] | null): boolean {
+  return enqueueFiles(files) !== null;
+}
+
+/** Stage one generated file (e.g. a chat box-crop) into the active composer. */
+export function stageFileAttachment(file: File): {
+  ok: boolean;
+  uploaded: Promise<boolean>;
+} {
+  const uploads = enqueueFiles([file]);
+  if (!uploads?.length) return { ok: false, uploaded: Promise.resolve(false) };
+  return { ok: true, uploaded: uploads[0]! };
 }
 
 // Returns this owner's send-safe snapshot, then clears without release: these

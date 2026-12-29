@@ -41,6 +41,7 @@ import {
 } from "./agent-attachments.js";
 import { videoPlayerTemplate } from "./video-player.js";
 import { showFileInPane } from "./files.js";
+import { imageCommentHint } from "./image-preview/index.js";
 import {
   activityHasUsage,
   activityUsageLabel,
@@ -531,12 +532,18 @@ function assistantAttachments(
             aria-label=${`Open ${view.name}`}
           >
             ${view.previewHref
-              ? html`<img
-                    src=${view.previewHref}
-                    alt=${view.name}
-                    loading="lazy"
-                    decoding="async"
-                  /><span class="image-filename" title=${view.name}
+              ? html`<span
+                    class="thread-box-frame report-box-frame"
+                    data-box-image="1"
+                    data-thread-image-name=${view.name}
+                    title=${imageCommentHint()}
+                    ><img
+                      src=${view.previewHref}
+                      alt=${view.name}
+                      data-path-image="1"
+                      loading="lazy"
+                      decoding="async" /></span
+                  ><span class="image-filename" title=${view.name}
                     >${view.name}</span
                   >`
               : html`${fileIcon}<span class="agent-attachment-name"
@@ -572,12 +579,18 @@ function assistantAttachments(
             aria-label=${view.previewLabel}
             @click=${() => void showFileInPane(cid, view.id)}
           >
-            <img
-              src=${view.previewHref}
-              alt=${view.alt}
-              loading="lazy"
-              decoding="async"
-            />
+            <span
+              class="thread-box-frame report-box-frame"
+              data-box-image="1"
+              data-thread-image-name=${view.alt}
+              title=${imageCommentHint()}
+              ><img
+                src=${view.previewHref}
+                alt=${view.alt}
+                data-path-image="1"
+                loading="lazy"
+                decoding="async"
+            /></span>
             <span class="image-filename" title=${view.alt}>${view.alt}</span>
           </button>
           <a

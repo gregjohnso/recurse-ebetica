@@ -162,6 +162,12 @@ export function installBoxComments(pane: HTMLElement): void {
       ".report-box-frame",
     );
     if (!event.isPrimary || event.button !== 0 || !frame?.offsetHeight) return;
+    if (
+      frame.classList.contains("thread-box-frame") &&
+      document.documentElement.dataset.guest === "true" &&
+      !document.documentElement.hasAttribute("data-embed")
+    )
+      return;
     const inline = !!frame.dataset.boxImage;
     if (inline && frame.hasAttribute("aria-busy")) return;
     const image = inline || !!frame.closest(".image-zoom-viewport");
@@ -249,7 +255,11 @@ export function installBoxComments(pane: HTMLElement): void {
     clearTimeout(timer);
     press = null;
     if (!mark) {
-      if (event.pointerType !== "mouse") showHint(frame, from);
+      if (
+        event.pointerType !== "mouse" &&
+        !frame.classList.contains("thread-box-frame")
+      )
+        showHint(frame, from);
       return;
     }
     const rect = frame.getBoundingClientRect();
@@ -270,11 +280,20 @@ export function installBoxComments(pane: HTMLElement): void {
       offerBoxComment(frame, placeBox(frame, box, mark), box);
     }
   });
-  // A drawn area must not also open the image or its wrapping link.
+  // A drawn area must not also open the image or its wrapping link/button,
+  // even when the pointer releases slightly outside the image frame.
   pane.addEventListener(
     "click",
     (event) => {
-      if (!event.detail || !drawnImage?.contains(event.target as Node)) return;
+      const target = event.target as Node | null;
+      if (
+        !event.detail ||
+        !drawnImage ||
+        !target ||
+        (!drawnImage.contains(target) && !target.contains(drawnImage))
+      )
+        return;
+      drawnImage = null;
       event.preventDefault();
       event.stopPropagation();
     },

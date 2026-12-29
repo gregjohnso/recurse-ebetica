@@ -3,6 +3,7 @@
 // Server owns admission; no tree gates. Scoped raw bytes are inert downloads.
 
 import { responseFilename } from "../download.js";
+import { imageCommentHint } from "./zoom.js";
 import {
   externalImageButton,
   imageFailure,
@@ -30,13 +31,20 @@ function captionInlineImage(image: HTMLImageElement): void {
   if (!image.alt.trim()) image.alt = "image";
   const frame = document.createElement("span");
   frame.className = "thread-image";
+  const boxFrame = document.createElement("span");
+  boxFrame.className = "thread-box-frame report-box-frame";
+  boxFrame.dataset.boxImage = "1";
   const caption = document.createElement("span");
   caption.className = "image-filename";
   const path = image.dataset.imagePath;
+  const label = path?.split("/").pop() || image.alt || "Image";
+  boxFrame.dataset.threadImageName = label;
+  boxFrame.title = imageCommentHint();
   caption.textContent = path?.split("/").pop() || "Image";
   caption.title = path || "";
   image.replaceWith(frame);
-  frame.append(image, caption);
+  boxFrame.append(image);
+  frame.append(boxFrame, caption);
 }
 
 /** Classify reply image sources before the inert fragment enters the page. */

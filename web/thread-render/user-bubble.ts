@@ -2,6 +2,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { backendFor, homeBackend, resolveUrl } from "../backends/backend.js";
 import { state } from "../state.js";
+import { imageCommentHint } from "../image-preview/zoom.js";
 import {
   INLINE_IMAGE_STYLE,
   isAllowedAttachmentHref,
@@ -144,13 +145,18 @@ export function userBubble(
   return html`${visibleText}${images.map(
     ({ url, alt }) =>
       html`<span class="thread-image"
-        ><img
-          src=${resolveUrl(renderingBackend(), url)}
-          alt=${alt || "image.png"}
-          loading="lazy"
-          decoding="async"
-          style=${INLINE_IMAGE_STYLE}
-        /><span class="image-filename">Image</span></span
+        ><span
+          class="thread-box-frame report-box-frame"
+          data-box-image="1"
+          data-thread-image-name=${alt || "image.png"}
+          title=${imageCommentHint()}
+          ><img
+            src=${resolveUrl(renderingBackend(), url)}
+            alt=${alt || "image.png"}
+            loading="lazy"
+            decoding="async"
+            style=${INLINE_IMAGE_STYLE} /></span
+        ><span class="image-filename">Image</span></span
       >`,
   )}${videos.map(
     (v) =>

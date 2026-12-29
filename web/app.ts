@@ -35,11 +35,22 @@ import { renderContent } from "./artifacts/content-view.js";
 import { configureDisclosure } from "./conversation/disclosure.js";
 import * as threadRender from "./thread-render.js";
 import { configureRowPaint } from "./thread-render/index.js";
-import { configureBoxCommentOffer } from "./comments/box/index.js";
+import {
+  configureBoxCommentOffer,
+  installBoxComments,
+} from "./comments/box/index.js";
+import {
+  closeThreadBoxComment,
+  offerThreadBoxComment,
+} from "./thread-box-comments.js";
 
 configureAgentFocus(renderSidebar);
 configureArtifactRendering(renderContent);
-configureBoxCommentOffer(offerBoxComment);
+installBoxComments(msgsEl);
+configureBoxCommentOffer((frame, mark, box) => {
+  if (msgsEl.contains(frame)) offerThreadBoxComment(frame, mark, box);
+  else offerBoxComment(frame, mark, box);
+});
 configureRowPaint({ paint, anchoredPaint, paintOlderPrepend });
 configureThreadTemplates(threadRender, commentOutbox);
 configureDisclosure(threadState, threadState.loadOlder);
@@ -82,7 +93,7 @@ import { openContextViewer } from "./context-viewer.js";
 import { closePowerbarOverflow } from "./panes/powerbar.js";
 import type { PaneNavigation, TreeNode } from "./types.js";
 import type { WindowCommand } from "./dock/commands.js";
-import { $, inputEl, scrollEl } from "./dom.js";
+import { $, inputEl, msgsEl, scrollEl } from "./dom.js";
 import { scrollThreadForReader } from "./thread-scroll/index.js";
 import {
   isNativeActivationKey,
@@ -934,7 +945,7 @@ document.addEventListener(
       (!isTextEditorTarget(event.target) ||
         (event.target instanceof Element &&
           !!event.target.closest(".report-comment-popover"))) &&
-      closeSelectionCommentFromKeyboard()
+      (closeThreadBoxComment() || closeSelectionCommentFromKeyboard())
     ) {
       event.preventDefault();
       event.stopPropagation();
