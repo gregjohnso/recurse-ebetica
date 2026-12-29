@@ -12,11 +12,11 @@ import {
 import { isTextEditorTarget } from "../src/keyboard_target.js";
 import { phoneListEntry, openLinkedPhonePane } from "./phone-nav.js";
 import {
+  CHEVRON_UP_ICON,
   DELETE_ICON,
   LOCK_ICON,
   SHARE_ICON,
   TAKE_CONTROL_ICON,
-  UP_ICON,
   NEW_ICON,
   MORE_ICON,
   PANE_ICON,
@@ -59,7 +59,7 @@ for (const [id, icon] of [
   ["visibility-btn", LOCK_ICON],
   ["takeover-btn", TAKE_CONTROL_ICON],
   ["share-link-btn", SHARE_ICON],
-  ["up-top", UP_ICON],
+  ["up-top", CHEVRON_UP_ICON],
   ["new-top", NEW_ICON],
   ["pane-fab", MORE_ICON],
 ])

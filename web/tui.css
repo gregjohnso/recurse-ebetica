@@ -352,7 +352,7 @@ html[data-tui] #up-top svg {
   display: none;
 }
 html[data-tui] #up-top::before {
-  content: "←";
+  content: "↑";
   color: var(--accent);
 }
 html[data-tui] #topbar #key-mode {
