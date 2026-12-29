@@ -52,6 +52,7 @@ export interface PrValue {
   title: string;
   url: string;
   baseRefName?: string;
+  baseRefOid?: string;
   /** OPEN, MERGED or CLOSED, as `gh pr list` reports it. */
   state: string;
   /** Its status checks in one word; null when it has none. */
@@ -82,9 +83,18 @@ function checksSummary(rollup: unknown): PrValue["checks"] {
     : "pending";
 }
 
+const PR_OID_RE = /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/u;
+
 function prValue(row: Record<string, unknown> | undefined): PrValue | null {
   const identity = typeof row?.url === "string" ? prIdentity(row.url) : null;
-  const { title, state, baseRefName, statusCheckRollup, createdAt } = row ?? {};
+  const {
+    title,
+    state,
+    baseRefName,
+    baseRefOid,
+    statusCheckRollup,
+    createdAt,
+  } = row ?? {};
   const opened = typeof createdAt === "string" ? Date.parse(createdAt) : NaN;
   if (!identity || typeof title !== "string" || typeof state !== "string")
     return null;
@@ -94,6 +104,9 @@ function prValue(row: Record<string, unknown> | undefined): PrValue | null {
     url: identity.url,
     state,
     ...(typeof baseRefName === "string" ? { baseRefName } : {}),
+    ...(typeof baseRefOid === "string" && PR_OID_RE.test(baseRefOid)
+      ? { baseRefOid: baseRefOid.toLowerCase() }
+      : {}),
     checks: checksSummary(statusCheckRollup),
     ...(Number.isFinite(opened) ? { createdAt: opened / 1000 } : {}),
   };
@@ -217,7 +230,7 @@ export class PullRequests {
       const row = await this.cli.gh(
         queue,
         ["pr", "view", String(pr.number), "--repo", pr.repo, "--json"].concat([
-          "number,title,url,state,baseRefName,statusCheckRollup,createdAt",
+          "number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,createdAt",
         ]),
         this.inputs.dataDir,
         reason,
@@ -277,7 +290,7 @@ export class PullRequests {
       ["pr", "list", "--repo", head.repo, "--head", head.branch]
         .concat(["--state", "all", "--limit", "5", "--json"])
         .concat([
-          "number,title,url,state,baseRefName,statusCheckRollup,headRepository,headRepositoryOwner",
+          "number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,headRepository,headRepositoryOwner",
         ]),
       wt,
       reason,
@@ -304,12 +317,14 @@ export class PullRequests {
     url: string,
     path: string | null = null,
     queue = url,
+    refresh = false,
   ): Promise<Record<string, unknown>> {
     const pr = prIdentity(url);
     if (!pr) return { available: false, reason: "invalid-pull-request" };
     const now = this.now();
     for (const [key, [at]] of this.prPatches)
       if (now - at >= GH_CACHE_TTL) this.prPatches.delete(key);
+    if (refresh) this.prPatches.delete(pr.url);
     let cached = this.prPatches.get(pr.url);
     if (!cached) {
       if (this.prPatches.size >= 8)

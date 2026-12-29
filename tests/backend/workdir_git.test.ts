@@ -477,7 +477,7 @@ test("branch PR lookups are rate-limited, skip final and default-branch closed P
   expect((await git.worktreeDiff(wt, "HEAD")).baseSource).toBe("override:HEAD");
   expect(await lookup()).toBe("OPEN");
   expect(await called()).toEqual([
-    "pr list --repo o/r --head feature --state all --limit 5 --json number,title,url,state,baseRefName,statusCheckRollup,headRepository,headRepositoryOwner",
+    "pr list --repo o/r --head feature --state all --limit 5 --json number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,headRepository,headRepositoryOwner",
   ]);
   await checkout("--detach", "HEAD");
   expect(await lookup()).toBeNull();
@@ -522,7 +522,7 @@ test("branch PR lookups are rate-limited, skip final and default-branch closed P
   clock += 61;
   expect(await lookup()).toBe("OPEN");
   expect((await called()).slice(204)).toEqual([
-    "pr list --repo o/r --head main --state all --limit 5 --json number,title,url,state,baseRefName,statusCheckRollup,headRepository,headRepositoryOwner",
+    "pr list --repo o/r --head main --state all --limit 5 --json number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,headRepository,headRepositoryOwner",
     "api rate_limit",
   ]);
   write(payload, JSON.stringify([{ ...pr, state: "MERGED" }]));
@@ -994,4 +994,127 @@ test("without git the Changes diff says to install git", async () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("stacked PR uses baseRefOid when local base ref is stale, and warns/fetches when missing", async () => {
+  const [root, env] = setupRoot();
+  const bare = join(root, "origin.git");
+  const wt = join(root, "r");
+  const sha = async (dir: string, ref: string) =>
+    (await captureFixture([GIT, "rev-parse", ref], { cwd: dir, env })).stdout
+      .toString()
+      .trim();
+  await build(
+    [
+      ["git", ".", "init", "--bare", "-q", "-b", "main", "origin.git"],
+      ["git", ".", "init", "-q", "-b", "main", "r"],
+      ["git", "r", "remote", "add", "origin", bare],
+      ["write", "r/main.txt", "main\n"],
+      ["git", "r", "add", "."],
+      ["git", "r", "commit", "-qm", "main"],
+      ["git", "r", "push", "-q", "origin", "main"],
+      // Parent branch advances locally and is pushed to origin
+      ["git", "r", "checkout", "-qb", "parent"],
+      ["write", "r/parent.txt", "parent work\n"],
+      ["git", "r", "add", "."],
+      ["git", "r", "commit", "-qm", "parent commit"],
+      ["git", "r", "push", "-q", "origin", "parent"],
+      // Child stacked branch cuts off parent commit
+      ["git", "r", "checkout", "-qb", "child"],
+      ["write", "r/child.txt", "child work\n"],
+      ["git", "r", "add", "."],
+      ["git", "r", "commit", "-qm", "child commit"],
+      // Simulate stale local parent branch (at main) and unfetched origin/parent
+      ["git", "r", "branch", "-f", "parent", "main"],
+      ["git", "r", "update-ref", "-d", "refs/remotes/origin/parent"],
+    ],
+    root,
+    { ...env, ...BUILD_ENV },
+  );
+  const parentOid = await sha(bare, "refs/heads/parent");
+  let activePr: {
+    number: number;
+    title: string;
+    url: string;
+    state: string;
+    baseRefName: string;
+    baseRefOid?: string;
+    checks: null;
+  } = {
+    number: 22480,
+    title: "Stacked PR",
+    url: "https://github.com/o/r/pull/22480",
+    state: "OPEN",
+    baseRefName: "parent",
+    baseRefOid: parentOid,
+    checks: null,
+  };
+  const git = new WorkdirGit({
+    repoUrl: bare,
+    repoDir: root,
+    dataDir: root,
+    env,
+    lastBranchPr: (_wt, branch) => (branch === "child" ? activePr : null),
+  });
+
+  // 1. baseRefOid is already in local git objects -> exact child-only diff, zero warning
+  const stacked = await git.worktreeDiff(wt);
+  expect(stacked.baseSha).toBe(parentOid);
+  expect(stacked.baseSource).toBe("pr:22480");
+  expect(stacked.baseWarning).toBeNull();
+  expect(stacked.files.map((f) => f.path)).toEqual(["child.txt"]);
+
+  // 2. Parent branch advances on origin (new commit NOT locally present) -> warns until refresh fetches it
+  const other = join(root, "other");
+  await build(
+    [
+      ["git", ".", "clone", "-q", "-b", "parent", bare, "other"],
+      ["write", "other/parent2.txt", "parent v2\n"],
+      ["git", "other", "add", "."],
+      ["git", "other", "commit", "-qm", "parent v2"],
+      ["git", "other", "push", "-q", "origin", "parent"],
+    ],
+    root,
+    { ...env, ...BUILD_ENV },
+  );
+  const parentV2 = await sha(other, "HEAD");
+  activePr = { ...activePr, baseRefOid: parentV2 };
+
+  const stale = await git.worktreeDiff(wt);
+  expect(stale.baseWarning).toContain('base branch "parent" is stale locally');
+
+  // 3. Explicit refresh fetches origin/parent, resolves baseRefOid, and clears warning
+  const refreshed = await git.worktreeDiff(
+    wt,
+    null,
+    "stored",
+    undefined,
+    true,
+    true,
+  );
+  expect(refreshed.baseWarning).toBeNull();
+  expect(refreshed.base).toBe("origin/parent");
+  expect(refreshed.baseSha).toBe(parentOid);
+  expect(refreshed.files.map((f) => f.path)).toEqual(["child.txt"]);
+});
+
+test("pullRequestDiff with refresh=true bypasses cached PR patch", async () => {
+  const [root, env] = setupRoot(
+    '#!/bin/sh\nprintf "%s\\n" "$*" >> "$PR_CALLS"\n[ "$2" = view ] && exec /bin/cat "$PR_METADATA"\nexec /bin/cat "$PR_PATCH"\n',
+  );
+  const patch = join(root, "patch");
+  const calls = join(root, "calls");
+  const metadata = join(root, "metadata.json");
+  write(patch, prDiff.file.patch);
+  write(metadata, JSON.stringify({ body: prDiff.pr.body }));
+  const prs = new PullRequests({
+    dataDir: root,
+    env: { ...env, PR_PATCH: patch, PR_CALLS: calls, PR_METADATA: metadata },
+  });
+  const first = await prs.pullRequestDiff(prDiff.pr.url);
+  expect(first.available).toBe(true);
+  await prs.pullRequestDiff(prDiff.pr.url);
+  expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(2);
+  await prs.pullRequestDiff(prDiff.pr.url, null, prDiff.pr.url, true);
+  expect((await Bun.file(calls).text()).trim().split("\n")).toHaveLength(4);
 });

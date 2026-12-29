@@ -10,6 +10,7 @@ import {
   DISCLOSURE_ICON,
   EXTERNAL_LINK_ICON,
   MORE_ICON,
+  REFRESH_ICON,
 } from "./icons.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -76,6 +77,7 @@ interface CacheEntry {
   summary: DiffSummary | null;
   inflight: boolean;
   invalidated: boolean;
+  forceRefresh: boolean;
   generation: number;
   error: string | null;
   prs: CurrentPr[];
@@ -200,6 +202,7 @@ function entry(id: string): CacheEntry {
       summary: null,
       inflight: false,
       invalidated: true,
+      forceRefresh: false,
       generation: 0,
       error: null,
       prs: [],
@@ -244,9 +247,17 @@ function maybeFetch(
   loadPullRequests(id);
   if (e.selectedPr) loadLocal(id);
   const generation = ++e.generation;
+  const refresh = e.forceRefresh;
+  e.forceRefresh = false;
   e.inflight = true;
+  const baseQuery = prQuery(id, "?");
+  const diffQuery = refresh
+    ? baseQuery
+      ? `${baseQuery}&refresh=1`
+      : "?refresh=1"
+    : baseQuery;
   return backendFor(id)
-    .api("/api/conversations/" + id + "/diff" + prQuery(id, "?"), {
+    .api("/api/conversations/" + id + "/diff" + diffQuery, {
       signal,
     })
     .then(async (r) => {
@@ -878,6 +889,9 @@ function shellTemplate(
             >
           </p>`
         : nothing}
+      ${s.baseWarning
+        ? html`<div class="diff-trunc" role="status">${s.baseWarning}</div>`
+        : nothing}
       ${s.truncated
         ? html`<div class="diff-trunc" role="status">
             The diff hit the server’s size cap — some content below is partial.
@@ -923,6 +937,34 @@ function focusDiffList(body: HTMLElement): void {
   body.querySelector<HTMLElement>(".diff-list")?.focus({ preventScroll: true });
 }
 
+function refreshChanges(id: string): void {
+  const e = entry(id);
+  e.forceRefresh = true;
+  forceViewRefresh.add(id);
+  loadPullRequests(id, true);
+  const owner = e.selectedPr?.agent?.id;
+  if (owner)
+    void backendFor(id)
+      .api("/api/conversations/" + owner + "/prs?refresh=1")
+      .catch(() => null);
+  void maybeFetch(id, true);
+  repaintShell();
+}
+
+function refreshButtonTemplate(agentId: string): TemplateResult {
+  const loading = !!cache.get(agentId)?.inflight;
+  return html`<button
+    type="button"
+    class="icon-btn diff-refresh-btn"
+    aria-label="Refresh changes"
+    title="Refresh changes"
+    ?disabled=${loading}
+    @click=${() => refreshChanges(agentId)}
+  >
+    ${unsafeHTML(REFRESH_ICON)}
+  </button>`;
+}
+
 // Render the shell for `agentId` into the pane. With no summary yet, show the
 // loading placeholder — the poll fills it in a beat later.
 function renderShell(el0: DiffEl, agentId: string): void {
@@ -950,7 +992,10 @@ function renderShell(el0: DiffEl, agentId: string): void {
   }
   const s = e && e.summary;
   if (!s) {
-    renderPowerbarControls(el0, targetChooser.root(agentId));
+    renderPowerbarControls(
+      el0,
+      html`${targetChooser.root(agentId)}${refreshButtonTemplate(agentId)}`,
+    );
     render(
       html`<div class="diff-empty" aria-live="polite">
         ${e?.error || "Loading changes…"}
@@ -961,7 +1006,7 @@ function renderShell(el0: DiffEl, agentId: string): void {
   }
   renderPowerbarControls(
     el0,
-    html`${targetChooser.root(agentId)}
+    html`${targetChooser.root(agentId)} ${refreshButtonTemplate(agentId)}
       <details class="pane-powerbar-overflow">
         <summary aria-label="Changes options" title="Changes options">
           ${unsafeHTML(MORE_ICON)}

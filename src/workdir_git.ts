@@ -32,8 +32,10 @@ const MAX_FILE_PATCH_BYTES = 200 * 1024;
 const MAX_FILE_CONTENT_BYTES = 1_000_000;
 const MAX_UNTRACKED_NAMES = 500;
 const DIFF_TIMEOUT = 10.0;
+const FETCH_BASE_TIMEOUT = 8.0;
 const DIFF_TRUNCATION_MARK = "\n... [diff truncated at the 1 MiB server cap]\n";
 const SHA_RE = /^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/u;
+const SAFE_FETCH_BRANCH_RE = /^[A-Za-z0-9._/-]{1,256}$/u;
 // Python's unicode `\s` is str.isspace(), not JavaScript's `\s`.
 const BASE_REF_RE = new RegExp(
   `^(?!-)[^${PY_SPACE}\\x00-\\x1f\\x7f]{1,256}$`,
@@ -140,6 +142,8 @@ interface DiffState {
   base: string | null;
   baseSha: string | null;
   baseSource: string | null;
+  /** Non-null when an open PR's base branch is missing or stale locally. */
+  baseWarning?: string | null;
   /** The base label used when no ref is typed. */
   defaultBase: string | null;
   selectedWork?: SelectedWork | null;
@@ -169,6 +173,7 @@ export function unavailableDiff(
     base: null,
     baseSha: null,
     baseSource: null,
+    baseWarning: null,
     defaultBase: null,
     headSha: null,
     branch: null,
@@ -363,6 +368,40 @@ export class WorkdirGit {
       : null;
   }
 
+  private isSafeFetchBranch(branch: string): boolean {
+    return (
+      SAFE_FETCH_BRANCH_RE.test(branch) &&
+      !branch.startsWith("-") &&
+      !branch.startsWith("/") &&
+      !branch.endsWith("/") &&
+      !branch.endsWith(".") &&
+      !branch.includes("..") &&
+      !branch.includes("//")
+    );
+  }
+
+  private async fetchPrBaseRef(
+    wt: string,
+    baseRefName: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.isSafeFetchBranch(baseRefName)) return false;
+    const result = await this.gitText(
+      [
+        "fetch",
+        "--no-tags",
+        "--quiet",
+        "origin",
+        `refs/heads/${baseRefName}:refs/remotes/origin/${baseRefName}`,
+      ],
+      wt,
+      4096,
+      FETCH_BASE_TIMEOUT,
+      signal,
+    );
+    return result.code === 0;
+  }
+
   /**
    * Typed refs select committed work; HEAD selects uncommitted edits.
    * Otherwise stop where HEAD meets the PR base, upstream or default branch.
@@ -372,7 +411,10 @@ export class WorkdirGit {
     override: string | null,
     knownBranch?: string | null,
     signal?: AbortSignal,
-  ): Promise<[string | null, string | null, string, SelectedWork?]> {
+    refresh = false,
+  ): Promise<
+    [string | null, string | null, string, SelectedWork?, (string | null)?]
+  > {
     if (override) {
       const sha = await this.resolveRef(wt, override, signal);
       if (sha !== null) {
@@ -391,6 +433,7 @@ export class WorkdirGit {
         ];
       }
     }
+    let baseWarning: string | null = null;
     const branch =
       knownBranch === undefined
         ? await branchAt(this.inputs.env, wt, signal)
@@ -398,11 +441,48 @@ export class WorkdirGit {
     if (branch) {
       const pr = this.inputs.lastBranchPr?.(wt, branch) ?? null;
       if (pr?.state === "OPEN" && pr.baseRefName) {
-        for (const ref of [`origin/${pr.baseRefName}`, pr.baseRefName]) {
-          if ((await this.resolveRef(wt, ref, signal)) === null) continue;
-          const base = await this.mergeBase(wt, ref, signal);
-          if (base !== null) return [base, ref, `pr:${pr.number}`];
+        const expectedOid =
+          pr.baseRefOid && isSha(pr.baseRefOid)
+            ? pr.baseRefOid.toLowerCase()
+            : null;
+        const originRef = `origin/${pr.baseRefName}`;
+        if (refresh) {
+          const originSha = await this.resolveRef(wt, originRef, signal);
+          const haveExpected = expectedOid
+            ? (await this.resolveRef(wt, expectedOid, signal)) !== null
+            : originSha !== null;
+          if (!haveExpected || (expectedOid && originSha !== expectedOid)) {
+            await this.fetchPrBaseRef(wt, pr.baseRefName, signal);
+          }
         }
+        if (expectedOid) {
+          const resolvedOid = await this.resolveRef(wt, expectedOid, signal);
+          if (resolvedOid !== null) {
+            const base = await this.mergeBase(wt, resolvedOid, signal);
+            if (base !== null) {
+              const originSha = await this.resolveRef(wt, originRef, signal);
+              const label =
+                originSha === resolvedOid ? originRef : pr.baseRefName;
+              return [base, label, `pr:${pr.number}`];
+            }
+          }
+        }
+        const staleWarning = expectedOid
+          ? `PR #${pr.number} base branch "${pr.baseRefName}" is stale locally — click Refresh to fetch the latest base from GitHub.`
+          : null;
+        for (const ref of [originRef, pr.baseRefName]) {
+          const refSha = await this.resolveRef(wt, ref, signal);
+          if (refSha === null) continue;
+          const base = await this.mergeBase(wt, ref, signal);
+          if (base !== null) {
+            const warning =
+              expectedOid && refSha.toLowerCase() !== expectedOid
+                ? staleWarning
+                : null;
+            return [base, ref, `pr:${pr.number}`, undefined, warning];
+          }
+        }
+        baseWarning = `PR #${pr.number} base branch "${pr.baseRefName}" is not fetched locally — click Refresh to fetch it from GitHub.`;
       }
       const tracked = await this.gitText(
         [
@@ -418,7 +498,14 @@ export class WorkdirGit {
       const [full, upstream, merge] = pyStrip(tracked.text ?? "").split("\0");
       if (tracked.code === 0 && full && merge !== `refs/heads/${branch}`) {
         const base = await this.mergeBase(wt, full, signal);
-        if (base !== null) return [base, upstream!, `upstream:${upstream}`];
+        if (base !== null)
+          return [
+            base,
+            upstream!,
+            `upstream:${upstream}`,
+            undefined,
+            baseWarning,
+          ];
       }
     }
     const mainRef = await this.autoMainRef(wt, signal);
@@ -428,11 +515,13 @@ export class WorkdirGit {
         (await this.mergeBase(wt, sha, signal)) ?? sha,
         ref,
         `auto:${ref}`,
+        undefined,
+        baseWarning,
       ];
     }
     const head = await this.resolveRef(wt, "HEAD", signal);
-    if (head !== null) return [head, "HEAD", "head"];
-    return [null, null, "head"];
+    if (head !== null) return [head, "HEAD", "head", undefined, baseWarning];
+    return [null, null, "head", undefined, baseWarning];
   }
 
   private async diffFiles(
@@ -480,9 +569,16 @@ export class WorkdirGit {
     cwdSource = "stored",
     signal?: AbortSignal,
     includeUntracked = true,
+    refresh = false,
   ): Promise<DiffState> {
     includeUntracked &&= baseOverride === null || baseOverride === "HEAD";
-    const key = JSON.stringify([wt, baseOverride, cwdSource, includeUntracked]);
+    const key = JSON.stringify([
+      wt,
+      baseOverride,
+      cwdSource,
+      includeUntracked,
+      refresh,
+    ]);
     let run = this.diffRuns.get(key);
     if (!run) {
       const controller = new AbortController();
@@ -495,6 +591,7 @@ export class WorkdirGit {
           cwdSource,
           controller.signal,
           includeUntracked,
+          refresh,
         ).finally(() => {
           if (this.diffRuns.get(key) === fresh) this.diffRuns.delete(key);
         }),
@@ -527,6 +624,7 @@ export class WorkdirGit {
     cwdSource: string,
     signal: AbortSignal,
     includeUntracked: boolean,
+    refresh: boolean,
   ): Promise<DiffState> {
     signal = anyAbortSignal([
       signal,
@@ -552,12 +650,8 @@ export class WorkdirGit {
         branchAt(this.inputs.env, wt, signal),
         this.gitText(["rev-parse", "--verify", "HEAD"], wt, 256, 5.0, signal),
       ]);
-      const [base, label, source, work] = await this.resolveDiffBase(
-        wt,
-        baseOverride,
-        branch,
-        signal,
-      );
+      const [base, label, source, work, baseWarning = null] =
+        await this.resolveDiffBase(wt, baseOverride, branch, signal, refresh);
       if (base === null || signal.aborted)
         return unavailableDiff("diff-failed", cwd, cwdSource);
       const defaultBase = !source.startsWith("override:")
@@ -626,6 +720,7 @@ export class WorkdirGit {
           base: label,
           baseSha: base,
           baseSource: source,
+          baseWarning,
           defaultBase,
           selectedWork: work,
           headSha,
@@ -636,6 +731,7 @@ export class WorkdirGit {
           [
             base,
             headSha ?? "",
+            baseWarning ?? "",
             statText,
             diff,
             untrackedCapped.join("\0"),
@@ -651,6 +747,7 @@ export class WorkdirGit {
         base: label,
         baseSha: base,
         baseSource: source,
+        baseWarning,
         defaultBase,
         selectedWork: work,
         headSha,

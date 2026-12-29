@@ -21,6 +21,7 @@ export interface DiffTarget {
 
 export interface CurrentPr {
   baseRefName?: string;
+  baseRefOid?: string;
   // When it was first linked, in epoch seconds.
   detected_at?: number;
   // The child conversation that linked it, in a parent's list.
@@ -58,6 +59,7 @@ export interface DiffSummary {
   base?: string | null;
   baseSha?: string | null;
   baseSource?: string | null;
+  baseWarning?: string | null;
   defaultBase?: string | null;
   selectedWork?: {
     ref: string;

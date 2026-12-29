@@ -219,14 +219,14 @@ exec ${Bun.$.escape(realGit)} "$@"
         createdAt: "2020-01-01T00:00:00Z",
       };
       const view =
-        "--repo owner/repo --json number,title,url,state,baseRefName,statusCheckRollup,createdAt";
+        "--repo owner/repo --json number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,createdAt";
       await writeFile(
         join(bin, "pr8.diff"),
         "diff --git a/created.ts b/created.ts\n--- a/created.ts\n+++ b/created.ts\n@@ -1 +1 @@\n-old link\n+created link\n",
       );
       await writeFile(
         join(bin, "gh"),
-        `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in\n"pr list --repo Owner/Repo --head feature --state all --limit 5 --json number,title,url,state,baseRefName,statusCheckRollup,headRepository,headRepositoryOwner") printf '%s\\n' '${JSON.stringify([pr])}' ;;\n"pr create --title Record created pull requests") echo Creating; echo ${created.url} ;;\n"pr view 8 ${view}") printf '%s\\n' '${JSON.stringify(created)}' ;;\n"pr view 9 ${view}") printf '%s\\n' '${JSON.stringify(older)}' ;;\n"pr view 9 --json url -q .url") echo ${older.url} ;;\n"pr diff 8 --repo owner/repo --color never") cat ${bin}/pr8.diff ;;\n"pr view 8 --repo owner/repo --json body") echo '{"body":"Created from a child."}' ;;\n*) exit 1 ;;\nesac\n`,
+        `#!/bin/sh\necho "$*" >> ${calls}\ncase "$*" in\n"pr list --repo Owner/Repo --head feature --state all --limit 5 --json number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,headRepository,headRepositoryOwner") printf '%s\\n' '${JSON.stringify([pr])}' ;;\n"pr create --title Record created pull requests") echo Creating; echo ${created.url} ;;\n"pr view 8 ${view}") printf '%s\\n' '${JSON.stringify(created)}' ;;\n"pr view 9 ${view}") printf '%s\\n' '${JSON.stringify(older)}' ;;\n"pr view 9 --json url -q .url") echo ${older.url} ;;\n"pr diff 8 --repo owner/repo --color never") cat ${bin}/pr8.diff ;;\n"pr view 8 --repo owner/repo --json body") echo '{"body":"Created from a child."}' ;;\n*) exit 1 ;;\nesac\n`,
         { mode: 0o755 },
       );
       process.env.PATH = `${bin}:${process.env.PATH}`;

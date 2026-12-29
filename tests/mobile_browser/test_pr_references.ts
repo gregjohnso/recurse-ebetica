@@ -176,7 +176,7 @@ export const tests: BrowserTest[] = [
     });
     expect(calls).toHaveLength(1);
     const view =
-      "--repo owner/repo --json number,title,url,state,baseRefName,statusCheckRollup,createdAt";
+      "--repo owner/repo --json number,title,url,state,baseRefName,baseRefOid,statusCheckRollup,createdAt";
     expect(createdCalls).toEqual([
       "pr create --title Older",
       "pr create --title Record created pull requests",

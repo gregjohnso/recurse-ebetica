@@ -666,4 +666,92 @@ async function test_changes_without_git(browser: Browser, base: string) {
   }
 }
 tests.push(test_changes_without_git);
+
+async function test_changes_refresh_and_base_warning(
+  browser: Browser,
+  base: string,
+) {
+  const { cid } = await postFixture(base, "seed-changes-base");
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 844 },
+  });
+  const page = await context.newPage();
+  let refreshedDiff = false;
+  let refreshedPrs = false;
+  await page.route(`**/api/conversations/${cid}/prs*`, async (route) => {
+    if (new URL(route.request().url()).searchParams.get("refresh") === "1")
+      refreshedPrs = true;
+    return route.fulfill({ json: { prs: [] } });
+  });
+  await page.route(`**/api/conversations/${cid}/diff*`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith("/diff/files")) return route.continue();
+    if (url.searchParams.get("refresh") === "1") refreshedDiff = true;
+    return route.fulfill({
+      json: {
+        available: true,
+        reason: null,
+        base: refreshedDiff ? "origin/parent" : "parent",
+        baseSha: refreshedDiff ? "2".repeat(40) : "1".repeat(40),
+        baseSource: "pr:22480",
+        baseWarning: refreshedDiff
+          ? null
+          : 'PR #22480 base branch "parent" is stale locally — click Refresh to fetch the latest base from GitHub.',
+        defaultBase: "origin/parent",
+        headSha: "3".repeat(40),
+        branch: "child",
+        cwd: "/tmp/wt",
+        cwdSource: "stored",
+        stat: "1 file changed",
+        diff: "",
+        truncated: false,
+        files: refreshedDiff
+          ? [
+              {
+                path: "child.txt",
+                additions: 5,
+                deletions: 1,
+                status: "modified",
+              },
+            ]
+          : [
+              {
+                path: "parent.txt",
+                additions: 100,
+                deletions: 0,
+                status: "modified",
+              },
+              {
+                path: "child.txt",
+                additions: 5,
+                deletions: 1,
+                status: "modified",
+              },
+            ],
+        moreFiles: 0,
+        untracked: [],
+        untrackedTruncated: false,
+        currentPr: null,
+        version: refreshedDiff ? "v2" : "v1",
+      },
+    });
+  });
+
+  const pane = await openChanges(page, base, cid);
+  await browserExpect(
+    pane.locator(".diff-trunc", { hasText: 'base branch "parent" is stale' }),
+  ).toBeVisible();
+  expect(await pane.locator(".diff-file").count()).toBe(2);
+
+  refreshedPrs = false;
+  await pane.getByRole("button", { name: "Refresh changes" }).click();
+  await browserExpect(
+    pane.locator(".diff-trunc", { hasText: 'base branch "parent" is stale' }),
+  ).toHaveCount(0);
+  expect(refreshedDiff).toBe(true);
+  expect(refreshedPrs).toBe(true);
+  expect(await pane.locator(".diff-file").count()).toBe(1);
+  await context.close();
+}
+tests.push(test_changes_refresh_and_base_warning);
 if (import.meta.main) await runBrowserTests([["pr-diff", tests]]);

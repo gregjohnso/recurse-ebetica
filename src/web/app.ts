@@ -694,12 +694,19 @@ export async function buildApp(options: AppOptions): Promise<App> {
     git: {
       resolveDiffCwd: (stored, persisted, signal) =>
         instance.workdirGit.resolveDiffCwd(stored, persisted, signal),
-      worktreeDiff: (cwd, base, source, signal, untracked) =>
-        instance.workdirGit.worktreeDiff(cwd, base, source, signal, untracked),
+      worktreeDiff: (cwd, base, source, signal, untracked, refresh) =>
+        instance.workdirGit.worktreeDiff(
+          cwd,
+          base,
+          source,
+          signal,
+          untracked,
+          refresh,
+        ),
       diffFile: (cwd, path, base, contents, snapshot) =>
         instance.workdirGit.diffFile(cwd, path, base, contents, snapshot),
-      pullRequestDiff: (url, path, queue) =>
-        instance.pullRequests.pullRequestDiff(url, path, queue),
+      pullRequestDiff: (url, path, queue, refresh) =>
+        instance.pullRequests.pullRequestDiff(url, path, queue, refresh),
       diffCandidates: (cwd, signal) =>
         instance.workdirGit.diffCandidates(cwd, signal),
     },

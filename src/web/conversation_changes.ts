@@ -14,6 +14,7 @@ import {
   unavailableDiff,
 } from "../workdir_git";
 import { dictBody, queryStr } from "./conversation_request";
+import { isOperator } from "./request_auth";
 import { HttpError, jsonResponse, type Router } from "./router";
 
 type Rec = Record<string, unknown>;
@@ -44,6 +45,7 @@ export interface ConversationChangesRoutesDeps {
       source: string,
       signal?: AbortSignal,
       includeUntracked?: boolean,
+      refresh?: boolean,
     ): Promise<unknown>;
     diffFile(
       cwd: string,
@@ -56,6 +58,7 @@ export interface ConversationChangesRoutesDeps {
       url: string,
       path: string | null,
       queue: string,
+      refresh?: boolean,
     ): Promise<unknown>;
     diffCandidates(cwd: string, signal?: AbortSignal): Promise<unknown>;
   };
@@ -110,12 +113,13 @@ export function registerConversationChangesRoutes(
     "/api/conversations/{cid}/diff",
     async (ex) => {
       const conv = loadOr404(ex.params.cid!);
+      const refresh = queryStr(ex, "refresh") === "1" && isOperator(ex);
       const pr = queryStr(ex, "pr");
       if (pr !== null) {
         if (!prIdentity(pr))
           throw new HttpError(422, "invalid pull request URL");
         return jsonResponse(
-          await deps.git.pullRequestDiff(pr, null, ex.params.cid!),
+          await deps.git.pullRequestDiff(pr, null, ex.params.cid!, refresh),
         );
       }
       const base = queryStr(ex, "base");
@@ -136,6 +140,7 @@ export function registerConversationChangesRoutes(
               source,
               signal,
               queryStr(ex, "untracked") !== "0",
+              refresh,
             ),
             signal,
           ),
@@ -152,6 +157,7 @@ export function registerConversationChangesRoutes(
         base: { type: "str" },
         pr: { type: "str" },
         untracked: { type: "str" },
+        refresh: { type: "str" },
       },
       longRunning: true,
     },
