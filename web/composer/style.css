@@ -149,21 +149,26 @@
   #skill-menu.composer-popup,
   #agent-finder.composer-popup,
   #file-menu.composer-popup {
+    --mobile-popup-room: max(
+      120px,
+      calc(
+        var(--mobile-viewport-height, var(--visible-height)) -
+          max(
+            var(--mobile-topbar-visible, var(--mobile-shell-height)),
+            env(safe-area-inset-top, 0px)
+          ) -
+          var(--mobile-composer-height, 64px) - var(--space-4)
+      )
+    );
     position: absolute;
     left: 0;
     right: 0;
     top: auto;
     bottom: calc(100% + 7px);
-    max-height: var(
-      --mobile-composer-popup-max-height,
-      calc(var(--visible-height) - var(--mobile-shell-height) - 96px)
-    );
+    max-height: var(--mobile-popup-room);
   }
   #agent-finder.composer-popup.on {
-    height: var(
-      --mobile-composer-popup-max-height,
-      calc(var(--visible-height) - var(--mobile-shell-height) - 96px)
-    );
+    height: var(--mobile-popup-room);
   }
 }
 #skill-menu,

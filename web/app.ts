@@ -260,7 +260,9 @@ const composerShellEl = $("#composer-shell");
 function syncMobilePopupHeight(): void {
   const root = document.documentElement.style;
   if (!window.matchMedia("(max-width: 700px)").matches || !composerShellEl) {
-    root.removeProperty("--mobile-composer-popup-max-height");
+    root.removeProperty("--mobile-viewport-height");
+    root.removeProperty("--mobile-topbar-visible");
+    root.removeProperty("--mobile-composer-height");
     return;
   }
   const viewport = window.visualViewport;
@@ -268,21 +270,17 @@ function syncMobilePopupHeight(): void {
   const visibleTop = layoutOnly ? 0 : viewport.offsetTop;
   const viewportHeight = layoutOnly ? window.innerHeight : viewport.height;
   const topbarBottom = topbarEl ? topbarEl.getBoundingClientRect().bottom : 0;
-  const composerRect = composerShellEl.getBoundingClientRect();
-  if (composerRect.top <= 0) return;
   const composerWrapHeight =
     composerShellEl.parentElement?.getBoundingClientRect().height ||
-    composerRect.height;
-  const ceiling = topbarBottom > visibleTop ? topbarBottom : visibleTop;
-  const topbarVisibleHeight = Math.max(0, topbarBottom - visibleTop);
-  const gap = 14;
-  const byLayout = composerRect.top - ceiling - gap;
-  const byViewport =
-    viewportHeight - composerWrapHeight - topbarVisibleHeight - gap;
-  const room = Math.max(120, Math.floor(Math.min(byLayout, byViewport)));
-  const value = `${room}px`;
-  if (root.getPropertyValue("--mobile-composer-popup-max-height") !== value)
-    root.setProperty("--mobile-composer-popup-max-height", value);
+    composerShellEl.getBoundingClientRect().height;
+  if (composerWrapHeight <= 0) return;
+  const topbarVisible = Math.max(0, Math.ceil(topbarBottom - visibleTop));
+  const set = (name: string, value: string) => {
+    if (root.getPropertyValue(name) !== value) root.setProperty(name, value);
+  };
+  set("--mobile-viewport-height", `${Math.floor(viewportHeight)}px`);
+  set("--mobile-topbar-visible", `${topbarVisible}px`);
+  set("--mobile-composer-height", `${Math.ceil(composerWrapHeight)}px`);
 }
 function syncMobileShellHeight(): void {
   if (!topbarEl || !window.matchMedia("(max-width: 700px)").matches) {
