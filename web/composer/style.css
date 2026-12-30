@@ -144,18 +144,26 @@
   left: -1px;
   right: -1px;
   bottom: calc(100% + 7px);
-  @media (max-width: 700px) {
-    &:where(:is(#skill-menu, #agent-finder, #file-menu)) {
-      position: absolute;
-      left: 0;
-      right: 0;
-      top: auto;
-      bottom: calc(100% + 7px);
-      max-height: var(
-        --mobile-composer-popup-max-height,
-        calc(var(--visible-height) - var(--mobile-shell-height) - 96px)
-      );
-    }
+}
+@media (max-width: 700px) {
+  #skill-menu.composer-popup,
+  #agent-finder.composer-popup,
+  #file-menu.composer-popup {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: auto;
+    bottom: calc(100% + 7px);
+    max-height: var(
+      --mobile-composer-popup-max-height,
+      calc(var(--visible-height) - var(--mobile-shell-height) - 96px)
+    );
+  }
+  #agent-finder.composer-popup.on {
+    height: var(
+      --mobile-composer-popup-max-height,
+      calc(var(--visible-height) - var(--mobile-shell-height) - 96px)
+    );
   }
 }
 #skill-menu,

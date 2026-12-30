@@ -264,13 +264,22 @@ function syncMobilePopupHeight(): void {
     return;
   }
   const viewport = window.visualViewport;
-  const visibleTop =
-    viewport && Math.abs(viewport.scale - 1) < 0.01 ? viewport.offsetTop : 0;
+  const layoutOnly = !viewport || Math.abs(viewport.scale - 1) >= 0.01;
+  const visibleTop = layoutOnly ? 0 : viewport.offsetTop;
+  const viewportHeight = layoutOnly ? window.innerHeight : viewport.height;
   const topbarBottom = topbarEl ? topbarEl.getBoundingClientRect().bottom : 0;
-  const ceiling = Math.max(visibleTop, topbarBottom);
-  const composerTop = composerShellEl.getBoundingClientRect().top;
-  if (composerTop <= 0) return;
-  const room = Math.max(120, Math.floor(composerTop - ceiling - 14));
+  const composerRect = composerShellEl.getBoundingClientRect();
+  if (composerRect.top <= 0) return;
+  const composerWrapHeight =
+    composerShellEl.parentElement?.getBoundingClientRect().height ||
+    composerRect.height;
+  const ceiling = topbarBottom > visibleTop ? topbarBottom : visibleTop;
+  const topbarVisibleHeight = Math.max(0, topbarBottom - visibleTop);
+  const gap = 14;
+  const byLayout = composerRect.top - ceiling - gap;
+  const byViewport =
+    viewportHeight - composerWrapHeight - topbarVisibleHeight - gap;
+  const room = Math.max(120, Math.floor(Math.min(byLayout, byViewport)));
   const value = `${room}px`;
   if (root.getPropertyValue("--mobile-composer-popup-max-height") !== value)
     root.setProperty("--mobile-composer-popup-max-height", value);
@@ -313,10 +322,15 @@ function syncVisibleHeight(): void {
   if (bottom >= window.innerHeight - 1) root.removeProperty("--visible-height");
   else root.setProperty("--visible-height", `${bottom}px`);
   syncMobilePopupHeight();
+  requestAnimationFrame(syncMobilePopupHeight);
 }
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
 window.addEventListener("resize", syncMobileShellHeight);
+inputEl.addEventListener("focus", () => {
+  syncVisibleHeight();
+  window.setTimeout(syncVisibleHeight, 250);
+});
 syncVisibleHeight();
 
 // Guest (read-only public) mode UI controls:
