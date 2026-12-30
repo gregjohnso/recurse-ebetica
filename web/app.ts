@@ -256,9 +256,29 @@ document.addEventListener("load", threadImageLoaded, true);
 
 // Wrapped-shell bounds keep mobile overlays below safe-area/keyboard changes.
 const topbarEl = $("#topbar");
+const composerShellEl = $("#composer-shell");
+function syncMobilePopupHeight(): void {
+  const root = document.documentElement.style;
+  if (!window.matchMedia("(max-width: 700px)").matches || !composerShellEl) {
+    root.removeProperty("--mobile-composer-popup-max-height");
+    return;
+  }
+  const viewport = window.visualViewport;
+  const visibleTop =
+    viewport && Math.abs(viewport.scale - 1) < 0.01 ? viewport.offsetTop : 0;
+  const topbarBottom = topbarEl ? topbarEl.getBoundingClientRect().bottom : 0;
+  const ceiling = Math.max(visibleTop, topbarBottom);
+  const composerTop = composerShellEl.getBoundingClientRect().top;
+  if (composerTop <= 0) return;
+  const room = Math.max(120, Math.floor(composerTop - ceiling - 14));
+  const value = `${room}px`;
+  if (root.getPropertyValue("--mobile-composer-popup-max-height") !== value)
+    root.setProperty("--mobile-composer-popup-max-height", value);
+}
 function syncMobileShellHeight(): void {
   if (!topbarEl || !window.matchMedia("(max-width: 700px)").matches) {
     document.documentElement.style.removeProperty("--mobile-shell-height");
+    syncMobilePopupHeight();
     return;
   }
   const value = `${Math.ceil(topbarEl.getBoundingClientRect().height)}px`;
@@ -267,11 +287,14 @@ function syncMobileShellHeight(): void {
     value
   )
     document.documentElement.style.setProperty("--mobile-shell-height", value);
+  syncMobilePopupHeight();
 }
-if (topbarEl) {
+if (topbarEl || composerShellEl) {
   const resizeObserver = new ResizeObserver(syncMobileShellHeight);
   // Invariant: Safe-area insets change only padding; watch the border box.
-  resizeObserver.observe(topbarEl, { box: "border-box" });
+  if (topbarEl) resizeObserver.observe(topbarEl, { box: "border-box" });
+  if (composerShellEl)
+    resizeObserver.observe(composerShellEl, { box: "border-box" });
   syncMobileShellHeight();
 }
 
@@ -289,9 +312,11 @@ function syncVisibleHeight(): void {
       : Infinity;
   if (bottom >= window.innerHeight - 1) root.removeProperty("--visible-height");
   else root.setProperty("--visible-height", `${bottom}px`);
+  syncMobilePopupHeight();
 }
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
+window.addEventListener("resize", syncMobileShellHeight);
 syncVisibleHeight();
 
 // Guest (read-only public) mode UI controls:

@@ -145,13 +145,16 @@
   right: -1px;
   bottom: calc(100% + 7px);
   @media (max-width: 700px) {
-    &:where(:is(#skill-menu, #agent-finder)) {
-      position: fixed;
-      top: var(--mobile-shell-height);
-      bottom: auto;
-      left: var(--space-5);
-      right: var(--space-5);
-      max-height: calc(100dvh - var(--mobile-shell-height) - 14px);
+    &:where(:is(#skill-menu, #agent-finder, #file-menu)) {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: auto;
+      bottom: calc(100% + 7px);
+      max-height: var(
+        --mobile-composer-popup-max-height,
+        calc(var(--visible-height) - var(--mobile-shell-height) - 96px)
+      );
     }
   }
 }
