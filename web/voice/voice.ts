@@ -27,6 +27,7 @@ const AMBIENT_START_DELAY_MS = 450;
 const USER_SPEECH_AMBIENT_SUPPRESS_MS = 700;
 const VOICE_THINKING_HINT_DELAY_MS = 700;
 const CONFIRM_TIMEOUT_MS = 30_000;
+const ERROR_DISMISS_MS = 5_000;
 const BUILDING_ACTIVITY_RE =
   /\b(?:command|build|running|editing|writing|patching)\b/i;
 
@@ -43,6 +44,7 @@ export function installVoiceComms(): void {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let ambientDelayTimer: ReturnType<typeof setTimeout> | null = null;
   let thinkingHintTimer: ReturnType<typeof setTimeout> | null = null;
+  let errorDismissTimer: ReturnType<typeof setTimeout> | null = null;
   let ambientActive = false;
   let pendingAmbientMode: "thinking" | "building" = "thinking";
   let backgroundWorkActive = false;
@@ -242,11 +244,25 @@ export function installVoiceComms(): void {
     }, waitMs);
   };
 
+  const clearErrorDismiss = () => {
+    if (errorDismissTimer) {
+      clearTimeout(errorDismissTimer);
+      errorDismissTimer = null;
+    }
+  };
+
   const setPhase = (next: VoicePhase, label?: string) => {
+    clearErrorDismiss();
     phase = next;
     if (next !== "listening") clearThinkingHint();
     if (next !== "tool") fadeOutAmbient();
     bar.setPhase(next, label);
+    if (next === "error") {
+      errorDismissTimer = setTimeout(() => {
+        errorDismissTimer = null;
+        if (phase === "error") setPhase("idle");
+      }, ERROR_DISMISS_MS);
+    }
   };
 
   const teardown = (keepError = false) => {

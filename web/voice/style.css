@@ -46,6 +46,9 @@
   .status-bar-head {
   padding-inline-end: 84px;
 }
+#composer-card:has(#voice-bar[data-state="error"]:not([hidden])) > #status-bar {
+  visibility: hidden;
+}
 .voice-dot {
   flex: none;
   width: 7px;
