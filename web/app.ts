@@ -390,6 +390,47 @@ inputEl.addEventListener("focus", settleVisibleHeight);
 inputEl.addEventListener("blur", settleVisibleHeight);
 syncVisibleHeight();
 
+if (new URLSearchParams(location.search).has("vpdebug")) {
+  const probe = (unit: string) => {
+    const d = document.createElement("div");
+    d.style.cssText = `position:fixed;left:-9999px;top:0;width:1px;height:100${unit};pointer-events:none;`;
+    document.body.append(d);
+    return d;
+  };
+  const pDvh = probe("dvh");
+  const pLvh = probe("lvh");
+  const pSvh = probe("svh");
+  const hud = document.createElement("pre");
+  hud.style.cssText =
+    "position:fixed;top:62px;left:8px;right:8px;z-index:99999;margin:0;padding:6px 8px;" +
+    "background:rgba(0,0,0,0.88);color:#7dd3fc;font:11px/1.35 monospace;border:1px solid #38bdf8;" +
+    "border-radius:6px;pointer-events:none;white-space:pre-wrap;word-break:break-word;";
+  document.body.append(hud);
+  const updateHud = () => {
+    const vv = window.visualViewport;
+    const m = $("#main")?.getBoundingClientRect();
+    const cw = $("#composer-wrap")?.getBoundingClientRect();
+    const b = document.body.getBoundingClientRect();
+    const h = document.documentElement.getBoundingClientRect();
+    const vh = getComputedStyle(document.documentElement)
+      .getPropertyValue("--visible-height")
+      .trim();
+    const r = (n: number | undefined) =>
+      n === undefined ? "-" : Math.round(n);
+    hud.textContent =
+      `ih=${r(window.innerHeight)} ch=${r(document.documentElement.clientHeight)} sy=${r(window.scrollY)} kb=${document.documentElement.classList.contains("mobile-keyboard-open") ? 1 : 0}\n` +
+      `vv: h=${r(vv?.height)} off=${r(vv?.offsetTop)} pg=${r(vv?.pageTop)} sc=${vv ? vv.scale.toFixed(2) : "-"}\n` +
+      `dvh=${r(pDvh.getBoundingClientRect().height)} lvh=${r(pLvh.getBoundingClientRect().height)} svh=${r(pSvh.getBoundingClientRect().height)} --vh=${vh}\n` +
+      `html=${r(h.top)}..${r(h.bottom)}(${r(h.height)}) body=${r(b.top)}..${r(b.bottom)}(${r(b.height)})\n` +
+      `main=${r(m?.top)}..${r(m?.bottom)}(${r(m?.height)}) compB=${r(cw?.bottom)}`;
+  };
+  updateHud();
+  window.setInterval(updateHud, 250);
+  window.visualViewport?.addEventListener("resize", updateHud);
+  window.visualViewport?.addEventListener("scroll", updateHud);
+  window.addEventListener("scroll", updateHud, { passive: true });
+}
+
 // Guest (read-only public) mode UI controls:
 // - Upper-left Recurse brand navigates to /login when not signed in.
 // - Interactive controls (menu/settings, + new agent, main composer, voice,
