@@ -319,7 +319,12 @@ if (topbarEl || composerShellEl) {
 
 // Invariant: Android Chrome can cover the bottom of 100dvh (keyboard open,
 // URL bar shown) while the visual viewport reports what is visible, so phone
-// shells end at the visual viewport's bottom. Pinch zoom keeps the layout.
+// shells end at the visual viewport's bottom. iOS Safari's native 100dvh already
+// aligns flush above the floating URL pill/keyboard, whereas shrinking body to
+// visualViewport.height double-subtracts the ~100pt iOS 26 Liquid Glass bar.
+const isIOSPhone =
+  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 let lastVisibleHeight = "";
 let visibleHeightScrollFrame = 0;
 let popupHeightFrame = 0;
@@ -341,12 +346,10 @@ function syncVisibleHeight(): void {
     "mobile-keyboard-open",
     keyboardOpen,
   );
-  // Invariant: pageTop === window.scrollY + offsetTop, so pageTop + height is
-  // always the visual viewport's bottom edge in document coordinates whether
-  // iOS Safari scrolled window.scrollY, visualViewport.offsetTop, or both.
-  const bottom = unzoomedMobile
-    ? Math.ceil(viewport.pageTop + viewport.height)
-    : Infinity;
+  const bottom =
+    unzoomedMobile && !isIOSPhone
+      ? Math.ceil(viewport.pageTop + viewport.height)
+      : Infinity;
   const next = bottom >= window.innerHeight - 1 ? "" : `${bottom}px`;
   if (next !== lastVisibleHeight) {
     lastVisibleHeight = next;
