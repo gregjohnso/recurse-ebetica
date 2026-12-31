@@ -318,26 +318,90 @@ if (topbarEl || composerShellEl) {
 }
 
 // Invariant: Android Chrome can cover the bottom of 100dvh (keyboard open,
-// URL bar shown) while the visual viewport reports what is visible, so phone
-// shells end at the visual viewport's bottom. Pinch zoom keeps the layout.
+// URL bar shown) while the visual viewport reports what is visible, and iOS
+// Safari can shift the visual viewport by ~#topbar height when focusing a
+// bottom input. Pinning #main to (visualViewport.offsetTop, visualViewport.height)
+// while the keyboard is open keeps #topbar visible below the notch, the
+// composer flush above the Safari URL pill/keyboard, and blocks outer-page
+// scroll drift. Pinch zoom keeps the layout.
+let lastVisibleHeight = "";
+let lastVisibleTop = "";
 function syncVisibleHeight(): void {
   const viewport = window.visualViewport;
   const root = document.documentElement.style;
-  const bottom =
-    viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches
-      ? viewport.offsetTop + viewport.height
-      : Infinity;
-  if (bottom >= window.innerHeight - 1) root.removeProperty("--visible-height");
-  else root.setProperty("--visible-height", `${bottom}px`);
+  const unzoomedMobile =
+    !!viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches;
+  const keyboardOpen =
+    unzoomedMobile && viewport.height < window.innerHeight - 100;
+  document.documentElement.classList.toggle(
+    "mobile-keyboard-open",
+    keyboardOpen,
+  );
+  const nextHeight = keyboardOpen
+    ? `${Math.floor(viewport.height)}px`
+    : unzoomedMobile &&
+        viewport.offsetTop + viewport.height < window.innerHeight - 1
+      ? `${Math.floor(viewport.offsetTop + viewport.height)}px`
+      : "";
+  const nextTop = keyboardOpen
+    ? `${Math.max(0, Math.round(viewport.offsetTop))}px`
+    : "";
+  if (nextHeight !== lastVisibleHeight) {
+    lastVisibleHeight = nextHeight;
+    if (!nextHeight) root.removeProperty("--visible-height");
+    else root.setProperty("--visible-height", nextHeight);
+  }
+  if (nextTop !== lastVisibleTop) {
+    lastVisibleTop = nextTop;
+    if (!nextTop) root.removeProperty("--visible-top");
+    else root.setProperty("--visible-top", nextTop);
+  }
+  if (keyboardOpen && (window.scrollY > 0 || viewport.offsetTop > 0)) {
+    requestAnimationFrame(() => {
+      if (window.scrollY > 0) window.scrollTo(0, 0);
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const clampedTop = `${Math.max(0, Math.round(vv.offsetTop))}px`;
+      if (clampedTop !== lastVisibleTop) {
+        lastVisibleTop = clampedTop;
+        root.setProperty("--visible-top", clampedTop);
+      }
+    });
+  }
   if (hasOpenComposerPopup()) syncMobilePopupHeight();
 }
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
+window.addEventListener("scroll", syncVisibleHeight, { passive: true });
 window.addEventListener("resize", syncMobileShellHeight);
 window.addEventListener("recurse:composer-popup-open", () => {
   syncMobilePopupHeight();
   requestAnimationFrame(syncMobilePopupHeight);
 });
+const settleKeyboardViewport = () => {
+  syncVisibleHeight();
+  window.setTimeout(syncVisibleHeight, 80);
+  window.setTimeout(syncVisibleHeight, 220);
+  window.setTimeout(syncVisibleHeight, 450);
+};
+inputEl.addEventListener("focus", settleKeyboardViewport);
+inputEl.addEventListener("blur", settleKeyboardViewport);
+// Prevent dragging non-scrollable chat chrome (header/controls/composer) from
+// panning iOS Safari's outer visual viewport when the soft keyboard is open.
+for (const chrome of [topbarEl, $("#conv-controls"), $("#composer-wrap")]) {
+  chrome?.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!phoneMedia.matches) return;
+      const target = event.target as HTMLElement | null;
+      if (target === inputEl && inputEl.scrollHeight > inputEl.clientHeight + 1)
+        return;
+      if (target?.closest("#agent-menu, #skill-menu, #file-menu")) return;
+      if (event.cancelable) event.preventDefault();
+    },
+    { passive: false },
+  );
+}
 syncVisibleHeight();
 
 // Guest (read-only public) mode UI controls:

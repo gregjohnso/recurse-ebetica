@@ -1301,6 +1301,9 @@
   html:not([data-embed]) #composer-wrap {
     padding: 0 var(--space-3) max(var(--space-2), env(safe-area-inset-bottom));
   }
+  html.mobile-keyboard-open:not([data-embed]) #composer-wrap {
+    padding-bottom: var(--space-2);
+  }
   /* phone-controls.ts moves the controls under the title bar, over the
      thread; they slide up behind it while the reader scrolls down. */
   #main {
