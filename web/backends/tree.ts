@@ -219,13 +219,19 @@ class BackendTree {
             wire = prior.nodes;
           } else wire = applyDelta(prior, data);
         } else throw new Error("Invalid home tree response");
+        const changed =
+          etag && prior?.etag
+            ? etag !== prior.etag
+            : JSON.stringify(wire) !== JSON.stringify(prior?.nodes);
+        const cloneNeeded =
+          changed ||
+          this.status !== "connected" ||
+          this.pendingCreations.size > 0;
         read = {
           // Invariant: UI edits must not mutate the retained wire base.
-          nodes: structuredClone(wire),
-          changed:
-            etag && prior?.etag
-              ? etag !== prior.etag
-              : JSON.stringify(wire) !== JSON.stringify(prior?.nodes),
+          // Unchanged connected polls short-circuit in commitTree without mutation.
+          nodes: cloneNeeded ? structuredClone(wire) : wire,
+          changed,
           sentAt,
         };
         this.homeSnapshot = { etag, nodes: wire };

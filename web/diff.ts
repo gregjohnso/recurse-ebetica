@@ -26,6 +26,7 @@ import {
 } from "./panes.js";
 import { renderPowerbarControls } from "./panes/powerbar.js";
 
+import { phoneListEntry } from "./phone-nav.js";
 import { state } from "./state.js";
 import { confirmDiscard, registerCommentSource } from "./comments.js";
 import type { PaneContext } from "./types.js";
@@ -347,10 +348,12 @@ function available(ctx: PaneContext): boolean | undefined {
   const id = ctx.agentId;
   // Invariant: Selecting an agent buys one fresh snapshot, even when this
   // browser viewed it before. Repeated syncs for the same agent stay
-  // cache-only.
+  // cache-only. Skip background probes while the phone agent list hides chat.
   const selected = id !== lastAvailableId;
-  lastAvailableId = id;
-  scheduleFetch(id, selected);
+  if (!phoneListEntry()) {
+    lastAvailableId = id;
+    scheduleFetch(id, selected);
+  }
   const e = cache.get(id);
   return e?.available || (e?.invalidated || e?.inflight ? undefined : false);
 }
@@ -360,7 +363,19 @@ window.addEventListener(UI_REFRESH_EVENT, (event: Event) => {
   if (typeof id !== "string" || !id) return;
   const e = cache.get(id);
   if (e) e.invalidated = true;
-  if (state.selectedId === id) scheduleFetch(id, true);
+  // Only re-walk git diff immediately when Changes is visibly open or has
+  // never been discovered yet; otherwise defer until Changes or More opens.
+  if (
+    state.selectedId === id &&
+    ((paneEl?.isConnected && shownId === id) || !e?.summary)
+  )
+    scheduleFetch(id, true);
+});
+window.addEventListener("recurse:pane-menu-open", () => {
+  const id = state.selectedId;
+  if (!id || id === "__draft__") return;
+  const e = cache.get(id);
+  if (!e || e.invalidated) scheduleFetch(id, false);
 });
 
 function prQuery(id: string, separator: string): string {

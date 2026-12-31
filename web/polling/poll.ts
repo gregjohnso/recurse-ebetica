@@ -281,13 +281,21 @@ function commitTree(label: string, read: TreeRead | null): boolean {
     }
     return false;
   }
-  // Invariant: An unchanged remote snapshot has nothing to fold in, unless
-  // it is counting the selected conversation's absence (one-snapshot grace)
-  // or a row shows other safety fields (a safety reply cleared or kept them).
+  // Invariant: An unchanged snapshot has nothing to fold in, unless it is
+  // counting the selected conversation's absence, awaiting boot restore or
+  // pending deletes, or a row shows other safety fields.
   if (
-    label &&
     !read.changed &&
-    labelOf(state.selectedId) !== label &&
+    (label
+      ? labelOf(state.selectedId) !== label
+      : homeTreeKnown &&
+        !missingSelection &&
+        !bootRestorePending() &&
+        !hasPendingDeleteSelection(state.selectedId) &&
+        (!state.selectedId ||
+          state.selectedId === DRAFT ||
+          !!state.nodes[state.selectedId]) &&
+        treeHashes.has("")) &&
     !safetyDiffers(state.nodes, read.nodes)
   )
     return true;
@@ -318,8 +326,9 @@ function commitTree(label: string, read: TreeRead | null): boolean {
       ),
       ...Object.fromEntries(
         arr.map((n): [string, typeof n] => {
-          keepRepliedSafety(n.id, read.sentAt, state.nodes[n.id], n);
-          return [n.id, n];
+          const copy = { ...n };
+          keepRepliedSafety(copy.id, read.sentAt, state.nodes[copy.id], copy);
+          return [copy.id, copy];
         }),
       ),
     };

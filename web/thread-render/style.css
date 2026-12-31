@@ -741,32 +741,25 @@
 }
 .turn-thinking-toggle.live-thinking-step .turn-thinking-line,
 .turn-thinking-toggle.live-thinking-step .thinking-elapsed {
-  background: linear-gradient(
-    105deg,
-    var(--muted) 35%,
-    var(--text) 50%,
-    var(--muted) 65%
-  );
-  background-size: 240% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: thinking-shimmer 2.4s linear infinite;
+  color: var(--muted);
+  animation: thinking-shimmer 2.2s ease-in-out infinite;
+  will-change: opacity;
 }
 @keyframes thinking-shimmer {
-  from {
-    background-position: 140% 0;
+  0%,
+  100% {
+    opacity: 0.55;
   }
-  to {
-    background-position: -40% 0;
+  50% {
+    opacity: 1;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .turn-thinking-toggle.live-thinking-step .turn-thinking-line,
   .turn-thinking-toggle.live-thinking-step .thinking-elapsed {
     animation: none;
+    opacity: 1;
     color: var(--muted);
-    background: none;
   }
 }
 .turn-thinking-body > :first-child {

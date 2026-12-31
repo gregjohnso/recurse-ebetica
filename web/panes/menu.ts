@@ -106,6 +106,7 @@ export function createPaneMenu({
     menuEl.scrollTop = 0;
     backdropEl.classList.add("on");
     fabEl.setAttribute("aria-expanded", "true");
+    window.dispatchEvent(new Event("recurse:pane-menu-open"));
     if (focusFirst)
       requestAnimationFrame(() => visibleFocusable(menuEl)[0]?.focus());
   }

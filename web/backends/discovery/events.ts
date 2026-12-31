@@ -26,6 +26,7 @@ export function startTreeEvents(apply: (label: string) => ApplyTree): void {
       return;
     }
     let initial = !catchUp;
+    let catchUpEvent = catchUp;
     catchUp = false;
     const query = new URLSearchParams();
     for (const label of labels) if (label) query.append("backend", label);
@@ -39,6 +40,8 @@ export function startTreeEvents(apply: (label: string) => ApplyTree): void {
             initial = false;
             return;
           }
+          const isCatchUp = catchUpEvent;
+          catchUpEvent = false;
           const labels: unknown = JSON.parse(data);
           if (!Array.isArray(labels)) return;
           const remote: string[] = [];
@@ -47,7 +50,13 @@ export function startTreeEvents(apply: (label: string) => ApplyTree): void {
             const backend = findBackend(label);
             if (!backend) continue;
             if (label) remote.push(label);
-            else void treeOf(backend).refreshChanged(apply(label));
+            else {
+              const tree = treeOf(backend);
+              // On visibility wake, wake() already started a forced /api/tree read;
+              // do not abort and duplicate it for the SSE reconnect catch-up event.
+              if (isCatchUp && tree.reading) continue;
+              void tree.refreshChanged(apply(label));
+            }
           }
           if (remote.length)
             refreshChangedRemoteTrees(remote, (label, read) =>

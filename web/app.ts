@@ -333,10 +333,25 @@ function schedulePopupHeightSync(): void {
 function syncVisibleHeight(): void {
   const viewport = window.visualViewport;
   const root = document.documentElement.style;
-  const bottom =
-    viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches
-      ? viewport.offsetTop + viewport.height
-      : Infinity;
+  const unzoomedMobile =
+    !!viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches;
+  const keyboardOpen =
+    unzoomedMobile && viewport.height < window.innerHeight - 100;
+  document.documentElement.classList.toggle(
+    "mobile-keyboard-open",
+    keyboardOpen,
+  );
+  if (keyboardOpen && window.scrollY > 0) {
+    // Invariant: html/body shrinks to --visible-height; keeping document scroll
+    // at 0 prevents iOS Safari from pushing body above the visual viewport and
+    // exposing a blank gap between the composer and the keyboard.
+    window.scrollTo(0, 0);
+  }
+  const bottom = unzoomedMobile
+    ? window.scrollY > 0
+      ? viewport.height
+      : viewport.offsetTop + viewport.height
+    : Infinity;
   const next = bottom >= window.innerHeight - 1 ? "" : `${bottom}px`;
   if (next !== lastVisibleHeight) {
     lastVisibleHeight = next;
@@ -362,10 +377,13 @@ window.addEventListener("recurse:composer-popup-open", () => {
   syncMobilePopupHeight();
   schedulePopupHeightSync();
 });
-inputEl.addEventListener("focus", () => {
+const settleVisibleHeight = () => {
   syncVisibleHeight();
-  if (hasOpenComposerPopup()) window.setTimeout(syncVisibleHeight, 250);
-});
+  window.setTimeout(syncVisibleHeight, 250);
+  window.setTimeout(syncVisibleHeight, 450);
+};
+inputEl.addEventListener("focus", settleVisibleHeight);
+inputEl.addEventListener("blur", settleVisibleHeight);
 syncVisibleHeight();
 
 // Guest (read-only public) mode UI controls:

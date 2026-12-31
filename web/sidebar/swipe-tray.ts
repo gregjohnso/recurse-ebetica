@@ -82,6 +82,7 @@ export function makeSwipeTray(
   tray.inert = true;
   row.append(tray);
   row.dataset.swiping = "drag";
+  row.style.setProperty("--swipe-tray-width", `${width}px`);
   const moveTo = (distance: number) =>
     row.style.setProperty("--swipe-size", `${distance}px`);
   return {
@@ -113,6 +114,7 @@ export function makeSwipeTray(
       tray.remove();
       delete row.dataset.swiping;
       row.style.removeProperty("--swipe-size");
+      row.style.removeProperty("--swipe-tray-width");
       if (focused) row.focus({ preventScroll: true });
     },
   };

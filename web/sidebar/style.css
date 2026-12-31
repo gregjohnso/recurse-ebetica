@@ -229,14 +229,17 @@
 @media (max-width: 700px) and (pointer: coarse) {
   #agent-list .agent {
     --swipe-size: 0px;
+    --swipe-tray-width: 0px;
     transition: --swipe-size var(--motion-move)
       cubic-bezier(0.22, 0.85, 0.36, 1);
   }
   #agent-list .agent[data-swipe-direction="left"] > .row1 {
-    margin-right: var(--swipe-size);
+    transform: translateX(calc(-1 * var(--swipe-size)));
+    will-change: transform;
   }
   #agent-list .agent[data-swipe-direction="right"] > .row1 {
-    margin-left: var(--swipe-size);
+    transform: translateX(var(--swipe-size));
+    will-change: transform;
   }
   #agent-list .agent[data-swiping] {
     display: grid;
@@ -262,17 +265,20 @@
     position: relative;
     justify-self: start;
     box-sizing: border-box;
-    width: var(--swipe-size);
+    width: var(--swipe-tray-width);
     min-width: 0;
     overflow: clip;
     align-items: center;
     gap: var(--space-3);
     padding-inline: var(--space-2);
     background: var(--row-bg, var(--panel));
+    transform: translateX(calc(var(--swipe-size) - var(--swipe-tray-width)));
+    will-change: transform;
   }
   [data-swipe-direction="left"] > .swipe-tray {
     justify-self: end;
     flex-direction: row-reverse;
+    transform: translateX(calc(var(--swipe-tray-width) - var(--swipe-size)));
   }
   .swipe-tray .icon-btn {
     color: var(--text);
