@@ -341,16 +341,11 @@ function syncVisibleHeight(): void {
     "mobile-keyboard-open",
     keyboardOpen,
   );
-  if (keyboardOpen && window.scrollY > 0) {
-    // Invariant: html/body shrinks to --visible-height; keeping document scroll
-    // at 0 prevents iOS Safari from pushing body above the visual viewport and
-    // exposing a blank gap between the composer and the keyboard.
-    window.scrollTo(0, 0);
-  }
+  // Invariant: pageTop === window.scrollY + offsetTop, so pageTop + height is
+  // always the visual viewport's bottom edge in document coordinates whether
+  // iOS Safari scrolled window.scrollY, visualViewport.offsetTop, or both.
   const bottom = unzoomedMobile
-    ? window.scrollY > 0
-      ? viewport.height
-      : viewport.offsetTop + viewport.height
+    ? Math.ceil(viewport.pageTop + viewport.height)
     : Infinity;
   const next = bottom >= window.innerHeight - 1 ? "" : `${bottom}px`;
   if (next !== lastVisibleHeight) {
@@ -372,6 +367,7 @@ function onVisualViewportScroll(): void {
 }
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
 window.visualViewport?.addEventListener("scroll", onVisualViewportScroll);
+window.addEventListener("scroll", onVisualViewportScroll, { passive: true });
 window.addEventListener("resize", syncMobileShellHeight);
 window.addEventListener("recurse:composer-popup-open", () => {
   syncMobilePopupHeight();
@@ -379,8 +375,9 @@ window.addEventListener("recurse:composer-popup-open", () => {
 });
 const settleVisibleHeight = () => {
   syncVisibleHeight();
-  window.setTimeout(syncVisibleHeight, 250);
-  window.setTimeout(syncVisibleHeight, 450);
+  window.setTimeout(syncVisibleHeight, 120);
+  window.setTimeout(syncVisibleHeight, 320);
+  window.setTimeout(syncVisibleHeight, 600);
 };
 inputEl.addEventListener("focus", settleVisibleHeight);
 inputEl.addEventListener("blur", settleVisibleHeight);
