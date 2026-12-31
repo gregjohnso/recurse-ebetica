@@ -318,55 +318,79 @@ if (topbarEl || composerShellEl) {
 }
 
 // Invariant: Android Chrome can cover the bottom of 100dvh (keyboard open,
-// URL bar shown) while the visual viewport reports what is visible, and iOS
-// Safari can shift the visual viewport by ~#topbar height when focusing a
-// bottom input. Pinning #main to (visualViewport.offsetTop, visualViewport.height)
-// while the keyboard is open keeps #topbar visible below the notch, the
-// composer flush above the Safari URL pill/keyboard, and blocks outer-page
-// scroll drift. Pinch zoom keeps the layout.
+// URL bar shown) while the visual viewport reports what is visible, and iOS 26
+// Safari shrinks window.innerHeight via interactive-widget=resizes-content
+// while keeping a 100pt UIScrollView bottom inset for its floating URL/form
+// bar. Clamping root document scroll to 0, detecting the soft keyboard against
+// the unshrunk orientation peak (not just window.innerHeight - 100), pinning
+// #main to (visualViewport.offsetTop, visualViewport.height), and blocking
+// touchmove chaining out of #main prevent both the 100pt gap and outer scroll.
 let lastVisibleHeight = "";
-let lastVisibleTop = "";
+let lastMobileVvTop = "";
+let lastMobileVvHeight = "";
+let peakMobileHeight = 0;
+let lastOrientationPortrait: boolean | null = null;
 function syncVisibleHeight(): void {
   const viewport = window.visualViewport;
   const root = document.documentElement.style;
   const unzoomedMobile =
     !!viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches;
+  if (
+    unzoomedMobile &&
+    !embedded &&
+    (window.scrollY !== 0 ||
+      document.documentElement.scrollTop !== 0 ||
+      document.body.scrollTop !== 0)
+  ) {
+    window.scrollTo(0, 0);
+  }
+  if (unzoomedMobile) {
+    const portrait = window.innerHeight >= window.innerWidth;
+    if (portrait !== lastOrientationPortrait) {
+      lastOrientationPortrait = portrait;
+      peakMobileHeight = Math.max(window.innerHeight, viewport.height);
+    } else {
+      peakMobileHeight = Math.max(
+        peakMobileHeight,
+        window.innerHeight,
+        viewport.height,
+      );
+    }
+  }
+  const editorFocused = isTextEditorTarget(document.activeElement);
   const keyboardOpen =
-    unzoomedMobile && viewport.height < window.innerHeight - 100;
+    unzoomedMobile &&
+    (viewport.height < window.innerHeight - 1 ||
+      (peakMobileHeight > 0 && viewport.height < peakMobileHeight - 100) ||
+      (editorFocused &&
+        window.screen?.height > 0 &&
+        viewport.height < window.screen.height * 0.78));
   document.documentElement.classList.toggle(
     "mobile-keyboard-open",
     keyboardOpen,
   );
-  const nextHeight = keyboardOpen
-    ? `${Math.floor(viewport.height)}px`
-    : unzoomedMobile &&
-        viewport.offsetTop + viewport.height < window.innerHeight - 1
-      ? `${Math.floor(viewport.offsetTop + viewport.height)}px`
-      : "";
-  const nextTop = keyboardOpen
+  const bottom = unzoomedMobile
+    ? viewport.offsetTop + viewport.height
+    : Infinity;
+  const nextVisible = bottom >= window.innerHeight - 1 ? "" : `${bottom}px`;
+  if (nextVisible !== lastVisibleHeight) {
+    lastVisibleHeight = nextVisible;
+    if (!nextVisible) root.removeProperty("--visible-height");
+    else root.setProperty("--visible-height", nextVisible);
+  }
+  const nextVvTop = keyboardOpen
     ? `${Math.max(0, Math.round(viewport.offsetTop))}px`
     : "";
-  if (nextHeight !== lastVisibleHeight) {
-    lastVisibleHeight = nextHeight;
-    if (!nextHeight) root.removeProperty("--visible-height");
-    else root.setProperty("--visible-height", nextHeight);
+  const nextVvHeight = keyboardOpen ? `${Math.round(viewport.height)}px` : "";
+  if (nextVvTop !== lastMobileVvTop) {
+    lastMobileVvTop = nextVvTop;
+    if (!nextVvTop) root.removeProperty("--mobile-vv-top");
+    else root.setProperty("--mobile-vv-top", nextVvTop);
   }
-  if (nextTop !== lastVisibleTop) {
-    lastVisibleTop = nextTop;
-    if (!nextTop) root.removeProperty("--visible-top");
-    else root.setProperty("--visible-top", nextTop);
-  }
-  if (keyboardOpen && (window.scrollY > 0 || viewport.offsetTop > 0)) {
-    requestAnimationFrame(() => {
-      if (window.scrollY > 0) window.scrollTo(0, 0);
-      const vv = window.visualViewport;
-      if (!vv) return;
-      const clampedTop = `${Math.max(0, Math.round(vv.offsetTop))}px`;
-      if (clampedTop !== lastVisibleTop) {
-        lastVisibleTop = clampedTop;
-        root.setProperty("--visible-top", clampedTop);
-      }
-    });
+  if (nextVvHeight !== lastMobileVvHeight) {
+    lastMobileVvHeight = nextVvHeight;
+    if (!nextVvHeight) root.removeProperty("--mobile-vv-height");
+    else root.setProperty("--mobile-vv-height", nextVvHeight);
   }
   if (hasOpenComposerPopup()) syncMobilePopupHeight();
 }
@@ -378,26 +402,90 @@ window.addEventListener("recurse:composer-popup-open", () => {
   syncMobilePopupHeight();
   requestAnimationFrame(syncMobilePopupHeight);
 });
-const settleKeyboardViewport = () => {
+let keyboardSpringFrame = 0;
+let keyboardSpringUntil = 0;
+function watchMobileKeyboardSpring(): void {
   syncVisibleHeight();
-  window.setTimeout(syncVisibleHeight, 80);
-  window.setTimeout(syncVisibleHeight, 220);
-  window.setTimeout(syncVisibleHeight, 450);
-};
-inputEl.addEventListener("focus", settleKeyboardViewport);
-inputEl.addEventListener("blur", settleKeyboardViewport);
-// Prevent dragging non-scrollable chat chrome (header/controls/composer) from
-// panning iOS Safari's outer visual viewport when the soft keyboard is open.
-for (const chrome of [topbarEl, $("#conv-controls"), $("#composer-wrap")]) {
-  chrome?.addEventListener(
+  if (!phoneMedia.matches) return;
+  keyboardSpringUntil = performance.now() + 550;
+  if (keyboardSpringFrame) return;
+  const tick = () => {
+    syncVisibleHeight();
+    if (performance.now() < keyboardSpringUntil) {
+      keyboardSpringFrame = requestAnimationFrame(tick);
+    } else {
+      keyboardSpringFrame = 0;
+    }
+  };
+  keyboardSpringFrame = requestAnimationFrame(tick);
+}
+document.addEventListener("focusin", (event) => {
+  if (isTextEditorTarget(event.target)) watchMobileKeyboardSpring();
+});
+document.addEventListener("focusout", (event) => {
+  if (isTextEditorTarget(event.target)) watchMobileKeyboardSpring();
+});
+
+const mainPaneEl = $("#main");
+if (mainPaneEl && !embedded) {
+  let touchStartX = 0;
+  let touchStartY = 0;
+  mainPaneEl.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length !== 1) return;
+      touchStartX = event.touches[0]!.clientX;
+      touchStartY = event.touches[0]!.clientY;
+    },
+    { passive: true },
+  );
+  mainPaneEl.addEventListener(
     "touchmove",
     (event) => {
-      if (!phoneMedia.matches) return;
-      const target = event.target as HTMLElement | null;
-      if (target === inputEl && inputEl.scrollHeight > inputEl.clientHeight + 1)
-        return;
-      if (target?.closest("#agent-menu, #skill-menu, #file-menu")) return;
-      if (event.cancelable) event.preventDefault();
+      if (!phoneMedia.matches || event.touches.length !== 1) return;
+      const vv = window.visualViewport;
+      if (vv && Math.abs(vv.scale - 1) >= 0.01) return;
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || target.matches('input[type="range"]')) return;
+      const dx = event.touches[0]!.clientX - touchStartX;
+      const dy = event.touches[0]!.clientY - touchStartY;
+      const horizontal = Math.abs(dx) > Math.abs(dy);
+      const kbOpen = document.documentElement.classList.contains(
+        "mobile-keyboard-open",
+      );
+      for (
+        let el: Element | null = target;
+        el && el !== mainPaneEl;
+        el = el.parentElement
+      ) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (horizontal) {
+          if (el.scrollWidth > el.clientWidth + 1) {
+            const ox = getComputedStyle(el).overflowX;
+            if (ox === "auto" || ox === "scroll") {
+              const canScrollX =
+                dx > 0
+                  ? el.scrollLeft > 0
+                  : el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+              if (canScrollX || !kbOpen) return;
+            }
+          }
+        } else if (el.scrollHeight > el.clientHeight + 1) {
+          const oy = getComputedStyle(el).overflowY;
+          if (oy === "auto" || oy === "scroll" || el === inputEl) {
+            const canScrollY =
+              dy > 0
+                ? el.scrollTop > 0
+                : el.scrollTop + el.clientHeight < el.scrollHeight - 1;
+            if (canScrollY || (!kbOpen && el === scrollEl)) return;
+          }
+        }
+      }
+      if (kbOpen || target.closest("#topbar, #conv-controls, #composer-wrap")) {
+        if (event.cancelable) event.preventDefault();
+      }
     },
     { passive: false },
   );
