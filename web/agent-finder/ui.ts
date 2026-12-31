@@ -395,6 +395,7 @@ function open(nextMode: AgentFinderMode): void {
     queryEl.hidden = false;
     queryEl.setAttribute("aria-expanded", "true");
     queryEl.value = "";
+    window.dispatchEvent(new Event("recurse:composer-popup-open"));
   }
   if (nextMode === "revive") {
     queryEl.placeholder = "Revive an archived agent…";

@@ -21,6 +21,7 @@ import {
   phaseFor,
 } from "./freshness.js";
 import { inputEl } from "../dom.js";
+import { phoneListEntry } from "../phone-nav.js";
 import {
   notePaneConversationRendered,
   notePaneConversationRequested,
@@ -150,7 +151,7 @@ export function closeFocusedEvents(): void {
 export function retargetFocusedEvents(id: string | null): void {
   if (focusedEventsGone !== null && focusedEventsGone !== id)
     focusedEventsGone = null;
-  if (!id || id === DRAFT || document.hidden) {
+  if (!id || id === DRAFT || document.hidden || phoneListEntry()) {
     if (focusedEventsSub) closeFocusedEvents();
     return;
   }

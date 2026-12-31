@@ -121,6 +121,17 @@ const pausedImages = new WeakMap<
   { owner: string; src: string }
 >();
 
+let enhanceFrame = 0;
+function scheduleThreadEnhancements(): void {
+  if (enhanceFrame) return;
+  enhanceFrame = requestAnimationFrame(() => {
+    enhanceFrame = 0;
+    renderMermaidIn(msgsEl);
+    renderMathIn(msgsEl);
+    highlightCodeIn(msgsEl);
+  });
+}
+
 window.addEventListener("recurse:selection-change", () => {
   const owner = state.selectedId;
   if (!owner) return;
@@ -898,9 +909,7 @@ export function paint(conv: Conversation): void {
   }
   paintShellSurface(conv);
   paintAgentSurface(conv);
-  renderMermaidIn(msgsEl);
-  renderMathIn(msgsEl);
-  highlightCodeIn(msgsEl);
+  scheduleThreadEnhancements();
   recordThreadScroll();
   applySendPin();
   if (viewportHold) applyViewportHold();

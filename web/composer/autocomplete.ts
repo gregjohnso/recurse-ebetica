@@ -24,6 +24,7 @@ export function showComposerAutocomplete(
   if (activeDescendant)
     inputEl.setAttribute("aria-activedescendant", activeDescendant);
   else inputEl.removeAttribute("aria-activedescendant");
+  window.dispatchEvent(new Event("recurse:composer-popup-open"));
 }
 
 export function updateComposerAutocomplete(

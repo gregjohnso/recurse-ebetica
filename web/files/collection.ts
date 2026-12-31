@@ -338,6 +338,7 @@ export function available(ctx: PaneContext): boolean | undefined {
   if (version === null) return false;
   const value = entry(id);
   const paneOpen = hooks.paneOpen(id);
+  const running = ctx.conv?.status === "running";
   // Invariant: A selection boundary is a fresh opportunity to observe the owned
   // file collection. A completed empty (or stale) projection must not suppress
   // the next probe merely because conversation metadata did not change.
@@ -346,16 +347,33 @@ export function available(ctx: PaneContext): boolean | undefined {
   // resets the closed entry and its probe re-establishes availability, but a
   // matching version keeps its warm button while the probe converges the tail
   // pages. An open pane's refresh belongs to update(), never to this reset.
-  if (!paneOpen && value.conversationVersion !== version) {
+  // While a run is streaming, throttle closed-pane revalidation to the same
+  // 60 s cadence as an open pane so closed Files never hammers /files on every
+  // turn update; refreshPending guarantees a fresh read as soon as the run ends.
+  if (!paneOpen) {
+    const versionChanged = value.conversationVersion !== version;
     const nextGen = ctx.conv?.message_log_generation ?? null;
-    if (value.initialized && value.generation === nextGen)
-      revalidate(value, nextGen);
-    else reset(value, nextGen, true);
-    value.conversationVersion = version;
+    if (
+      versionChanged &&
+      running &&
+      value.initialized &&
+      value.generation === nextGen
+    ) {
+      value.refreshPending = true;
+      if (performance.now() - value.lastRefresh >= 60_000) {
+        revalidate(value, nextGen);
+        value.conversationVersion = version;
+        value.refreshPending = false;
+      }
+    } else if (versionChanged || (!running && value.refreshPending)) {
+      if (value.initialized && value.generation === nextGen)
+        revalidate(value, nextGen);
+      else reset(value, nextGen, true);
+      value.conversationVersion = version;
+      value.refreshPending = false;
+    }
+    scheduleFetch(id);
   }
-  // Invariant: First discovery needs a snapshot with files or an error. An open
-  // pending read stays offered; only a settled empty snapshot hides its controls.
-  if (!paneOpen) scheduleFetch(id);
   if (
     (paneOpen && value.inflight) ||
     value.error !== null ||

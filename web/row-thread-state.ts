@@ -198,12 +198,8 @@ export function applyFocusedEventPage(
   rememberRowThread(id, fold.state, fold.reset, page.older === true);
   invalidatePublishedFiles(id, page, previous, fold.changed);
   const conv = state.currentConv;
-  if (
-    conv?.id === id &&
-    (fold.changed || priorStatus !== status) &&
-    reconcileRows(conv)
-  )
-    paint(conv);
+  if (conv?.id === id && (fold.changed || priorStatus !== status))
+    scheduleStreamPaint(id);
   return status === "ready";
 }
 
@@ -519,7 +515,32 @@ export function reconcile(conv: Conversation): void {
 
 // Clear the presented thread (empty list, draft): the next conversation forces
 // a full rebuild instead of reusing another agent's rows.
+let streamPaintFrame = 0;
+let streamPaintId: string | null = null;
+
+function cancelStreamPaint(): void {
+  if (streamPaintFrame) {
+    cancelAnimationFrame(streamPaintFrame);
+    streamPaintFrame = 0;
+  }
+  streamPaintId = null;
+}
+
+function scheduleStreamPaint(id: string): void {
+  streamPaintId = id;
+  if (streamPaintFrame) return;
+  streamPaintFrame = requestAnimationFrame(() => {
+    streamPaintFrame = 0;
+    const targetId = streamPaintId;
+    streamPaintId = null;
+    const conv = state.currentConv;
+    if (!targetId || conv?.id !== targetId) return;
+    if (reconcileRows(conv)) paint(conv);
+  });
+}
+
 export function resetThreadView(): void {
+  cancelStreamPaint();
   renderedConvId = null;
   renderedLogGeneration = 0;
   rowThreadInst = null;

@@ -24,14 +24,14 @@ import {
 } from "./state.js";
 import { $, listEl, titleEl, inputEl } from "./dom.js";
 import {
-  LOCK_ICON,
   MESSAGE_ICON,
   NEW_ICON,
+  PRIVATE_ICON,
+  PUBLIC_ICON,
   SAFETY_OFF_ICON,
   STATUS_DOT_SVG,
   STATUS_RING_STATES,
   TAKEN_OVER_ICON,
-  UNLOCK_ICON,
   statusMarkSvg,
 } from "./icons.js";
 import { relTime, kidsBadge } from "./util.js";
@@ -500,7 +500,7 @@ function rowT(
               role="img"
               aria-label="Private session"
               title="Private session"
-              >${unsafeHTML(LOCK_ICON)}</span
+              >${unsafeHTML(PRIVATE_ICON)}</span
             >`
           : nothing
       }
@@ -694,7 +694,6 @@ export function renderSidebar(): void {
 
 window.addEventListener("recurse:stop-pending", () => renderSidebar());
 window.addEventListener(SIDEBAR_CHANGE, () => renderSidebar());
-setInterval(() => renderSidebar(), 60_000);
 
 export function selectAgent(
   id: string,
@@ -760,8 +759,8 @@ export function selectAgent(
   // closed-pane probes from taking a connection ahead of the focused read.
   if (refetch) refreshConv();
   syncPanes();
-  renderSidebar();
   if (treeFocused) focusAgentTree();
+  else renderSidebar();
   syncHistoryToSelection();
   refreshUpBtn();
 }
@@ -1434,7 +1433,7 @@ function syncVisibilityBtn(savedAgent: boolean): void {
     visibilityLabel.textContent = isPrivate ? "Make public" : "Make private";
   }
   const svg = visibilityBtn.querySelector("svg");
-  const nextIcon = isPrivate ? LOCK_ICON : UNLOCK_ICON;
+  const nextIcon = isPrivate ? PRIVATE_ICON : PUBLIC_ICON;
   if (svg) svg.outerHTML = nextIcon;
   else visibilityBtn.insertAdjacentHTML("afterbegin", nextIcon);
 }

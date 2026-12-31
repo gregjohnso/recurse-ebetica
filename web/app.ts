@@ -4,7 +4,11 @@
 // Capture dispatch precedes local input handlers; unclaimed keys stay native.
 import { startMainThreadTiming } from "./main-thread-timing.js";
 import { closeConfirmDialog, confirmDialogOpen } from "./confirm-dialog.js";
-import { installPhonePaneHistory, phoneListEntry } from "./phone-nav.js";
+import {
+  installPhonePaneHistory,
+  phoneListEntry,
+  phoneNavigation,
+} from "./phone-nav.js";
 import "./phone-controls.js";
 import * as threadState from "./row-thread-state.js";
 import { rowThreads } from "./row-thread-state/index.js";
@@ -257,14 +261,22 @@ document.addEventListener("load", threadImageLoaded, true);
 // Wrapped-shell bounds keep mobile overlays below safe-area/keyboard changes.
 const topbarEl = $("#topbar");
 const composerShellEl = $("#composer-shell");
+const phoneMedia = window.matchMedia("(max-width: 700px)");
+function hasOpenComposerPopup(): boolean {
+  return !!(
+    document.querySelector("#agent-finder.on, #skill-menu.on") ||
+    document.querySelector("#file-menu.composer-popup:not([hidden])")
+  );
+}
 function syncMobilePopupHeight(): void {
   const root = document.documentElement.style;
-  if (!window.matchMedia("(max-width: 700px)").matches || !composerShellEl) {
+  if (!phoneMedia.matches || !composerShellEl) {
     root.removeProperty("--mobile-viewport-height");
     root.removeProperty("--mobile-topbar-visible");
     root.removeProperty("--mobile-composer-height");
     return;
   }
+  if (!hasOpenComposerPopup()) return;
   const viewport = window.visualViewport;
   const layoutOnly = !viewport || Math.abs(viewport.scale - 1) >= 0.01;
   const visibleTop = layoutOnly ? 0 : viewport.offsetTop;
@@ -283,9 +295,9 @@ function syncMobilePopupHeight(): void {
   set("--mobile-composer-height", `${Math.ceil(composerWrapHeight)}px`);
 }
 function syncMobileShellHeight(): void {
-  if (!topbarEl || !window.matchMedia("(max-width: 700px)").matches) {
+  if (!topbarEl || !phoneMedia.matches) {
     document.documentElement.style.removeProperty("--mobile-shell-height");
-    syncMobilePopupHeight();
+    if (!phoneMedia.matches) syncMobilePopupHeight();
     return;
   }
   const value = `${Math.ceil(topbarEl.getBoundingClientRect().height)}px`;
@@ -294,7 +306,7 @@ function syncMobileShellHeight(): void {
     value
   )
     document.documentElement.style.setProperty("--mobile-shell-height", value);
-  syncMobilePopupHeight();
+  if (hasOpenComposerPopup()) syncMobilePopupHeight();
 }
 if (topbarEl || composerShellEl) {
   const resizeObserver = new ResizeObserver(syncMobileShellHeight);
@@ -308,26 +320,51 @@ if (topbarEl || composerShellEl) {
 // Invariant: Android Chrome can cover the bottom of 100dvh (keyboard open,
 // URL bar shown) while the visual viewport reports what is visible, so phone
 // shells end at the visual viewport's bottom. Pinch zoom keeps the layout.
+let lastVisibleHeight = "";
+let visibleHeightScrollFrame = 0;
+let popupHeightFrame = 0;
+function schedulePopupHeightSync(): void {
+  if (popupHeightFrame || !hasOpenComposerPopup()) return;
+  popupHeightFrame = requestAnimationFrame(() => {
+    popupHeightFrame = 0;
+    syncMobilePopupHeight();
+  });
+}
 function syncVisibleHeight(): void {
   const viewport = window.visualViewport;
   const root = document.documentElement.style;
   const bottom =
-    viewport &&
-    Math.abs(viewport.scale - 1) < 0.01 &&
-    window.matchMedia("(max-width: 700px)").matches
+    viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches
       ? viewport.offsetTop + viewport.height
       : Infinity;
-  if (bottom >= window.innerHeight - 1) root.removeProperty("--visible-height");
-  else root.setProperty("--visible-height", `${bottom}px`);
-  syncMobilePopupHeight();
-  requestAnimationFrame(syncMobilePopupHeight);
+  const next = bottom >= window.innerHeight - 1 ? "" : `${bottom}px`;
+  if (next !== lastVisibleHeight) {
+    lastVisibleHeight = next;
+    if (!next) root.removeProperty("--visible-height");
+    else root.setProperty("--visible-height", next);
+  }
+  if (hasOpenComposerPopup()) {
+    syncMobilePopupHeight();
+    schedulePopupHeightSync();
+  }
+}
+function onVisualViewportScroll(): void {
+  if (visibleHeightScrollFrame) return;
+  visibleHeightScrollFrame = requestAnimationFrame(() => {
+    visibleHeightScrollFrame = 0;
+    syncVisibleHeight();
+  });
 }
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
-window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
+window.visualViewport?.addEventListener("scroll", onVisualViewportScroll);
 window.addEventListener("resize", syncMobileShellHeight);
+window.addEventListener("recurse:composer-popup-open", () => {
+  syncMobilePopupHeight();
+  schedulePopupHeightSync();
+});
 inputEl.addEventListener("focus", () => {
   syncVisibleHeight();
-  window.setTimeout(syncVisibleHeight, 250);
+  if (hasOpenComposerPopup()) window.setTimeout(syncVisibleHeight, 250);
 });
 syncVisibleHeight();
 
@@ -1357,5 +1394,8 @@ const initialAuthoritativeRead = waitForInitialAuthoritativeRead();
 startConnectionMonitoring(poll, initialAuthoritativeRead);
 void poll();
 startPolling(() => !embedded || frameElement?.checkVisibility?.() !== false);
-setInterval(renderSidebar, 30000);
+setInterval(() => {
+  if (!document.hidden && (!phoneNavigation() || phoneListEntry()))
+    renderSidebar();
+}, 30000);
 refreshUpBtn();

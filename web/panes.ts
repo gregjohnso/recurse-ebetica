@@ -14,7 +14,7 @@ import { phoneListEntry, openLinkedPhonePane } from "./phone-nav.js";
 import {
   CHEVRON_UP_ICON,
   DELETE_ICON,
-  LOCK_ICON,
+  PRIVATE_ICON,
   SHARE_ICON,
   TAKE_CONTROL_ICON,
   NEW_ICON,
@@ -56,7 +56,7 @@ export { setPaneLoading } from "./panes/index.js";
 
 for (const [id, icon] of [
   ["trash-btn", DELETE_ICON],
-  ["visibility-btn", LOCK_ICON],
+  ["visibility-btn", PRIVATE_ICON],
   ["takeover-btn", TAKE_CONTROL_ICON],
   ["share-link-btn", SHARE_ICON],
   ["up-top", CHEVRON_UP_ICON],
