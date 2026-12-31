@@ -318,118 +318,27 @@ if (topbarEl || composerShellEl) {
 }
 
 // Invariant: Android Chrome can cover the bottom of 100dvh (keyboard open,
-// URL bar shown) while the visual viewport reports what is visible, and iOS 26
-// Safari can scroll pageTop + height past 100dvh (into 100lvh) when focusing a
-// bottom field before the URL bar collapses. Always tracking pageTop + height
-// while the keyboard is open keeps body flush above the keyboard/URL pill in
-// both cases. Pinch zoom keeps the layout.
-let lastVisibleHeight = "";
-let visibleHeightScrollFrame = 0;
-let popupHeightFrame = 0;
-function schedulePopupHeightSync(): void {
-  if (popupHeightFrame || !hasOpenComposerPopup()) return;
-  popupHeightFrame = requestAnimationFrame(() => {
-    popupHeightFrame = 0;
-    syncMobilePopupHeight();
-  });
-}
+// URL bar shown) while the visual viewport reports what is visible, so phone
+// shells end at the visual viewport's bottom. Pinch zoom keeps the layout.
 function syncVisibleHeight(): void {
   const viewport = window.visualViewport;
   const root = document.documentElement.style;
-  const unzoomedMobile =
-    !!viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches;
-  const keyboardOpen =
-    unzoomedMobile && viewport.height < window.innerHeight - 100;
-  document.documentElement.classList.toggle(
-    "mobile-keyboard-open",
-    keyboardOpen,
-  );
-  const bottom = unzoomedMobile
-    ? Math.ceil(viewport.pageTop + viewport.height)
-    : Infinity;
-  // When the keyboard is open, keep pageTop + height even when it exceeds
-  // window.innerHeight (100dvh): dropping to 100dvh leaves a blank gap equal
-  // to (pageTop + height - 100dvh) between the composer and the keyboard.
-  const next = keyboardOpen
-    ? `${bottom}px`
-    : bottom >= window.innerHeight - 1
-      ? ""
-      : `${bottom}px`;
-  if (next !== lastVisibleHeight) {
-    lastVisibleHeight = next;
-    if (!next) root.removeProperty("--visible-height");
-    else root.setProperty("--visible-height", next);
-  }
-  if (hasOpenComposerPopup()) {
-    syncMobilePopupHeight();
-    schedulePopupHeightSync();
-  }
-}
-function onVisualViewportScroll(): void {
-  if (visibleHeightScrollFrame) return;
-  visibleHeightScrollFrame = requestAnimationFrame(() => {
-    visibleHeightScrollFrame = 0;
-    syncVisibleHeight();
-  });
+  const bottom =
+    viewport && Math.abs(viewport.scale - 1) < 0.01 && phoneMedia.matches
+      ? viewport.offsetTop + viewport.height
+      : Infinity;
+  if (bottom >= window.innerHeight - 1) root.removeProperty("--visible-height");
+  else root.setProperty("--visible-height", `${bottom}px`);
+  if (hasOpenComposerPopup()) syncMobilePopupHeight();
 }
 window.visualViewport?.addEventListener("resize", syncVisibleHeight);
-window.visualViewport?.addEventListener("scroll", onVisualViewportScroll);
-window.addEventListener("scroll", onVisualViewportScroll, { passive: true });
+window.visualViewport?.addEventListener("scroll", syncVisibleHeight);
 window.addEventListener("resize", syncMobileShellHeight);
 window.addEventListener("recurse:composer-popup-open", () => {
   syncMobilePopupHeight();
-  schedulePopupHeightSync();
+  requestAnimationFrame(syncMobilePopupHeight);
 });
-const settleVisibleHeight = () => {
-  syncVisibleHeight();
-  window.setTimeout(syncVisibleHeight, 120);
-  window.setTimeout(syncVisibleHeight, 320);
-  window.setTimeout(syncVisibleHeight, 600);
-};
-inputEl.addEventListener("focus", settleVisibleHeight);
-inputEl.addEventListener("blur", settleVisibleHeight);
 syncVisibleHeight();
-
-if (new URLSearchParams(location.search).has("vpdebug")) {
-  const probe = (unit: string) => {
-    const d = document.createElement("div");
-    d.style.cssText = `position:fixed;left:-9999px;top:0;width:1px;height:100${unit};pointer-events:none;`;
-    document.body.append(d);
-    return d;
-  };
-  const pDvh = probe("dvh");
-  const pLvh = probe("lvh");
-  const pSvh = probe("svh");
-  const hud = document.createElement("pre");
-  hud.style.cssText =
-    "position:fixed;top:62px;left:8px;right:8px;z-index:99999;margin:0;padding:6px 8px;" +
-    "background:rgba(0,0,0,0.88);color:#7dd3fc;font:11px/1.35 monospace;border:1px solid #38bdf8;" +
-    "border-radius:6px;pointer-events:none;white-space:pre-wrap;word-break:break-word;";
-  document.body.append(hud);
-  const updateHud = () => {
-    const vv = window.visualViewport;
-    const m = $("#main")?.getBoundingClientRect();
-    const cw = $("#composer-wrap")?.getBoundingClientRect();
-    const b = document.body.getBoundingClientRect();
-    const h = document.documentElement.getBoundingClientRect();
-    const vh = getComputedStyle(document.documentElement)
-      .getPropertyValue("--visible-height")
-      .trim();
-    const r = (n: number | undefined) =>
-      n === undefined ? "-" : Math.round(n);
-    hud.textContent =
-      `ih=${r(window.innerHeight)} ch=${r(document.documentElement.clientHeight)} sy=${r(window.scrollY)} kb=${document.documentElement.classList.contains("mobile-keyboard-open") ? 1 : 0}\n` +
-      `vv: h=${r(vv?.height)} off=${r(vv?.offsetTop)} pg=${r(vv?.pageTop)} sc=${vv ? vv.scale.toFixed(2) : "-"}\n` +
-      `dvh=${r(pDvh.getBoundingClientRect().height)} lvh=${r(pLvh.getBoundingClientRect().height)} svh=${r(pSvh.getBoundingClientRect().height)} --vh=${vh}\n` +
-      `html=${r(h.top)}..${r(h.bottom)}(${r(h.height)}) body=${r(b.top)}..${r(b.bottom)}(${r(b.height)})\n` +
-      `main=${r(m?.top)}..${r(m?.bottom)}(${r(m?.height)}) compB=${r(cw?.bottom)}`;
-  };
-  updateHud();
-  window.setInterval(updateHud, 250);
-  window.visualViewport?.addEventListener("resize", updateHud);
-  window.visualViewport?.addEventListener("scroll", updateHud);
-  window.addEventListener("scroll", updateHud, { passive: true });
-}
 
 // Guest (read-only public) mode UI controls:
 // - Upper-left Recurse brand navigates to /login when not signed in.
