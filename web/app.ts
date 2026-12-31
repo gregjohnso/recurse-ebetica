@@ -318,13 +318,11 @@ if (topbarEl || composerShellEl) {
 }
 
 // Invariant: Android Chrome can cover the bottom of 100dvh (keyboard open,
-// URL bar shown) while the visual viewport reports what is visible, so phone
-// shells end at the visual viewport's bottom. iOS Safari's native 100dvh already
-// aligns flush above the floating URL pill/keyboard, whereas shrinking body to
-// visualViewport.height double-subtracts the ~100pt iOS 26 Liquid Glass bar.
-const isIOSPhone =
-  /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+// URL bar shown) while the visual viewport reports what is visible, and iOS 26
+// Safari can scroll pageTop + height past 100dvh (into 100lvh) when focusing a
+// bottom field before the URL bar collapses. Always tracking pageTop + height
+// while the keyboard is open keeps body flush above the keyboard/URL pill in
+// both cases. Pinch zoom keeps the layout.
 let lastVisibleHeight = "";
 let visibleHeightScrollFrame = 0;
 let popupHeightFrame = 0;
@@ -346,11 +344,17 @@ function syncVisibleHeight(): void {
     "mobile-keyboard-open",
     keyboardOpen,
   );
-  const bottom =
-    unzoomedMobile && !isIOSPhone
-      ? Math.ceil(viewport.pageTop + viewport.height)
-      : Infinity;
-  const next = bottom >= window.innerHeight - 1 ? "" : `${bottom}px`;
+  const bottom = unzoomedMobile
+    ? Math.ceil(viewport.pageTop + viewport.height)
+    : Infinity;
+  // When the keyboard is open, keep pageTop + height even when it exceeds
+  // window.innerHeight (100dvh): dropping to 100dvh leaves a blank gap equal
+  // to (pageTop + height - 100dvh) between the composer and the keyboard.
+  const next = keyboardOpen
+    ? `${bottom}px`
+    : bottom >= window.innerHeight - 1
+      ? ""
+      : `${bottom}px`;
   if (next !== lastVisibleHeight) {
     lastVisibleHeight = next;
     if (!next) root.removeProperty("--visible-height");
